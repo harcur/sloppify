@@ -222,10 +222,12 @@ const side = h('div', { class: 'sd-side' }, docBar, toolBar, sigsPanel);
 const layout = h('div', { class: 'sd-layout' }, side, pagesEl);
 
 // Zoom: page width as a multiple of the fitted width. Pages scroll sideways when wider.
+// The buttons step through these stops; pinching zooms smoothly between the ends.
 const ZOOMS = [1, 1.5, 2, 3];
-let zoom = 0;
-const zoomOut = h('button', { type: 'button', class: 'btn sd-zoom-btn', 'aria-label': k('zoom.out'), disabled: true, onclick: () => setZoom(zoom - 1) }, '\u2212');
-const zoomIn = h('button', { type: 'button', class: 'btn sd-zoom-btn', 'aria-label': k('zoom.in'), onclick: () => setZoom(zoom + 1) }, '+');
+const ZOOM_MAX = ZOOMS[ZOOMS.length - 1];
+let zoom = 1;
+const zoomOut = h('button', { type: 'button', class: 'btn sd-zoom-btn', 'aria-label': k('zoom.out'), disabled: true, onclick: () => setZoom(ZOOMS.findLast((z) => z < zoom - 0.01) ?? 1) }, '\u2212');
+const zoomIn = h('button', { type: 'button', class: 'btn sd-zoom-btn', 'aria-label': k('zoom.in'), onclick: () => setZoom(ZOOMS.find((z) => z > zoom + 0.01) ?? ZOOM_MAX) }, '+');
 const zoomLevel = h('span', { class: 'sd-zoom-level', 'aria-live': 'polite' }, '100%');
 const zoomRow = h('div', { class: 'sd-zoom', role: 'group', 'aria-label': k('zoom.title') },
   h('span', { class: 'sd-label', 'aria-hidden': 'true' }, k('zoom.title')), zoomOut, zoomLevel, zoomIn);
@@ -324,7 +326,7 @@ function resetDoc() {
   selected = null;
   history = [];
   dirty = false;
-  setZoom(0);
+  setZoom(1);
 }
 
 async function closeDoc() {
@@ -427,7 +429,7 @@ function refreshPages() {
   for (const p of pages) p.el.style.setProperty('--sd-ppu', p.el.clientWidth / p.w);
   for (const [i, p] of pages.entries()) {
     const r = p.el.getBoundingClientRect();
-    if (p.canvas && r.bottom > -innerHeight && r.top < innerHeight * 2) renderPage(i);
+    if (p.canvas && !pinch && r.bottom > -innerHeight && r.top < innerHeight * 2) renderPage(i);
   }
   drawOverlays();
 }
@@ -456,20 +458,85 @@ function trackPage() {
 addEventListener('scroll', trackPage, { passive: true });
 bodyEl.addEventListener('scroll', trackPage, { passive: true });
 
-function setZoom(i) {
-  i = Math.max(0, Math.min(ZOOMS.length - 1, i));
-  const scroller = narrow.matches ? bodyEl : document.scrollingElement;
-  const at = scroller.scrollTop / (scroller.scrollHeight || 1);
-  zoom = i;
-  pagesEl.style.setProperty('--sd-zoom', ZOOMS[i]);
-  pagesEl.classList.toggle('sd-zoomed', i > 0);
-  zoomLevel.textContent = `${ZOOMS[i] * 100}%`;
-  zoomOut.disabled = i === 0;
-  zoomIn.disabled = i === ZOOMS.length - 1;
-  scroller.scrollTop = at * scroller.scrollHeight;
-  pagesEl.scrollLeft = (pagesEl.scrollWidth - pagesEl.clientWidth) / 2;
+// A spot on the page nearest to a point on screen, kept under that point while zooming.
+function anchorAt(x, y) {
+  let best = null, gap = Infinity;
+  for (const p of pages) {
+    const r = p.el.getBoundingClientRect();
+    const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    if (d < gap) { gap = d; best = { p, fx: (x - r.left) / r.width, fy: (y - r.top) / r.height }; }
+  }
+  return best;
+}
+
+// The middle of the part of the document on screen.
+function viewCentre() {
+  const r = pagesEl.getBoundingClientRect();
+  const v = narrow.matches ? bodyEl.getBoundingClientRect() : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  return [(Math.max(r.left, v.left) + Math.min(r.right, v.right)) / 2, (Math.max(r.top, v.top) + Math.min(r.bottom, v.bottom)) / 2];
+}
+
+// Zooms so the anchored spot ends up at (x, y) on screen; pinching moves (x, y) with the fingers.
+function setZoom(z, anchor, x, y) {
+  z = Math.max(1, Math.min(ZOOM_MAX, z));
+  if (!anchor && pages.length) {
+    [x, y] = viewCentre();
+    anchor = anchorAt(x, y);
+  }
+  zoom = z;
+  pagesEl.style.setProperty('--sd-zoom', z);
+  pagesEl.classList.toggle('sd-zoomed', z > 1.001);
+  zoomLevel.textContent = `${Math.round(z * 100)}%`;
+  zoomOut.disabled = z <= 1.001;
+  zoomIn.disabled = z >= ZOOM_MAX - 0.001;
+  if (anchor) {
+    const r = anchor.p.el.getBoundingClientRect();
+    pagesEl.scrollLeft += r.left + anchor.fx * r.width - x;
+    const dy = r.top + anchor.fy * r.height - y;
+    if (narrow.matches) bodyEl.scrollTop += dy;
+    else scrollBy(0, dy);
+  }
   refreshPages();
 }
+
+// Pinching the document zooms the pages, not the whole screen, so the tools stay in place.
+// Two fingers also pan; a drag or stroke the first finger started is dropped.
+let pinch = null, pinchFrame = 0;
+const fingers = new Set();
+const spread = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+const midpoint = (t) => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2];
+pagesEl.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'touch') return;
+  fingers.add(e.pointerId);
+  if (fingers.size > 1) cancelDrag();
+}, true);
+for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, (e) => fingers.delete(e.pointerId), true);
+pagesEl.addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 2 || !pages.length) return;
+  cancelDrag();
+  const [x, y] = midpoint(e.touches);
+  pinch = { d: spread(e.touches) || 1, z: zoom, anchor: anchorAt(x, y) };
+}, { passive: true });
+pagesEl.addEventListener('touchmove', (e) => {
+  if (!pinch || e.touches.length < 2) return;
+  if (e.cancelable) e.preventDefault();
+  const z = pinch.z * (spread(e.touches) / pinch.d);
+  const [x, y] = midpoint(e.touches);
+  cancelAnimationFrame(pinchFrame);
+  pinchFrame = requestAnimationFrame(() => { if (pinch) setZoom(z, pinch.anchor, x, y); });
+}, { passive: false });
+const endPinch = (e) => {
+  if (!pinch || e.touches.length > 1) return;
+  pinch = null;
+  refreshPages();
+};
+pagesEl.addEventListener('touchend', endPinch);
+pagesEl.addEventListener('touchcancel', endPinch);
+// Safari's own pinch gesture, which it starts even where touch-action says no. On phones the
+// whole app screen is kept from zooming, so the tools never slide off it.
+main.addEventListener('gesturestart', (e) => {
+  if (kind && (narrow.matches || pagesEl.contains(e.target))) e.preventDefault();
+});
 
 // Overlay items -------------------------------------------------------
 // Items keep their own local size (w0 x h0) and are scaled uniformly to w x h.
@@ -694,7 +761,7 @@ function pagePoint(e, p) {
 function onPointer(e, p) {
   const [x, y] = pagePoint(e, p);
   if (e.type === 'pointerdown') {
-    if (e.button > 0) return;
+    if (e.button > 0 || fingers.size > 1) return;
     if (sigsPanel.classList.contains('sd-open-sheet')) showSheet(false, false);
     const handle = e.target.closest('.sd-handle');
     const g = e.target.closest('.sd-item');
@@ -748,6 +815,15 @@ function onPointer(e, p) {
     const pts = d.pts.map(([px, py]) => [px - box.x, py - box.y]);
     addItem(p, { type: 'ink', d: smoothPath(pts), lw, color: rgb(INKS[ink]), x: box.x, y: box.y, w: box.w, h: box.h, w0: box.w, h0: box.h });
   }
+}
+
+// A second finger turns a drag or stroke into a pinch: drop the stroke, put a moved item back.
+function cancelDrag() {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  if (d.kind === 'ink') d.path.remove();
+  else if (d.before) undo();
 }
 
 const penWidth = (p) => Math.max(p.w, p.h) / 400;

@@ -91,7 +91,7 @@ input[type="text"].sd-ctx-input { width: 11em; }
 .sd-pad-line { position: absolute; left: 6%; right: 6%; top: 74%; border-top: 1px solid #CFCFCB; pointer-events: none; }
 
 /* Pages */
-.sd-pages { display: flex; flex-direction: column; align-items: center; gap: 16px; min-width: 0; }
+.sd-pages { display: flex; flex-direction: column; align-items: center; gap: 16px; min-width: 0; touch-action: pan-x pan-y; }
 .sd-main:not(.sd-has-doc) .sd-pages { display: none; }
 .sd-page {
   position: relative; flex: none;
@@ -164,6 +164,8 @@ textarea.sd-field-input { resize: none; }
     padding: 16px max(16px, env(safe-area-inset-right, 0px)) 16px max(16px, env(safe-area-inset-left, 0px));
   }
   .sd-layout { margin-top: 16px; }
+  /* Pinching zooms the pages (app.js), never the screen, so the tools stay put. */
+  .sd-main.sd-has-doc { touch-action: pan-x pan-y; }
   .sd-has-doc .sd-layout { margin-top: 0; }
   .sd-drop { padding: 20px 16px; }
   .sd-drop .btn { display: none; }

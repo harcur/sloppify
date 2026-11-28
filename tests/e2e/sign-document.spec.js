@@ -163,6 +163,28 @@ test('zoom makes the pages wider and back', async ({ page }) => {
   await expect.poll(async () => Math.round((await first.boundingBox()).width)).toBe(Math.round(before));
 });
 
+test('pinching zooms the pages and keeps the tools on screen', async ({ page, browserName, isMobile }) => {
+  test.skip(browserName !== 'chromium' || !isMobile, 'touch gestures are sent through Chromium on a phone');
+  await openPdf(page);
+  await waitForPages(page);
+  const first = page.locator('.sd-page').first();
+  const before = (await first.boundingBox()).width;
+  const box = await page.locator('.sd-body').boundingBox();
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, d) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints: type === 'touchEnd' ? [] : [{ x: cx - d, y: cy, id: 1 }, { x: cx + d, y: cy, id: 2 }],
+  });
+  await touch('touchStart', 30);
+  for (let d = 40; d <= 90; d += 10) { await touch('touchMove', d); await page.waitForTimeout(20); }
+  await touch('touchEnd');
+  await expect.poll(async () => (await first.boundingBox()).width).toBeGreaterThan(before * 2.5);
+  await expect.poll(() => page.evaluate(() => visualViewport.scale)).toBe(1);
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeInViewport();
+  await inOptions(page);
+  await expect(page.locator('.sd-zoom-level')).toHaveText('300%');
+});
+
 test('go to page jumps to a page', async ({ page }) => {
   await openPdf(page);
   await waitForPages(page);
