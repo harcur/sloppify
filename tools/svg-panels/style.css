@@ -15,13 +15,12 @@
 .sp-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "actions" "view" "result" "summary" "gap" "fill" "output" "method";
+  grid-template-areas: "actions" "view" "result" "gap" "fill" "output" "method";
   gap: 16px;
 }
 .sp-actions { grid-area: actions; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .sp-view { grid-area: view; min-width: 0; }
 .sp-result { grid-area: result; }
-.sp-summary { grid-area: summary; }
 .sp-gap { grid-area: gap; }
 .sp-fill { grid-area: fill; }
 .sp-output { grid-area: output; }
@@ -75,10 +74,10 @@
 .sp-method summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; color: var(--text); font-size: 14px; }
 .sp-method p { margin: 0; max-width: 65ch; }
 
-/* Preview: one at a time, sized to the drawing. */
+/* Preview: one view at a time, sized to the drawing. */
 .sp-view-toggle { margin-bottom: 8px; }
-.sp-view-toggle .sp-label, .sp-caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.sp-view-toggle[hidden], .sp-previews[hidden], .sp-empty[hidden] { display: none; }
+.sp-view-toggle .sp-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sp-view-toggle[hidden], .sp-panes[hidden], .sp-empty[hidden], .sp-group-tools[hidden], .sp-cut-download[hidden], .sp-swatch[hidden] { display: none; }
 .sp-empty {
   display: grid; place-items: center;
   min-height: 240px; margin: 0; padding: 24px;
@@ -86,19 +85,50 @@
   color: var(--muted); text-align: center;
 }
 .sp-view.sp-dragging .sp-empty, .sp-view.sp-dragging .sp-frame { outline: 2px solid var(--sp-drop); outline-offset: -2px; }
-.sp-previews[data-show="panels"] [data-which="drawing"],
-.sp-previews[data-show="drawing"] [data-which="panels"] { display: none; }
-.sp-figure { margin: 0; min-width: 0; }
+.sp-pane { display: none; gap: 8px; }
+.sp-panes[data-show="drawing"] [data-pane="drawing"],
+.sp-panes[data-show="colours"] [data-pane="colours"],
+.sp-panes[data-show="cut"] [data-pane="cut"] { display: grid; }
 .sp-frame { display: flex; justify-content: center; padding: 8px; border: 1px solid var(--line); background: var(--sp-paper); }
 .sp-img { display: block; width: 100%; height: auto; max-height: 65vh; object-fit: contain; }
 .sp-img:not([src]) { display: none; }
+.sp-pane .sp-hint { margin: 0; }
+
+/* Colours */
+.sp-palette { display: flex; flex-wrap: wrap; gap: 6px; }
+.sp-colour {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 0 12px;
+  border: 1px solid var(--line); background: var(--surface);
+  font-size: 14px; font-variant-numeric: tabular-nums;
+}
+.sp-colour[aria-pressed="true"] { border-color: var(--text); outline: 1px solid var(--text); outline-offset: -2px; }
+.sp-count { color: var(--muted); }
+.sp-add { border-style: dashed; }
+.sp-swatch { display: inline-block; flex: none; width: 18px; height: 18px; border: 1px solid var(--muted); }
+.sp-group-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 14px; }
+.sp-shade { width: 56px; height: 36px; padding: 2px; border: 1px solid var(--muted); background: var(--surface); }
+.sp-remove { min-height: 36px; }
+.sp-paint { display: block; width: 100%; height: auto; max-height: 65vh; }
+.sp-paint path { cursor: pointer; stroke: var(--sp-paper); stroke-width: 0.5px; vector-effect: non-scaling-stroke; }
+.sp-paint path:hover { opacity: 0.8; }
+.sp-paint path:focus { outline: none; }
+.sp-paint path:focus-visible { stroke: #161616; stroke-width: 3px; }
+
+/* Cutting */
+.sp-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 8px; }
+.sp-step { padding: 0; font-size: 22px; line-height: 1; }
+.sp-step:disabled { cursor: not-allowed; border-color: var(--line); color: var(--muted); }
+.sp-step-label { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; font-size: 15px; text-align: center; }
+.sp-step-label .sp-swatch { width: 22px; height: 22px; }
+.sp-cut-download { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 
 /* Desktop: settings on the left, the preview large and in view while they scroll. */
 @media (min-width: 880px) {
   .sp-layout {
     grid-template-columns: 320px minmax(0, 1fr);
-    grid-template-rows: repeat(6, auto) 1fr;
-    grid-template-areas: "actions view" "result view" "summary view" "gap view" "fill view" "output view" "method view";
+    grid-template-rows: repeat(5, auto) 1fr;
+    grid-template-areas: "actions view" "result view" "gap view" "fill view" "output view" "method view";
     column-gap: 32px; row-gap: 20px;
     align-items: start;
   }

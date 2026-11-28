@@ -438,34 +438,61 @@ export function layoutSheets(panels, { width, height, margin = 5, spacing = 2, r
 const fmt = (v) => String(Number(v.toFixed(3)));
 
 /**
- * One SVG, sized in millimetres, with the sheets side by side, one group per
- * sheet. outlines: also draw each sheet's edge (for previews, not cutting).
- * tooLarge panels go in a group of their own to the right, at full size.
+ * The sheets of one layout side by side, as SVG markup moved down by oy.
+ * Group ids are `${prefix}sheet-N`; panels larger than a sheet go in
+ * `${prefix}too-large` to the right, at full size. outlines: also draw each
+ * sheet's edge (for previews, not cutting). fillOf(i) overrides fill.
+ * Returns { markup, width, height }.
  */
-export function buildSheetsSvg(layout, panels, { width, height, fill = 'varied', outlines = false } = {}) {
+export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, oy = 0, prefix = '' } = {}) {
   const gap = Math.max(width, height) * 0.08;
+  const colour = (i) => (fillOf ? fillOf(i) : fill === 'plain' ? PLAIN_FILL : panelColour(i));
   const n = layout.sheets.length;
-  let x = 0;
   const groups = layout.sheets.map((s, i) => {
-    const ox = x;
-    x += width + gap;
+    const ox = i * (width + gap);
     const paths = s.parts.map((p) => {
-      const rings = ox ? mapRings(p.rings, (u, v) => [u + ox, v]) : p.rings;
-      return `<path id="panel-${p.index + 1}" fill="${fill === 'plain' ? PLAIN_FILL : panelColour(p.index)}" d="${ringsToPath(rings, 2)}"/>`;
+      const rings = ox || oy ? mapRings(p.rings, (u, v) => [u + ox, v + oy]) : p.rings;
+      return `<path id="${prefix}panel-${p.index + 1}" fill="${colour(p.index)}" d="${ringsToPath(rings, 2)}"/>`;
     }).join('\n');
-    const edge = outlines ? `<rect class="sheet-edge" x="${fmt(ox)}" y="0" width="${fmt(width)}" height="${fmt(height)}" fill="#ffffff" stroke="#8a8a8a" stroke-width="${fmt(Math.max(width, height) / 400)}"/>\n` : '';
-    return `${edge}<g id="sheet-${i + 1}">\n${paths}\n</g>`;
+    const edge = outlines ? `<rect class="sheet-edge" x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(width)}" height="${fmt(height)}" fill="#ffffff" stroke="#8a8a8a" stroke-width="${fmt(Math.max(width, height) / 400)}"/>\n` : '';
+    return `${edge}<g id="${prefix}sheet-${i + 1}">\n${paths}\n</g>`;
   });
   let total = n ? n * width + (n - 1) * gap : 0;
-  let tall = height;
+  let tall = n ? height : 0;
   if (layout.tooLarge.length) {
     const rings = layout.tooLarge.map((i) => panels[i].rings);
     const b = boundsOf(rings.map((r) => r[0]));
-    const ox = (n ? total + gap : 0) - b.minX, oy = -b.minY;
-    const paths = layout.tooLarge.map((i, k) => `<path id="panel-${i + 1}" fill="${fill === 'plain' ? PLAIN_FILL : panelColour(i)}" d="${ringsToPath(mapRings(rings[k], (u, v) => [u + ox, v + oy]), 2)}"/>`).join('\n');
-    groups.push(`<g id="too-large">\n${paths}\n</g>`);
+    const dx = (n ? total + gap : 0) - b.minX, dy = oy - b.minY;
+    const paths = layout.tooLarge.map((i, k) => `<path id="${prefix}panel-${i + 1}" fill="${colour(i)}" d="${ringsToPath(mapRings(rings[k], (u, v) => [u + dx, v + dy]), 2)}"/>`).join('\n');
+    groups.push(`<g id="${prefix}too-large">\n${paths}\n</g>`);
     total = (n ? total + gap : 0) + (b.maxX - b.minX);
     tall = Math.max(tall, b.maxY - b.minY);
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${fmt(total)} ${fmt(tall)}" width="${fmt(total)}mm" height="${fmt(tall)}mm">\n<g fill-rule="evenodd" stroke="none">\n${groups.join('\n')}\n</g>\n</svg>\n`;
+  return { markup: groups.join('\n'), width: total, height: tall };
+}
+
+const svgMm = (w, h, body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${fmt(w)} ${fmt(h)}" width="${fmt(w)}mm" height="${fmt(h)}mm">\n<g fill-rule="evenodd" stroke="none">\n${body}\n</g>\n</svg>\n`;
+
+/** One SVG, sized in millimetres, with the sheets side by side, one group per sheet. */
+export function buildSheetsSvg(layout, panels, opts = {}) {
+  const { markup, width, height } = sheetsMarkup(layout, panels, opts);
+  return svgMm(width, height, markup);
+}
+
+/**
+ * Several layouts, one row of sheets each, stacked top to bottom: one group
+ * per row (colour-<id>), holding its sheets (colour-<id>-sheet-N).
+ * rows: [{ id, layout }].
+ */
+export function buildRowsSvg(rows, panels, opts = {}) {
+  const gap = Math.max(opts.width, opts.height) * 0.16;
+  let oy = 0, wide = 0;
+  const parts = rows.map(({ id, layout }) => {
+    const m = sheetsMarkup(layout, panels, { ...opts, oy, prefix: `colour-${id}-` });
+    const out = `<g id="colour-${id}">\n${m.markup}\n</g>`;
+    wide = Math.max(wide, m.width);
+    oy += m.height + gap;
+    return out;
+  });
+  return svgMm(wide, Math.max(0, oy - gap), parts.join('\n'));
 }

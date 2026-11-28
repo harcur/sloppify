@@ -29,6 +29,14 @@ For cutters with a fixed sheet or mat. Sizes are in millimetres internally; the 
 5. Free space is a grid of 1/400 of the sheet. Panels are drawn into it grown by half the spacing (round), so moved panels stay at least the spacing apart. Panels that kept their layout aren't spaced from each other.
 6. Output: one SVG in millimetres, sheets side by side, a group per sheet (`sheet-1`, ...), panel ids unchanged. Panels larger than a sheet go in a `too-large` group to the right.
 
+## Colours
+
+For cutting one colour at a time, such as glass or vinyl. The Colours view shows the panels in their original places; pick a colour from the palette and click panels (or Tab to them and press Enter) to give them that colour, again to take it away. Each colour's shade can be set to match the material. The Cutting view steps through the colours one at a time, others faint, with a download of that colour alone.
+
+- Output: a group per colour (`colour-1`, ..., `colour-0` for panels without one). Fill "by colour" uses the colours' shades.
+- Sheets: each colour is laid out on sheets of its own, one row per colour (`colour-1-sheet-1`, ...), the 2-second budget shared between colours.
+- Colours are numbered by their place in the palette; removing one renumbers the rest.
+
 ## Saved data
 
-Settings only (`sloppify:svg-panels:settings`: gap, fill, output, unit, rotation and sheet sizes in millimetres). Drawings are never stored.
+Settings (`sloppify:svg-panels:settings`: gap, fill, output, unit, rotation and sheet sizes in millimetres), and the panel colours of the ten drawings coloured most recently (`sloppify:svg-panels:colours`, keyed by a hash of the file and the gap setting). Drawings themselves are never stored. Drawings are never stored.

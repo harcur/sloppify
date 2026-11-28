@@ -28,7 +28,7 @@ async function downloadSvg(page) {
 test('a drawing with crossing strokes becomes one path per panel', async ({ page }) => {
   await page.locator('input.sp-file').setInputFiles({ name: 'grid.svg', mimeType: 'image/svg+xml', buffer: grid });
   await expect(status(page)).toHaveText('9 panels found in grid.svg.');
-  await expect(page.getByRole('img', { name: 'The drawing as 9 filled panels' })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'All panels: 9 panels to cut' })).toBeVisible();
   const { name, text } = await downloadSvg(page);
   expect(name).toBe('grid-panels.svg');
   expect(text.match(/<path /g)).toHaveLength(9);
@@ -75,6 +75,61 @@ test('sheets: panels are laid out on cutting-mat sized sheets, one group per she
   await expect(page.getByLabel('Sheet width, centimetres')).toHaveValue('7');
 });
 
+test('colours: paint panels, step through each colour, download one colour', async ({ page }) => {
+  await page.locator('input.sp-file').setInputFiles({ name: 'grid.svg', mimeType: 'image/svg+xml', buffer: grid });
+  await expect(status(page)).toHaveText('9 panels found in grid.svg.');
+  await page.getByRole('button', { name: 'colours', exact: true }).click();
+  const paintPanel = async (n) => { await page.getByRole('button', { name: new RegExp(`^Panel ${n}: `) }).click(); };
+  // The first click makes colour 1; then a second colour for two more panels.
+  for (const n of [1, 2, 3]) await paintPanel(n);
+  await expect(page.getByRole('button', { name: 'Colour 1 · 3 panels' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '+ colour' }).click();
+  for (const n of [4, 5]) await paintPanel(n);
+  await expect(page.getByRole('button', { name: 'Panel 5: Colour 2' })).toBeVisible();
+  // Clicking again takes the colour away.
+  await paintPanel(5);
+  await expect(page.getByRole('button', { name: 'Panel 5: No colour' })).toBeVisible();
+  await paintPanel(5);
+  await expect(status(page)).toHaveText('9 panels found in grid.svg. In 2 colours.');
+
+  await page.getByRole('button', { name: 'cutting', exact: true }).click();
+  await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels (1 of 3)');
+  await expect(page.getByRole('button', { name: 'Previous colour' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Next colour' }).click();
+  await expect(page.locator('.sp-step-label')).toHaveText('Colour 2: 2 panels (2 of 3)');
+  const wait = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download Colour 2 only' }).click();
+  const one = await wait;
+  expect(one.suggestedFilename()).toBe('grid-colour-2.svg');
+  expect((await readFile(await one.path(), 'utf8')).match(/<path /g)).toHaveLength(2);
+  await page.getByRole('button', { name: 'Next colour' }).click();
+  await expect(page.locator('.sp-step-label')).toHaveText('No colour: 4 panels (3 of 3)');
+
+  // The whole file has a group per colour, and the colours are remembered for this drawing.
+  const { text } = await downloadSvg(page);
+  expect(text).toContain('<g id="colour-1">');
+  expect(text).toContain('<g id="colour-2">');
+  await page.reload();
+  await page.locator('input.sp-file').setInputFiles({ name: 'grid.svg', mimeType: 'image/svg+xml', buffer: grid });
+  await expect(status(page)).toHaveText('9 panels found in grid.svg. In 2 colours.');
+});
+
+test('sheets with colours: each colour gets sheets of its own', async ({ page }) => {
+  const mmGrid = Buffer.from(grid.toString().replace('viewBox="0 0 90 90"', 'viewBox="0 0 90 90" width="90mm" height="90mm"'));
+  await page.locator('input.sp-file').setInputFiles({ name: 'grid.svg', mimeType: 'image/svg+xml', buffer: mmGrid });
+  await expect(status(page)).toHaveText('9 panels found in grid.svg.');
+  await page.getByRole('button', { name: 'colours', exact: true }).click();
+  for (const n of [1, 5, 9]) await page.getByRole('button', { name: new RegExp(`^Panel ${n}: `) }).click();
+  await page.getByRole('button', { name: 'sheets', exact: true }).click();
+  await expect(status(page)).toHaveText(/^9 panels on \d sheets?\. In 1 colour\.$/, { timeout: 15000 });
+  await page.getByRole('button', { name: 'cutting', exact: true }).click();
+  await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels (1 of 2)');
+  await expect(page.locator('.sp-summary li').first()).toContainText('Sheet 1: 3 panels');
+  const { text } = await downloadSvg(page);
+  expect(text).toContain('<g id="colour-1-sheet-1">');
+  expect(text).toContain('<g id="colour-0-sheet-1">');
+});
+
 test('files that are not drawings get a clear message', async ({ page }) => {
   const input = page.locator('input.sp-file');
   await input.setInputFiles({ name: 'notes.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('not xml <') });
@@ -84,10 +139,9 @@ test('files that are not drawings get a clear message', async ({ page }) => {
   await expect(status(page)).toContainText('No closed areas found in open.svg.');
 });
 
-test('on narrow screens one preview shows at a time', async ({ page }) => {
-  test.skip((page.viewportSize()?.width ?? 1000) >= 880, 'narrow layout only');
+test('one preview shows at a time', async ({ page }) => {
   await page.getByRole('button', { name: 'Try an example' }).click();
-  await expect(page.getByRole('img', { name: /filled panels/ })).toBeVisible();
+  await expect(page.getByRole('img', { name: /panels to cut/ })).toBeVisible();
   await expect(page.getByRole('img', { name: 'The drawing as opened' })).toBeHidden();
   await page.getByRole('button', { name: 'drawing', exact: true }).click();
   await expect(page.getByRole('img', { name: 'The drawing as opened' })).toBeVisible();
@@ -101,6 +155,11 @@ test('accessible in light and dark mode, empty and with a result', async ({ page
   await page.getByRole('button', { name: 'sheets', exact: true }).click();
   await expect(status(page)).toHaveText(/sheet/);
   await expectAccessible(page, 'sheets, light');
+  await page.getByRole('button', { name: 'colours', exact: true }).click();
+  await page.getByRole('button', { name: /^Panel 1: / }).click();
+  await expectAccessible(page, 'colours, light');
+  await page.getByRole('button', { name: 'cutting', exact: true }).click();
+  await expectAccessible(page, 'cutting, light');
   await page.emulateMedia({ colorScheme: 'dark' });
   await expectAccessible(page, 'result, dark');
 });
