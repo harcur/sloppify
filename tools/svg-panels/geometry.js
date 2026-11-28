@@ -779,8 +779,8 @@ export function panelColour(i) {
 }
 
 export const PLAIN_FILL = '#d9d9d9';
-// Panels of other colours, in a one-colour preview.
-export const GHOST_FILL = '#ececec';
+// Panels of other colours, in a one-colour preview, keep their colour at this opacity.
+export const GHOST_OPACITY = 0.3;
 
 export function ringsToPath(rings, decimals = 2) {
   const f = (v) => String(Number(v.toFixed(decimals)));
@@ -800,9 +800,10 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').repl
  * their real-world size. fill: 'varied' or 'plain'; fillOf(i), when given,
  * decides instead. groups: [{ id, indices }] wraps panels in a group each
  * (colour-<id>). only: the panels to include (a Set); with ghost, the others
- * are drawn faint, for previews.
+ * are drawn faint, for previews. marks: [{ i, text }] writes a short label
+ * inside panel i, for previews.
  */
-export function buildSvg(panels, { frame = {}, fill = 'varied', size = 0, fillOf = null, groups = null, only = null, ghost = false } = {}) {
+export function buildSvg(panels, { frame = {}, fill = 'varied', size = 0, fillOf = null, groups = null, only = null, ghost = false, marks = null } = {}) {
   const decimals = Math.min(6, Math.max(0, 4 - Math.floor(Math.log10(size || 1000))));
   const q = 10 ** decimals;
   const attrs = ['xmlns="http://www.w3.org/2000/svg"'];
@@ -824,9 +825,18 @@ export function buildSvg(panels, { frame = {}, fill = 'varied', size = 0, fillOf
   const colourOf = (i) => (fillOf ? fillOf(i) : fill === 'plain' ? PLAIN_FILL : panelColour(i));
   const path = (i) => `<path id="panel-${i + 1}" fill="${colourOf(i)}" d="${ringsToPath(panels[i].rings, decimals)}"/>`;
   const all = panels.map((_, i) => i);
-  const faint = ghost && only ? all.filter((i) => !only.has(i)).map((i) => `<path fill="${GHOST_FILL}" d="${ringsToPath(panels[i].rings, decimals)}"/>\n`).join('') : '';
+  const faint = ghost && only ? all.filter((i) => !only.has(i)).map((i) => `<path fill="${colourOf(i)}" fill-opacity="${GHOST_OPACITY}" d="${ringsToPath(panels[i].rings, decimals)}"/>\n`).join('') : '';
+  // Labels: dark text with a light halo, sized to the panel and the drawing.
+  const diag = Number.isFinite(b.minX) ? Math.hypot(b.maxX - b.minX, b.maxY - b.minY) : 0;
+  const labels = (marks || []).map(({ i, text }) => {
+    const pt = interiorPoint(panels[i].rings);
+    if (!pt) return '';
+    const fs = Math.max(diag * 0.012, Math.min(diag * 0.03, pt.w * 0.5));
+    const f = (v) => String(Number(v.toFixed(decimals)));
+    return `<text x="${f(pt.x)}" y="${f(pt.y)}" font-size="${f(fs)}" font-family="system-ui, sans-serif" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="#161616" stroke="#ffffff" stroke-width="${f(fs * 0.25)}" paint-order="stroke">${esc(text)}</text>`;
+  }).join('\n');
   const body = groups
     ? groups.map((g) => `<g id="colour-${g.id}">\n${g.indices.filter(included).map(path).join('\n')}\n</g>`).join('\n')
     : all.filter(included).map(path).join('\n');
-  return `<svg ${attrs.join(' ')}>\n<g id="panels" fill-rule="evenodd" stroke="none">\n${faint}${body}\n</g>\n</svg>\n`;
+  return `<svg ${attrs.join(' ')}>\n<g id="panels" fill-rule="evenodd" stroke="none">\n${faint}${body}\n</g>\n${labels ? `${labels}\n` : ''}</svg>\n`;
 }

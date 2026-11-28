@@ -31,7 +31,7 @@ For cutters with a fixed sheet or mat. Sizes are in millimetres internally; the 
 
 ## Colours
 
-For cutting one colour at a time, such as glass or vinyl. The Colours view shows the panels in their original places; pick a colour from the palette and click panels (or Tab to them and press Enter) to give them that colour, again to take it away. Each colour's shade can be set to match the material. The Cutting view steps through the colours one at a time, others faint, with a download of that colour alone.
+For cutting one colour at a time, such as glass or vinyl. The Colours view shows the panels in their original places; pick a colour from the palette and click panels (or Tab to them and press Enter) to give them that colour, again to take it away. Each colour's shade can be set to match the material. The Cutting view starts with all colours together, then steps through them one at a time, the other panels kept in their own colours at 30% opacity, with a download of that colour alone. In sheet mode it also shows where the colour's panels sit in the drawing; when a colour needs more than one sheet, each panel there is numbered with its sheet, and every previewed sheet is captioned with its number.
 
 - Output: a group per colour (`colour-1`, ..., `colour-0` for panels without one). Fill "by colour" uses the colours' shades.
 - Sheets: each colour is laid out on sheets of its own, one row per colour (`colour-1-sheet-1`, ...), the 2-second budget shared between colours.

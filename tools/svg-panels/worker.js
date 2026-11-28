@@ -5,9 +5,12 @@
 // In: { id, sourceId, items: [{ d, m, stroke, fill }], frame, gap, fill, sheet, colours }
 //   sheet: null, or { width, height, margin, spacing, rotate, scale } in mm (scale: mm per drawing unit).
 //   colours: { of: [group id per panel, 0 for none], groups: [{ id, colour }] }.
+//   labels: { sheet } caption under each previewed sheet, {n} its number.
 // Out: { id, count, inkBox, panelBox, shapes, svg, groups } or { id, error }.
 //   shapes: { viewBox, paths: [d per panel] } for painting, sent when the panels change.
-//   groups: one per colour in use (or one for all panels): { id, count, svg, preview, sheets, tooLarge }.
+//   groups: one per colour in use (or one for all panels): { id, count, svg, preview, overview, sheets, tooLarge };
+//     with colours, led by { id: 'all', ... sheetCount } showing every colour together.
+//   overview (sheet mode): the drawing with this colour's panels marked with their sheet numbers.
 import { flattenPath, applyMatrix, scaleOf, panelize, diagonal, buildSvg, ringsToPath } from './geometry.js';
 import { layoutSheets, buildSheetsSvg, buildRowsSvg, boundsOf, scaleRings } from './layout.js';
 
@@ -39,7 +42,7 @@ function inkBounds(list) {
 let cache = null; // { key, panels, size, inkBox }
 
 self.onmessage = ({ data }) => {
-  const { id, sourceId, items, frame, gap, fill, sheet, colours } = data;
+  const { id, sourceId, items, frame, gap, fill, sheet, colours, labels = {} } = data;
   try {
     const key = `${sourceId}|${gap}`;
     let fresh = false;
@@ -79,7 +82,7 @@ self.onmessage = ({ data }) => {
       out.svg = buildSvg(panels, { ...opts, groups: coloured ? groups : null });
       out.groups = groups.map((g) => {
         const only = new Set(g.indices);
-        return { id: g.id, count: g.indices.length, svg: buildSvg(panels, { ...opts, only }), preview: buildSvg(panels, { ...opts, only, ghost: coloured }), sheets: null, tooLarge: 0 };
+        return { id: g.id, count: g.indices.length, svg: buildSvg(panels, { ...opts, only }), preview: buildSvg(panels, { ...opts, only, ghost: coloured }), overview: null, sheets: null, tooLarge: 0 };
       });
     } else {
       // Each colour on sheets of its own: one glass or vinyl colour per sheet.
@@ -97,10 +100,25 @@ self.onmessage = ({ data }) => {
       out.groups = rows.map(({ id: gid, layout }, k) => ({
         id: gid, count: groups[k].indices.length,
         svg: buildSheetsSvg(layout, mm, sheetOpts),
-        preview: buildSheetsSvg(layout, mm, { ...sheetOpts, outlines: true }),
+        preview: buildSheetsSvg(layout, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '' }),
+        // Where this colour's panels sit in the drawing, numbered by sheet when it needs more than one.
+        overview: buildSvg(panels, {
+          ...opts, only: new Set(groups[k].indices), ghost: true,
+          marks: layout.sheets.length > 1 ? layout.sheets.flatMap((s, n) => s.parts.map((p) => ({ i: p.index, text: String(n + 1) }))) : null,
+        }),
         sheets: layout.sheets.map((s) => ({ count: s.parts.length, moved: s.parts.filter((p) => p.moved).length, used: s.used })),
         tooLarge: layout.tooLarge.length,
       }));
+      if (coloured) out.all = { preview: buildRowsSvg(rows, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '' }) };
+    }
+    // With colours, the first step shows them all together.
+    if (coloured) {
+      const sheetCount = sheet ? out.groups.reduce((n, g) => n + g.sheets.length, 0) : 0;
+      out.groups.unshift({
+        id: 'all', count: panels.length, svg: out.svg, preview: sheet ? out.all.preview : out.svg, overview: null,
+        sheets: null, sheetCount, tooLarge: out.groups.reduce((n, g) => n + g.tooLarge, 0),
+      });
+      delete out.all;
     }
     self.postMessage(out);
   } catch {

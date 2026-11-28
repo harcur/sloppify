@@ -442,9 +442,10 @@ const fmt = (v) => String(Number(v.toFixed(3)));
  * Group ids are `${prefix}sheet-N`; panels larger than a sheet go in
  * `${prefix}too-large` to the right, at full size. outlines: also draw each
  * sheet's edge (for previews, not cutting). fillOf(i) overrides fill.
+ * label: with outlines, a caption under each sheet ({n} is its number).
  * Returns { markup, width, height }.
  */
-export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, oy = 0, prefix = '' } = {}) {
+export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, oy = 0, prefix = '', label = '' } = {}) {
   const gap = Math.max(width, height) * 0.08;
   const colour = (i) => (fillOf ? fillOf(i) : fill === 'plain' ? PLAIN_FILL : panelColour(i));
   const n = layout.sheets.length;
@@ -454,11 +455,13 @@ export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', f
       const rings = ox || oy ? mapRings(p.rings, (u, v) => [u + ox, v + oy]) : p.rings;
       return `<path id="${prefix}panel-${p.index + 1}" fill="${colour(p.index)}" d="${ringsToPath(rings, 2)}"/>`;
     }).join('\n');
-    const edge = outlines ? `<rect class="sheet-edge" x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(width)}" height="${fmt(height)}" fill="#ffffff" stroke="#8a8a8a" stroke-width="${fmt(Math.max(width, height) / 400)}"/>\n` : '';
+    const fs = Math.max(width, height) * 0.06;
+    const caption = outlines && label ? `<text x="${fmt(ox + width / 2)}" y="${fmt(oy + height + fs * 1.1)}" font-size="${fmt(fs)}" font-family="system-ui, sans-serif" text-anchor="middle" fill="#5a5a5a">${String(label).replace('{n}', i + 1).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>\n` : '';
+    const edge = outlines ? `${caption}<rect class="sheet-edge" x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(width)}" height="${fmt(height)}" fill="#ffffff" stroke="#8a8a8a" stroke-width="${fmt(Math.max(width, height) / 400)}"/>\n` : '';
     return `${edge}<g id="${prefix}sheet-${i + 1}">\n${paths}\n</g>`;
   });
   let total = n ? n * width + (n - 1) * gap : 0;
-  let tall = n ? height : 0;
+  let tall = n ? height + (outlines && label ? Math.max(width, height) * 0.06 * 1.5 : 0) : 0;
   if (layout.tooLarge.length) {
     const rings = layout.tooLarge.map((i) => panels[i].rings);
     const b = boundsOf(rings.map((r) => r[0]));

@@ -77,7 +77,7 @@
 /* Preview: one view at a time, sized to the drawing. */
 .sp-view-toggle { margin-bottom: 8px; }
 .sp-view-toggle .sp-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.sp-view-toggle[hidden], .sp-panes[hidden], .sp-empty[hidden], .sp-group-tools[hidden], .sp-cut-download[hidden], .sp-swatch[hidden] { display: none; }
+.sp-overview[hidden], .sp-view-toggle[hidden], .sp-panes[hidden], .sp-empty[hidden], .sp-group-tools[hidden], .sp-cut-download[hidden], .sp-swatch[hidden] { display: none; }
 .sp-empty {
   display: grid; place-items: center;
   min-height: 240px; margin: 0; padding: 24px;
@@ -93,6 +93,7 @@
 .sp-img { display: block; width: 100%; height: auto; max-height: 65vh; object-fit: contain; }
 .sp-img:not([src]) { display: none; }
 .sp-pane .sp-hint { margin: 0; }
+.sp-overview .sp-img { max-height: 32vh; }
 
 /* Colours */
 .sp-palette { display: flex; flex-wrap: wrap; gap: 6px; }

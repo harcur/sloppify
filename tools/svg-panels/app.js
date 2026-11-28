@@ -162,11 +162,13 @@ const stepSwatch = h('span', { class: 'sp-swatch', 'aria-hidden': 'true' });
 const stepText = h('span', {});
 const stepLabel = h('p', { class: 'sp-step-label', 'aria-live': 'polite' }, stepSwatch, stepText);
 const cutImg = h('img', { class: 'sp-img', alt: '' });
+const overviewImg = h('img', { class: 'sp-img', alt: '' });
+const overviewFrame = h('div', { class: 'sp-frame sp-overview' }, overviewImg);
 const cutSummary = h('ul', { class: 'sp-summary' });
 const cutDownload = h('button', { type: 'button', class: 'btn sp-cut-download', onclick: () => downloadGroup() }, icon('download'), h('span', {}));
 const cutPane = h('div', { class: 'sp-pane', 'data-pane': 'cut' },
   h('div', { class: 'sp-stepper' }, prevBtn, stepLabel, nextBtn),
-  h('div', { class: 'sp-frame' }, cutImg), cutSummary, cutDownload);
+  overviewFrame, h('div', { class: 'sp-frame' }, cutImg), cutSummary, cutDownload);
 
 const empty = h('p', { class: 'sp-empty' }, t(k('drop')));
 const panes = h('div', { class: 'sp-panes', 'data-show': 'cut', hidden: true }, drawingPane, coloursPane, cutPane);
@@ -192,7 +194,7 @@ let source = null; // { items, frame, file, text }
 let result = null; // { svg, file }
 let jobId = 0;
 let sourceCount = 0;
-const urls = { drawing: null, cut: null };
+const urls = { drawing: null, cut: null, overview: null };
 
 function show(img, which, text) {
   if (urls[which]) URL.revokeObjectURL(urls[which]);
@@ -310,10 +312,11 @@ function onResult({ data }) {
   result = { svg: data.svg, file: `${base}-${sheets ? 'sheets' : 'panels'}.svg`, base };
   groupsOut = data.groups;
   renderCut();
-  const colours = groupsOut.filter((g) => g.id).length;
+  const each = groupsOut.filter((g) => g.id !== 'all');
+  const colours = each.filter((g) => g.id).length;
   if (sheets) {
-    const n = groupsOut.reduce((s, g) => s + g.sheets.length, 0);
-    const tooLarge = groupsOut.reduce((s, g) => s + g.tooLarge, 0);
+    const n = each.reduce((s, g) => s + g.sheets.length, 0);
+    const tooLarge = each.reduce((s, g) => s + g.tooLarge, 0);
     const key = tooLarge ? (n === 1 ? 'someOneSheet' : 'someSheets') : n === 1 ? 'oneSheet' : 'sheets';
     setStatus(key, { count: data.count, placed: data.count - tooLarge, sheets: n, file });
   } else {
@@ -459,17 +462,24 @@ function renderCut() {
   cutIndex = Math.max(0, Math.min(groupsOut.length - 1, cutIndex));
   const g = groupsOut[cutIndex];
   const coloured = groupsOut.some((x) => x.id);
+  const all = g && g.id === 'all';
   prevBtn.disabled = cutIndex <= 0;
   nextBtn.disabled = cutIndex >= groupsOut.length - 1;
   cutSummary.replaceChildren();
-  if (!g) { stepText.textContent = ''; show(cutImg, 'cut', null); cutDownload.hidden = true; return; }
-  stepSwatch.hidden = !coloured;
-  stepSwatch.style.backgroundColor = g.id ? shadeOf(g.id) : NO_COLOUR;
-  const what = coloured ? colourName(g.id) : t(k('allPanels'));
-  stepText.textContent = t(k('stepLabel'), { what, count: g.count, n: cutIndex + 1, of: groupsOut.length });
+  if (!g) { stepText.textContent = ''; show(cutImg, 'cut', null); show(overviewImg, 'overview', null); overviewFrame.hidden = true; cutDownload.hidden = true; return; }
+  stepSwatch.hidden = !coloured || all;
+  stepSwatch.style.backgroundColor = g.id && !all ? shadeOf(g.id) : NO_COLOUR;
+  const what = all ? t(k('allColours')) : coloured ? colourName(g.id) : t(k('allPanels'));
+  const sheets = g.sheets ? g.sheets.length : g.sheetCount || 0;
+  const labelKey = !sheets ? 'stepLabel' : sheets === 1 ? 'stepLabelOneSheet' : 'stepLabelSheets';
+  stepText.textContent = t(k(labelKey), { what, count: g.count, sheets, n: cutIndex + 1, of: groupsOut.length });
   show(cutImg, 'cut', g.preview);
-  cutImg.alt = t(k('cutAlt'), { what, count: g.count });
-  cutDownload.hidden = !coloured;
+  cutImg.alt = t(k(sheets ? 'cutSheetsAlt' : 'cutAlt'), { what, count: g.count, sheets });
+  // Sheet mode: where these panels sit in the drawing, numbered by sheet when split.
+  overviewFrame.hidden = !g.overview;
+  show(overviewImg, 'overview', g.overview);
+  overviewImg.alt = g.overview ? t(k(sheets > 1 ? 'overviewSplitAlt' : 'overviewAlt'), { what, sheets }) : '';
+  cutDownload.hidden = !coloured || all;
   cutDownload.lastChild.textContent = t(k('downloadColour'), { what });
   if (g.sheets) {
     const unit = t(k(`unit.${settings.unit}`));
@@ -493,7 +503,7 @@ function run() {
   const colours = { of: paint.of, groups: paint.groups.map((colour, g) => ({ id: g + 1, colour })) };
   if (!worker || busy) startWorker();
   busy = true;
-  worker.postMessage({ id: jobId, sourceId: source.id, items: source.items, frame: source.frame, gap: settings.gap, fill: settings.fill, sheet, colours });
+  worker.postMessage({ id: jobId, sourceId: source.id, items: source.items, frame: source.frame, gap: settings.gap, fill: settings.fill, sheet, colours, labels: { sheet: t(k('sheetLabel')) } });
 }
 
 function saveFile(svg, file) {

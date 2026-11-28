@@ -154,3 +154,12 @@ test('sheets for several colours: one row each, stacked, groups named by colour 
   // Two rows of one 100 mm sheet each, with a gap between them.
   assert.match(svg, /viewBox="0 0 100 216"/);
 });
+
+test('sheet previews can caption each sheet with its number', () => {
+  const panels = [rect(0, 0, 90, 90), rect(100, 0, 90, 90)];
+  const layout = layoutSheets(panels, { ...sheet, budget: 0 });
+  const svg = buildSheetsSvg(layout, panels, { ...sheet, outlines: true, label: 'Sheet {n}' });
+  assert.match(svg, />Sheet 1<\/text>/);
+  assert.match(svg, />Sheet 2<\/text>/);
+  assert.doesNotMatch(buildSheetsSvg(layout, panels, { ...sheet, label: 'Sheet {n}' }), /<text/);
+});
