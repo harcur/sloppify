@@ -93,17 +93,20 @@ test('colours: paint panels, step through each colour, download one colour', asy
   await expect(status(page)).toHaveText('9 panels found in grid.svg. In 2 colours.');
 
   await page.getByRole('button', { name: 'cutting', exact: true }).click();
-  await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels (1 of 3)');
+  // All colours together first, then one at a time.
+  await expect(page.locator('.sp-step-label')).toHaveText('All colours: 9 panels (1 of 4)');
   await expect(page.getByRole('button', { name: 'Previous colour' })).toBeDisabled();
   await page.getByRole('button', { name: 'Next colour' }).click();
-  await expect(page.locator('.sp-step-label')).toHaveText('Colour 2: 2 panels (2 of 3)');
+  await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels (2 of 4)');
+  await page.getByRole('button', { name: 'Next colour' }).click();
+  await expect(page.locator('.sp-step-label')).toHaveText('Colour 2: 2 panels (3 of 4)');
   const wait = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download Colour 2 only' }).click();
   const one = await wait;
   expect(one.suggestedFilename()).toBe('grid-colour-2.svg');
   expect((await readFile(await one.path(), 'utf8')).match(/<path /g)).toHaveLength(2);
   await page.getByRole('button', { name: 'Next colour' }).click();
-  await expect(page.locator('.sp-step-label')).toHaveText('No colour: 4 panels (3 of 3)');
+  await expect(page.locator('.sp-step-label')).toHaveText('No colour: 4 panels (4 of 4)');
 
   // The whole file has a group per colour, and the colours are remembered for this drawing.
   const { text } = await downloadSvg(page);
@@ -123,7 +126,9 @@ test('sheets with colours: each colour gets sheets of its own', async ({ page })
   await page.getByRole('button', { name: 'sheets', exact: true }).click();
   await expect(status(page)).toHaveText(/^9 panels on \d sheets?\. In 1 colour\.$/, { timeout: 15000 });
   await page.getByRole('button', { name: 'cutting', exact: true }).click();
-  await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels on 1 sheet (1 of 2)');
+  await expect(page.locator('.sp-step-label')).toHaveText(/^All colours: 9 panels on \d sheets \(1 of 3\)$/);
+  await page.getByRole('button', { name: 'Next colour' }).click();
+  await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels on 1 sheet (2 of 3)');
   await expect(page.locator('.sp-summary li').first()).toContainText('Sheet 1: 3 panels');
   await expect(page.getByRole('img', { name: 'Where Colour 1 sits in the drawing; other colours faint' })).toBeVisible();
   const { text } = await downloadSvg(page);

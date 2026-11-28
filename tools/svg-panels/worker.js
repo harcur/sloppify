@@ -8,7 +8,8 @@
 //   labels: { sheet } caption under each previewed sheet, {n} its number.
 // Out: { id, count, inkBox, panelBox, shapes, svg, groups } or { id, error }.
 //   shapes: { viewBox, paths: [d per panel] } for painting, sent when the panels change.
-//   groups: one per colour in use (or one for all panels): { id, count, svg, preview, overview, sheets, tooLarge }.
+//   groups: one per colour in use (or one for all panels): { id, count, svg, preview, overview, sheets, tooLarge };
+//     with colours, led by { id: 'all', ... sheetCount } showing every colour together.
 //   overview (sheet mode): the drawing with this colour's panels marked with their sheet numbers.
 import { flattenPath, applyMatrix, scaleOf, panelize, diagonal, buildSvg, ringsToPath } from './geometry.js';
 import { layoutSheets, buildSheetsSvg, buildRowsSvg, boundsOf, scaleRings } from './layout.js';
@@ -108,6 +109,16 @@ self.onmessage = ({ data }) => {
         sheets: layout.sheets.map((s) => ({ count: s.parts.length, moved: s.parts.filter((p) => p.moved).length, used: s.used })),
         tooLarge: layout.tooLarge.length,
       }));
+      if (coloured) out.all = { preview: buildRowsSvg(rows, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '' }) };
+    }
+    // With colours, the first step shows them all together.
+    if (coloured) {
+      const sheetCount = sheet ? out.groups.reduce((n, g) => n + g.sheets.length, 0) : 0;
+      out.groups.unshift({
+        id: 'all', count: panels.length, svg: out.svg, preview: sheet ? out.all.preview : out.svg, overview: null,
+        sheets: null, sheetCount, tooLarge: out.groups.reduce((n, g) => n + g.tooLarge, 0),
+      });
+      delete out.all;
     }
     self.postMessage(out);
   } catch {

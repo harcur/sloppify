@@ -81,6 +81,7 @@ export const strings = {
     'svg-panels.prevColour': 'Previous colour',
     'svg-panels.nextColour': 'Next colour',
     'svg-panels.allPanels': 'All panels',
+    'svg-panels.allColours': 'All colours',
     'svg-panels.stepLabel': '{what}: {count} panels ({n} of {of})',
     'svg-panels.stepLabelOneSheet': '{what}: {count} panels on 1 sheet ({n} of {of})',
     'svg-panels.stepLabelSheets': '{what}: {count} panels on {sheets} sheets ({n} of {of})',

@@ -312,10 +312,11 @@ function onResult({ data }) {
   result = { svg: data.svg, file: `${base}-${sheets ? 'sheets' : 'panels'}.svg`, base };
   groupsOut = data.groups;
   renderCut();
-  const colours = groupsOut.filter((g) => g.id).length;
+  const each = groupsOut.filter((g) => g.id !== 'all');
+  const colours = each.filter((g) => g.id).length;
   if (sheets) {
-    const n = groupsOut.reduce((s, g) => s + g.sheets.length, 0);
-    const tooLarge = groupsOut.reduce((s, g) => s + g.tooLarge, 0);
+    const n = each.reduce((s, g) => s + g.sheets.length, 0);
+    const tooLarge = each.reduce((s, g) => s + g.tooLarge, 0);
     const key = tooLarge ? (n === 1 ? 'someOneSheet' : 'someSheets') : n === 1 ? 'oneSheet' : 'sheets';
     setStatus(key, { count: data.count, placed: data.count - tooLarge, sheets: n, file });
   } else {
@@ -461,23 +462,24 @@ function renderCut() {
   cutIndex = Math.max(0, Math.min(groupsOut.length - 1, cutIndex));
   const g = groupsOut[cutIndex];
   const coloured = groupsOut.some((x) => x.id);
+  const all = g && g.id === 'all';
   prevBtn.disabled = cutIndex <= 0;
   nextBtn.disabled = cutIndex >= groupsOut.length - 1;
   cutSummary.replaceChildren();
   if (!g) { stepText.textContent = ''; show(cutImg, 'cut', null); show(overviewImg, 'overview', null); overviewFrame.hidden = true; cutDownload.hidden = true; return; }
-  stepSwatch.hidden = !coloured;
-  stepSwatch.style.backgroundColor = g.id ? shadeOf(g.id) : NO_COLOUR;
-  const what = coloured ? colourName(g.id) : t(k('allPanels'));
-  const sheets = g.sheets ? g.sheets.length : 0;
-  const labelKey = !g.sheets ? 'stepLabel' : sheets === 1 ? 'stepLabelOneSheet' : 'stepLabelSheets';
+  stepSwatch.hidden = !coloured || all;
+  stepSwatch.style.backgroundColor = g.id && !all ? shadeOf(g.id) : NO_COLOUR;
+  const what = all ? t(k('allColours')) : coloured ? colourName(g.id) : t(k('allPanels'));
+  const sheets = g.sheets ? g.sheets.length : g.sheetCount || 0;
+  const labelKey = !sheets ? 'stepLabel' : sheets === 1 ? 'stepLabelOneSheet' : 'stepLabelSheets';
   stepText.textContent = t(k(labelKey), { what, count: g.count, sheets, n: cutIndex + 1, of: groupsOut.length });
   show(cutImg, 'cut', g.preview);
-  cutImg.alt = t(k(g.sheets ? 'cutSheetsAlt' : 'cutAlt'), { what, count: g.count, sheets });
+  cutImg.alt = t(k(sheets ? 'cutSheetsAlt' : 'cutAlt'), { what, count: g.count, sheets });
   // Sheet mode: where these panels sit in the drawing, numbered by sheet when split.
   overviewFrame.hidden = !g.overview;
   show(overviewImg, 'overview', g.overview);
   overviewImg.alt = g.overview ? t(k(sheets > 1 ? 'overviewSplitAlt' : 'overviewAlt'), { what, sheets }) : '';
-  cutDownload.hidden = !coloured;
+  cutDownload.hidden = !coloured || all;
   cutDownload.lastChild.textContent = t(k('downloadColour'), { what });
   if (g.sheets) {
     const unit = t(k(`unit.${settings.unit}`));
