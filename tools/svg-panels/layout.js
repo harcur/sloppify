@@ -480,12 +480,12 @@ const fmt = (v) => String(Number(v.toFixed(3)));
  * counting from first).
  * Returns { markup, width, height }.
  */
-export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, oy = 0, prefix = '', label = '', first = 1 } = {}) {
+export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, ox: x0 = 0, oy = 0, prefix = '', label = '', first = 1 } = {}) {
   const gap = Math.max(width, height) * 0.08;
   const colour = (i) => (fillOf ? fillOf(i) : fill === 'plain' ? PLAIN_FILL : panelColour(i));
   const n = layout.sheets.length;
   const groups = layout.sheets.map((s, i) => {
-    const ox = i * (width + gap);
+    const ox = x0 + i * (width + gap);
     const paths = s.parts.map((p) => {
       const rings = ox || oy ? mapRings(p.rings, (u, v) => [u + ox, v + oy]) : p.rings;
       return `<path id="${prefix}panel-${p.index + 1}" fill="${colour(p.index)}" d="${ringsToPath(rings, 2)}"/>`;
@@ -500,7 +500,7 @@ export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', f
   if (layout.tooLarge.length) {
     const rings = layout.tooLarge.map((i) => panels[i].rings);
     const b = boundsOf(rings.map((r) => r[0]));
-    const dx = (n ? total + gap : 0) - b.minX, dy = oy - b.minY;
+    const dx = x0 + (n ? total + gap : 0) - b.minX, dy = oy - b.minY;
     const paths = layout.tooLarge.map((i, k) => `<path id="${prefix}panel-${i + 1}" fill="${colour(i)}" d="${ringsToPath(mapRings(rings[k], (u, v) => [u + dx, v + dy]), 2)}"/>`).join('\n');
     groups.push(`<g id="${prefix}too-large">\n${paths}\n</g>`);
     total = (n ? total + gap : 0) + (b.maxX - b.minX);
@@ -535,4 +535,39 @@ export function buildRowsSvg(rows, panels, opts = {}) {
     return out;
   });
   return svgMm(wide, Math.max(0, oy - gap), parts.join('\n'));
+}
+
+/**
+ * Every sheet of several layouts together in one grid, numbered through
+ * them all, for previews: rows of sheets as close to 16:10 as they go, then
+ * any panels too large for a sheet underneath. rows: [{ id, layout }].
+ */
+export function buildGridSvg(rows, panels, opts = {}) {
+  const { width, height } = opts;
+  const gap = Math.max(width, height) * 0.08;
+  const labelH = opts.outlines && opts.label ? Math.max(width, height) * 0.06 * 1.5 : 0;
+  const cells = [];
+  let n = 1;
+  for (const { id, layout } of rows) for (const s of layout.sheets) cells.push({ id, s, n: n++ });
+  const count = cells.length;
+  let cols = 1;
+  for (let c = 1; c <= count; c++) {
+    const aspect = (c * (width + gap)) / (Math.ceil(count / c) * (height + labelH + gap));
+    if (Math.abs(Math.log(aspect / 1.6)) < Math.abs(Math.log(((cols * (width + gap)) / (Math.ceil(count / cols) * (height + labelH + gap))) / 1.6))) cols = c;
+  }
+  const parts = cells.map(({ id, s, n: num }, i) => {
+    const ox = (i % cols) * (width + gap), oy = Math.floor(i / cols) * (height + labelH + gap);
+    return sheetsMarkup({ sheets: [s], tooLarge: [] }, panels, { ...opts, ox, oy, first: num, prefix: `colour-${id}-` }).markup;
+  });
+  let wide = count ? cols * (width + gap) - gap : 0;
+  let tall = count ? Math.ceil(count / cols) * (height + labelH + gap) - gap : 0;
+  const tooLarge = rows.flatMap(({ layout }) => layout.tooLarge);
+  if (tooLarge.length) {
+    const oy = count ? tall + gap * 2 : 0;
+    const m = sheetsMarkup({ sheets: [], tooLarge }, panels, { ...opts, oy, prefix: 'all-' });
+    parts.push(m.markup);
+    wide = Math.max(wide, m.width);
+    tall = oy + m.height;
+  }
+  return svgMm(wide, tall, parts.join('\n'));
 }

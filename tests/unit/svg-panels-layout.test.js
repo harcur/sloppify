@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutSheets, buildSheetsSvg, buildRowsSvg, mmPerUnit, rasterize, boundsOf } from '../../tools/svg-panels/layout.js';
+import { layoutSheets, buildSheetsSvg, buildRowsSvg, buildGridSvg, mmPerUnit, rasterize, boundsOf } from '../../tools/svg-panels/layout.js';
 
 const rect = (x, y, w, h) => ({ rings: [[x, y, x + w, y, x + w, y + h, x, y + h]], area: w * h });
 const boxOf = (p) => boundsOf([p.rings[0]]);
@@ -162,4 +162,20 @@ test('sheet previews can caption each sheet with its number', () => {
   assert.match(svg, />Sheet 1<\/text>/);
   assert.match(svg, />Sheet 2<\/text>/);
   assert.doesNotMatch(buildSheetsSvg(layout, panels, { ...sheet, label: 'Sheet {n}' }), /<text/);
+});
+
+test('all colours together: every sheet in one grid, numbered through, too-large panels below', () => {
+  const panels = [rect(0, 0, 40, 40), rect(50, 0, 40, 40), rect(0, 50, 40, 40), rect(0, 100, 200, 10)];
+  const rows = [{ id: 1, indices: [0] }, { id: 2, indices: [1] }, { id: 3, indices: [2, 3] }].map(({ id, indices }) => {
+    const layout = layoutSheets(indices.map((i) => panels[i]), { ...sheet, budget: 0 });
+    for (const s of layout.sheets) for (const p of s.parts) p.index = indices[p.index];
+    layout.tooLarge = layout.tooLarge.map((i) => indices[i]);
+    return { id, layout };
+  });
+  const svg = buildGridSvg(rows, panels, { ...sheet, outlines: true, label: 'Sheet {n}' });
+  for (const n of [1, 2, 3]) assert.match(svg, new RegExp(`>Sheet ${n}</text>`));
+  // Three 100 mm sheets side by side (wider than tall), not stacked in a column.
+  const [, , w, h] = svg.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);
+  assert.ok(w > 300 && h < w, `grid is ${w} x ${h}`);
+  assert.match(svg, /id="all-too-large"/);
 });

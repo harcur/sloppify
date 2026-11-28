@@ -12,7 +12,7 @@
 //     with colours, led by { id: 'all', ... sheetCount } showing every colour together.
 //   overview (sheet mode): the drawing with this colour's panels marked with their sheet numbers.
 import { flattenPath, applyMatrix, scaleOf, panelize, diagonal, buildSvg, ringsToPath } from './geometry.js';
-import { layoutSheets, buildSheetsSvg, buildRowsSvg, boundsOf, scaleRings } from './layout.js';
+import { layoutSheets, buildSheetsSvg, buildRowsSvg, buildGridSvg, boundsOf, scaleRings } from './layout.js';
 
 const GAPS = { off: 0, small: 0.002, medium: 0.006, large: 0.015 };
 // Panels without a colour, when filling by colour.
@@ -113,7 +113,8 @@ self.onmessage = ({ data }) => {
       }));
       if (coloured) {
         out.all = {
-          preview: buildRowsSvg(rows, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '' }),
+          // All sheets together, in sheet-number order.
+          preview: buildGridSvg(rows, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '' }),
           // Every panel numbered with its sheet.
           overview: buildSvg(panels, { ...opts, marks: total > 1 ? rows.flatMap((_, k) => sheetMarks(k)) : null }),
         };
