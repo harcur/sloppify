@@ -4,10 +4,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parsePathData, flattenPath, parseTransform, multiply, applyMatrix, shapeToPath, panelize, buildSvg, signedArea, panelColour,
+  parsePathData, flattenPath, parseTransform, multiply, applyMatrix, shapeToPath, panelize, buildSvg, signedArea, panelColour, strokeOutline,
 } from '../../tools/svg-panels/geometry.js';
+import { parseCss, computeStyle, inkOf, ROOT_STYLE } from '../../tools/svg-panels/paint.js';
 
-const fl = (d, tol = 0.05) => flattenPath(d, tol);
+// Zero-width lines (centre lines only), stroked shapes and filled shapes.
+const fl = (d, tol = 0.05) => flattenPath(d, tol).map((l) => l.pts);
+const S = (d, width, extra = {}) => ({ lines: flattenPath(d, 0.02), stroke: { width, ...extra } });
+const F = (d, rule = 'nonzero') => ({ lines: flattenPath(d, 0.02), fill: { rule } });
+const circle = (r, cx = 50, cy = 50) => `M${cx - r} ${cy}A${r} ${r} 0 1 0 ${cx + r} ${cy}A${r} ${r} 0 1 0 ${cx - r} ${cy}Z`;
 const areas = (r) => r.panels.map((p) => Math.round(p.area)).sort((a, b) => a - b);
 const near = (a, b, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b}`);
 
@@ -24,8 +29,9 @@ test('path data stops at the first error, as browsers do', () => {
 });
 
 test('flattening follows relative lines and closes on Z', () => {
-  const [p] = fl('m10 10h10v10h-10z');
-  assert.deepEqual(p, [10, 10, 20, 10, 20, 20, 10, 20, 10, 10]);
+  const [p, q] = flattenPath('m10 10h10v10h-10zM0 0L5 5', 0.1);
+  assert.deepEqual(p, { pts: [10, 10, 20, 10, 20, 20, 10, 20, 10, 10], closed: true });
+  assert.deepEqual(q, { pts: [0, 0, 5, 5], closed: false });
 });
 
 test('flattened curves stay within tolerance', () => {
@@ -77,7 +83,6 @@ test('panels follow the stroke centre line and tile without gaps', () => {
 });
 
 test('a shape inside a panel cuts a hole in it', () => {
-  const circle = (r) => `M${50 - r} 50A${r} ${r} 0 1 0 ${50 + r} 50A${r} ${r} 0 1 0 ${50 - r} 50Z`;
   const r = panelize(fl(circle(40) + circle(10) + circle(3)), { gap: 0.1 });
   assert.equal(r.panels.length, 3);
   const [outer, ring, dot] = [...r.panels].sort((a, b) => b.area - a.area);
@@ -99,12 +104,18 @@ test('loose ends and stray strokes are ignored', () => {
   near(r.panels[0].area, 100);
 });
 
-test('dense strokes running close together do not fold into one point', () => {
+test('dense lines running close together keep the thin strip between them', () => {
   const a = [], b = [];
   for (let x = 0; x <= 100; x += 0.2) { a.push(x, 50); b.push(x, 50.3); }
   const r = panelize([...fl('M0 0H100V100H0Z'), a, b], { gap: 0.5 });
-  assert.equal(r.panels.length, 2);
-  for (const p of r.panels) assert.ok(p.area > 4900);
+  assert.deepEqual(r.panels.map((p) => Math.round(p.area)), [5000, 30, 4970]);
+});
+
+test('gap closing measures between the visible edges of lines', () => {
+  // 3 apart centre to centre, lines 2 wide: 1 apart edge to edge.
+  const square = 'M0 0H100V100H0Z', bar = 'M50 3V100';
+  assert.equal(panelize([S(square, 2), S(bar, 2)], { gap: 0.5 }).panels.length, 1);
+  assert.equal(panelize([S(square, 2), S(bar, 2)], { gap: 1.2 }).panels.length, 2);
 });
 
 test('a self-crossing stroke is split into its areas', () => {
@@ -128,6 +139,87 @@ test('output: one filled path per panel, no strokes, frame kept', () => {
   const plain = buildSvg(panels, { fill: 'plain' });
   assert.match(plain, /viewBox="0 0 10 10"/);
   assert.equal((plain.match(/fill="#d9d9d9"/g) || []).length, 2);
+});
+
+test('stroke outlines: caps, joins and closed loops', () => {
+  const area = (rings) => rings.reduce((sum, r) => sum + signedArea(r), 0);
+  near(area(strokeOutline([0, 0, 10, 0], false, 1)), 20);
+  near(area(strokeOutline([0, 0, 10, 0], false, 1, { cap: 'square' })), 24);
+  near(area(strokeOutline([0, 0, 10, 0], false, 1, { cap: 'round', tol: 0.0001 })), 20 + Math.PI, 1e-3);
+  // A right-angle corner: mitred fills the outer square, bevelled cuts it in half.
+  near(area(strokeOutline([0, 0, 10, 0, 10, 10], false, 1)), 40);
+  near(area(strokeOutline([0, 0, 10, 0, 10, 10], false, 1, { join: 'bevel' })), 39.5);
+  // A sharp turn beyond the miter limit is bevelled.
+  const sharp = strokeOutline([0, 0, 10, 0, 0, 1], false, 1, { miter: 4 })[0];
+  assert.ok(Math.max(...sharp.filter((_, i) => i % 2 === 0)) < 12);
+  // A closed square: band between an outer and an inner ring, either winding.
+  for (const pts of [[0, 0, 10, 0, 10, 10, 0, 10, 0, 0], [0, 0, 0, 10, 10, 10, 10, 0, 0, 0]]) {
+    const rings = strokeOutline(pts, true, 1);
+    assert.equal(rings.length, 2);
+    near(area(rings), 144 - 64);
+  }
+});
+
+test('line thickness is left blank: panels stop at the edge of each line', () => {
+  const r = panelize([S('M0 0H90V90H0Z', 2), S('M30 -5V95M60 -5V95M-5 30H95M-5 60H95', 2)]);
+  assert.equal(r.panels.length, 9);
+  for (const p of r.panels) near(p.area, 28 * 28, 1e-6);
+});
+
+test('thick nested loops: the ring panel has a hole the size of the inner line', () => {
+  const r = panelize([S(circle(40) + circle(10), 2)]);
+  const [outer, inner] = [...r.panels].sort((a, b) => b.area - a.area);
+  assert.equal(outer.rings.length, 2);
+  near(outer.area, Math.PI * (39 * 39 - 11 * 11), 5);
+  near(inner.area, Math.PI * 81, 2);
+});
+
+test('stray lines, loose ends and overshoots are cut out of panels too', () => {
+  const r = panelize([S('M0 0H100V100H0Z', 2), S('M30 50H70', 4, { cap: 'round' })]);
+  assert.equal(r.panels.length, 1);
+  near(r.panels[0].area, 98 * 98 - 40 * 4 - Math.PI * 4, 1);
+});
+
+test('lines thicker than a loop fill it in', () => {
+  const r = panelize([S('M0 0H100V100H0Z', 2), S(circle(3), 10)]);
+  assert.equal(r.panels.length, 1);
+  assert.equal(r.panels[0].rings.length, 2);
+});
+
+test('lines thick enough to touch close a gap without gap closing', () => {
+  const lines = 'M0 0H100M100.4 0V100M100 100.3H0M0 99.6V0.4';
+  assert.equal(panelize([S(lines, 0.1)]).panels.length, 0);
+  assert.equal(panelize([S(lines, 1.5)]).panels.length, 1);
+  assert.equal(panelize([S(lines, 0.1)], { gap: 1 }).panels.length, 1);
+});
+
+test('filled shapes are ink, by their fill rule', () => {
+  const frame = 'M0 0H100V100H0ZM10 10H90V90H10ZM10 48H90V52H10Z';
+  const r = panelize([F(frame, 'evenodd')]);
+  assert.deepEqual(r.panels.map((p) => Math.round(p.area)), [3040, 3040]);
+  assert.equal(panelize([F(frame, 'nonzero')]).panels.length, 0);
+});
+
+test('styles: attributes, simple rules, style attribute, inheritance', () => {
+  const el = (localName, attrs = {}) => ({ localName, getAttribute: (k) => (k in attrs ? attrs[k] : null) });
+  const rules = parseCss('/* x */ .cls-1{fill:none;stroke:#000;stroke-width:2px} g.thick, #big { stroke-width: 8 } path .nested{stroke:red} @media print{ .p{stroke-linecap:round} }');
+  const g = computeStyle(el('g', { class: 'thick', stroke: 'blue' }), ROOT_STYLE, rules);
+  assert.equal(g['stroke-width'], '8');
+  const path = computeStyle(el('path', { class: 'cls-1', 'stroke-width': '5' }), g, rules);
+  assert.equal(path['stroke-width'], '2px');
+  assert.equal(path.stroke, '#000');
+  assert.deepEqual(inkOf(path), { stroke: { width: 2, cap: 'butt', join: 'miter', miter: 4, fixed: false }, fill: null });
+  const styled = computeStyle(el('path', { class: 'cls-1 p', style: 'stroke-width: 3 !important; stroke-linejoin: round' }), ROOT_STYLE, rules);
+  assert.equal(inkOf(styled).stroke.width, 3);
+  assert.equal(inkOf(styled).stroke.join, 'round');
+  assert.equal(inkOf(styled).stroke.cap, 'round');
+  // Defaults: a plain shape is filled black, with no stroke.
+  assert.deepEqual(inkOf(computeStyle(el('rect'))), { stroke: null, fill: { rule: 'nonzero' } });
+  // White fills and invisible things are not ink.
+  assert.deepEqual(inkOf(computeStyle(el('rect', { fill: '#FFF' }))), { stroke: null, fill: null });
+  const faded = computeStyle(el('path', { stroke: 'black' }), computeStyle(el('g', { opacity: '0' })));
+  assert.deepEqual(inkOf(faded), { stroke: null, fill: null });
+  assert.equal(inkOf(computeStyle(el('path', { stroke: 'black', fill: 'none', 'stroke-width': '0' }))).stroke, null);
 });
 
 test('panel colours are distinct hex colours', () => {

@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 sloppify contributors
 // SPDX-License-Identifier: MIT
 
-// Pure geometry for svg panels, no DOM: path parsing, flattening, and
-// turning a set of strokes into the closed areas between them.
+// Pure geometry for svg panels, no DOM: path parsing, flattening, stroke
+// outlines, and the areas of a drawing that no ink covers.
 //
-// Method: every stroke is flattened to straight segments along its centre
-// line. Segments are split wherever they cross or come within the gap
-// tolerance of each other, nearby points are merged, loose ends are pruned,
-// and the faces of the resulting planar graph are traced. Each bounded face
-// is a panel; a separate drawing inside a panel becomes a hole in it.
+// Method: shapes are flattened to straight segments. Loose line ends within
+// the gap of another line are extended to meet it. Every stroke becomes its
+// outline, at its own width with its caps and joins; fills keep their edges.
+// All of these are split where they cross, and the faces of the resulting
+// planar graph are traced. A face beside a stroke's inside, within a stroke's
+// reach, or inside a fill is ink; every other bounded face is a panel. A
+// separate drawing inside a face cuts a hole in it.
 
 const MAX_STEPS = 512;
 
@@ -133,12 +135,15 @@ export function parsePathData(d) {
   return segs;
 }
 
-/** Flattens path data into polylines (flat [x0, y0, x1, y1, ...] arrays) within `tol` of the curve. */
+/**
+ * Flattens path data into polylines within `tol` of the curve:
+ * [{ pts: [x0, y0, x1, y1, ...], closed }], closed when the subpath ends in Z.
+ */
 export function flattenPath(d, tol) {
   const lines = [];
   let cur = null;
   let x = 0, y = 0, sx = 0, sy = 0, cx = 0, cy = 0, prev = '';
-  const end = () => { if (cur && cur.length >= 4) lines.push(cur); cur = null; };
+  const end = (closed = false) => { if (cur && cur.length >= 4) lines.push({ pts: cur, closed }); cur = null; };
   const to = (px, py) => { if (!cur) cur = [x, y]; cur.push(px, py); x = px; y = py; };
 
   const cubic = (x1, y1, x2, y2, x3, y3) => {
@@ -214,7 +219,7 @@ export function flattenPath(d, tol) {
         quad(x1, y1, ox + a[1], oy + a[2]); cx = x1; cy = y1; break;
       }
       case 'A': arc(a[1], a[2], a[3], a[4], a[5], ox + a[6], oy + a[7]); break;
-      case 'Z': if (cur && (x !== sx || y !== sy)) to(sx, sy); end(); x = sx; y = sy; break;
+      case 'Z': if (cur && (x !== sx || y !== sy)) to(sx, sy); end(true); x = sx; y = sy; break;
       default: break;
     }
     prev = C;
@@ -234,15 +239,6 @@ export function signedArea(r) {
   return s / 2;
 }
 
-function contains(r, x, y) {
-  let inside = false;
-  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
-    const yi = r[i + 1], yj = r[j + 1];
-    if ((yi > y) !== (yj > y) && x < ((r[j] - r[i]) * (y - yi)) / (yj - yi) + r[i]) inside = !inside;
-  }
-  return inside;
-}
-
 function bounds(lines) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const p of lines) {
@@ -260,62 +256,302 @@ export function diagonal(lines) {
   return Number.isFinite(b.minX) ? Math.hypot(b.maxX - b.minX, b.maxY - b.minY) : 0;
 }
 
+// Stroke outlines -------------------------------------------------------
+
+function cleanPoints(flat, closed) {
+  const P = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    const last = P[P.length - 1];
+    if (!last || last[0] !== flat[i] || last[1] !== flat[i + 1]) P.push([flat[i], flat[i + 1]]);
+  }
+  if (closed && P.length > 1 && P[0][0] === P[P.length - 1][0] && P[0][1] === P[P.length - 1][1]) P.pop();
+  return P;
+}
+
+const closeRing = (r) => (r[0] === r[r.length - 2] && r[1] === r[r.length - 1] ? r : [...r, r[0], r[1]]);
+const reverseRing = (r) => { const out = []; for (let i = r.length - 2; i >= 0; i -= 2) out.push(r[i], r[i + 1]); return out; };
+
+// Points along an arc around (cx, cy) from angle a0, turning by da.
+function arcPoints(out, cx, cy, h, a0, da, tol) {
+  const step = h > tol ? 2 * Math.acos(1 - tol / h) : Math.PI / 2;
+  const n = Math.min(MAX_STEPS, Math.ceil(Math.abs(da) / step));
+  for (let k = 1; k < n; k++) out.push(cx + h * Math.cos(a0 + (da * k) / n), cy + h * Math.sin(a0 + (da * k) / n));
+}
+
+// One side of a stroke, offset by s * h along the left normal (-dy, dx).
+function sideOffset(P, closed, s, h, join, limit, tol) {
+  const n = P.length, nSeg = closed ? n : n - 1;
+  const D = [], L = [];
+  for (let i = 0; i < nSeg; i++) {
+    const a = P[i], b = P[(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
+    D.push([dx / l, dy / l]); L.push(l);
+  }
+  const out = [];
+  const off = (p, d) => [p[0] - s * h * d[1], p[1] + s * h * d[0]];
+  const meet = (a, d1, b, d2, cross) => {
+    const ex = b[0] - a[0], ey = b[1] - a[1];
+    return { t: (ex * d2[1] - ey * d2[0]) / cross, u: (ex * d1[1] - ey * d1[0]) / cross };
+  };
+  const joinAt = (p, i1, i2) => {
+    const d1 = D[i1], d2 = D[i2];
+    const a = off(p, d1), b = off(p, d2);
+    const cross = d1[0] * d2[1] - d1[1] * d2[0], dot = d1[0] * d2[0] + d1[1] * d2[1];
+    if (Math.abs(cross) < 1e-12 && dot > 0) { out.push(a[0], a[1]); return; }
+    if (s * cross > 0) {
+      // Inside of the turn: where the two offset lines meet, if that lies on both.
+      const { t, u } = meet(a, d1, b, d2, cross);
+      if (t <= 0 && -t <= L[i1] && u >= 0 && u <= L[i2]) out.push(a[0] + t * d1[0], a[1] + t * d1[1]);
+      else out.push(a[0], a[1], b[0], b[1]);
+      return;
+    }
+    // Outside of the turn: the stroke's own join.
+    if (join === 'round') {
+      const a0 = Math.atan2(a[1] - p[1], a[0] - p[0]);
+      let da = Math.atan2(b[1] - p[1], b[0] - p[0]) - a0;
+      while (da > Math.PI) da -= 2 * Math.PI;
+      while (da < -Math.PI) da += 2 * Math.PI;
+      // A full reversal turns through the side ahead of the stroke.
+      if (Math.abs(cross) < 1e-12 && Math.cos(a0 + da / 2) * d1[0] + Math.sin(a0 + da / 2) * d1[1] < 0) da = -da;
+      out.push(a[0], a[1]); arcPoints(out, p[0], p[1], h, a0, da, tol); out.push(b[0], b[1]);
+      return;
+    }
+    const ratio = 1 / Math.cos(Math.atan2(Math.abs(cross), dot) / 2);
+    if (join !== 'bevel' && Math.abs(cross) > 1e-12 && ratio <= limit) {
+      const { t } = meet(a, d1, b, d2, cross);
+      out.push(a[0] + t * d1[0], a[1] + t * d1[1]);
+    } else out.push(a[0], a[1], b[0], b[1]);
+  };
+  if (closed) for (let i = 0; i < n; i++) joinAt(P[i], (i - 1 + n) % n, i);
+  else {
+    out.push(...off(P[0], D[0]));
+    for (let i = 1; i < n - 1; i++) joinAt(P[i], i - 1, i);
+    out.push(...off(P[n - 1], D[n - 2]));
+  }
+  return { out, D };
+}
+
 /**
- * Finds the closed areas between strokes.
- * lines: polylines as flat [x0, y0, x1, y1, ...] arrays.
- * gap: ends and strokes closer than this are joined (drawing units).
+ * The outline of a stroke as closed rings, each oriented so the stroke's
+ * inside lies on its left (positive area for a plain ring).
+ * h: half the stroke width. cap: butt, round or square. join: miter, round or bevel.
+ */
+export function strokeOutline(flat, closed, h, { cap = 'butt', join = 'miter', miter = 4, tol = h / 20 } = {}) {
+  let P = cleanPoints(flat, closed);
+  if (closed && P.length < 3) closed = false;
+  if (P.length < 2 || !(h > 0)) return [];
+  if (closed) {
+    if (signedArea(P.flat()) < 0) P = P.reverse();
+    return [sideOffset(P, true, -1, h, join, miter, tol).out, reverseRing(sideOffset(P, true, 1, h, join, miter, tol).out)];
+  }
+  const { out: left, D } = sideOffset(P, false, 1, h, join, miter, tol);
+  const right = sideOffset(P, false, -1, h, join, miter, tol).out;
+  const ring = [...left];
+  const end = P[P.length - 1], dE = D[D.length - 1], start = P[0], dS = D[0];
+  // End cap, from the left side round to the right side, then the start cap back.
+  if (cap === 'square') ring.push(left.at(-2) + h * dE[0], left.at(-1) + h * dE[1], right.at(-2) + h * dE[0], right.at(-1) + h * dE[1]);
+  else if (cap === 'round') arcPoints(ring, end[0], end[1], h, Math.atan2(dE[0], -dE[1]), -Math.PI, tol);
+  ring.push(...reverseRing(right));
+  if (cap === 'square') ring.push(right[0] - h * dS[0], right[1] - h * dS[1], left[0] - h * dS[0], left[1] - h * dS[1]);
+  else if (cap === 'round') arcPoints(ring, start[0], start[1], h, Math.atan2(-dS[0], dS[1]), -Math.PI, tol);
+  return [signedArea(ring) < 0 ? reverseRing(ring) : ring];
+}
+
+// Gap closing ------------------------------------------------------------
+
+/**
+ * Extends loose line ends that stop within `gap` of another line, measured
+ * between their visible edges, to the nearest point on that line, so the
+ * two overlap. Works on centre lines, before outlines are built.
+ * lines: [{ pts, closed, h }] (h: half the line width). Changes pts in place.
+ */
+export function closeGaps(lines, gap) {
+  if (!(gap > 0)) return;
+  const segs = [];
+  let maxH = 0;
+  lines.forEach((l, li) => {
+    maxH = Math.max(maxH, l.h);
+    const p = l.pts;
+    let at = 0;
+    for (let i = 2; i < p.length; i += 2) {
+      const len = Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+      segs.push({ ax: p[i - 2], ay: p[i - 1], bx: p[i], by: p[i + 1], li, s0: at, s1: at + len, h: l.h });
+      at += len;
+    }
+    l.length = at;
+  });
+  const reach = gap + 2 * maxH;
+  const box = bounds(lines.map((l) => l.pts));
+  const cell = Math.max(reach, Math.hypot(box.maxX - box.minX, box.maxY - box.minY) / 1024);
+  const grid = new Map();
+  const key = (gx, gy) => `${gx},${gy}`;
+  for (const g of segs) {
+    for (let gx = Math.floor(Math.min(g.ax, g.bx) / cell); gx <= Math.floor(Math.max(g.ax, g.bx) / cell); gx++) {
+      for (let gy = Math.floor(Math.min(g.ay, g.by) / cell); gy <= Math.floor(Math.max(g.ay, g.by) / cell); gy++) {
+        if (!grid.has(key(gx, gy))) grid.set(key(gx, gy), []);
+        grid.get(key(gx, gy)).push(g);
+      }
+    }
+  }
+  const extensions = [];
+  lines.forEach((l, li) => {
+    const p = l.pts;
+    if (l.closed || p.length < 4 || (p[0] === p[p.length - 2] && p[1] === p[p.length - 1])) return;
+    for (const atEnd of [false, true]) {
+      const x = atEnd ? p[p.length - 2] : p[0], y = atEnd ? p[p.length - 1] : p[1];
+      const along = atEnd ? l.length : 0;
+      let best = null;
+      const seen = new Set();
+      const gx = Math.floor(x / cell), gy = Math.floor(y / cell);
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oy = -1; oy <= 1; oy++) {
+          for (const g of grid.get(key(gx + ox, gy + oy)) || []) {
+            if (seen.has(g)) continue;
+            seen.add(g);
+            // Skip the line's own segments next to this end.
+            if (g.li === li && Math.max(0, g.s0 - along, along - g.s1) < 2 * (reach + l.h)) continue;
+            const dx = g.bx - g.ax, dy = g.by - g.ay, ll = dx * dx + dy * dy;
+            const t = ll ? Math.max(0, Math.min(1, ((x - g.ax) * dx + (y - g.ay) * dy) / ll)) : 0;
+            const qx = g.ax + t * dx, qy = g.ay + t * dy;
+            const dist = Math.hypot(qx - x, qy - y);
+            const visible = dist - l.h - g.h;
+            if (visible > 0 && visible <= gap && (!best || visible < best.visible)) best = { visible, qx, qy };
+            if (visible <= 0) { best = null; ox = oy = 2; break; }
+          }
+        }
+      }
+      if (best) extensions.push([l, atEnd, best.qx, best.qy]);
+    }
+  });
+  for (const [l, atEnd, qx, qy] of extensions) {
+    if (atEnd) l.pts.push(qx, qy); else l.pts.unshift(qx, qy);
+  }
+}
+
+// Panels ------------------------------------------------------------------
+
+// A point well inside a face (outer ring plus holes, even-odd).
+function interiorPoint(rings) {
+  const ys = [...new Set(rings[0].filter((_, i) => i % 2))].sort((a, b) => a - b);
+  const gaps = [];
+  for (let i = 1; i < ys.length; i++) gaps.push([ys[i] - ys[i - 1], (ys[i] + ys[i - 1]) / 2]);
+  gaps.sort((a, b) => b[0] - a[0]);
+  let best = null;
+  for (const [, y] of gaps.slice(0, 4)) {
+    const xs = [];
+    for (const r of rings) {
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+        const yi = r[i + 1], yj = r[j + 1];
+        if ((yi > y) !== (yj > y)) xs.push(r[i] + ((r[j] - r[i]) * (y - yi)) / (yj - yi));
+      }
+    }
+    xs.sort((a, b) => a - b);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      if (!best || xs[i + 1] - xs[i] > best.w) best = { w: xs[i + 1] - xs[i], x: (xs[i] + xs[i + 1]) / 2, y };
+    }
+  }
+  return best;
+}
+
+function windingOf(rings, x, y, evenodd) {
+  let w = 0;
+  for (const r of rings) {
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      const xi = r[i], yi = r[i + 1], xj = r[j], yj = r[j + 1];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) w += evenodd ? 1 : yj > yi ? 1 : -1;
+    }
+  }
+  return evenodd ? w % 2 : w;
+}
+
+/**
+ * Finds the areas of a drawing that no ink covers.
+ * shapes: [{ lines: [{ pts, closed }], stroke: { width, cap, join, miter } | null, fill: { rule } | null }].
+ *   A stroke's outline and a fill's inside are ink. A plain array of points
+ *   is a zero-width line: it separates panels without taking up room.
+ * gap: ink closer than this is joined (drawing units). tol: curve accuracy.
  * Returns { panels: [{ rings: [outer, ...holes], area }], stats }.
  */
-export function panelize(lines, { gap = 0 } = {}) {
-  lines = lines.filter((p) => p.length >= 4 && p.every(Number.isFinite));
-  const b = bounds(lines);
-  const diag = Number.isFinite(b.minX) ? Math.hypot(b.maxX - b.minX, b.maxY - b.minY) : 0;
-  const empty = { panels: [], stats: { strokes: lines.length, segments: 0, panels: 0 } };
-  if (!diag) return empty;
-  const eps = Math.max(gap, diag * 1e-9);
+export function panelize(shapes, { gap = 0, tol } = {}) {
+  const ok = (p) => p && p.length >= 4 && p.every(Number.isFinite);
+  shapes = shapes.map((s) => (Array.isArray(s) ? { lines: [{ pts: s, closed: false }] } : s))
+    .map((s) => ({ ...s, lines: (s.lines || []).filter((l) => ok(l.pts)) }))
+    .filter((s) => s.lines.length);
+  const centre = bounds(shapes.flatMap((s) => s.lines.map((l) => l.pts)));
+  const size = Number.isFinite(centre.minX) ? Math.hypot(centre.maxX - centre.minX, centre.maxY - centre.minY) : 0;
+  const empty = { panels: [], stats: { shapes: shapes.length, segments: 0, panels: 0 } };
+  if (!size) return empty;
+  tol = tol || size / 4000;
 
-  // Points and segments. Segment k runs from point sa[k] to sb[k], with
-  // arc-length positions s0..s1 along its own stroke (sl).
+  // Close gaps on copies of the centre lines. Fills take part as lines to reach.
+  shapes = shapes.map((s) => {
+    const h = s.stroke && s.stroke.width > 0 ? s.stroke.width / 2 : 0;
+    return { ...s, lines: s.lines.map((l) => ({ ...l, pts: [...l.pts], h, closed: l.closed || !!s.fill })) };
+  });
+  closeGaps(shapes.flatMap((s) => s.lines), gap);
+
+  // Everything that bounds a panel, as polylines; left: ink on the left.
+  const polys = [];
+  const strokeSegs = [];
+  const fills = [];
+  let maxH = 0;
+  for (const s of shapes) {
+    const h = s.stroke && s.stroke.width > 0 ? s.stroke.width / 2 : 0;
+    if (h > 0) {
+      maxH = Math.max(maxH, h);
+      for (const l of s.lines) {
+        for (const r of strokeOutline(l.pts, l.closed, h, { ...s.stroke, tol })) if (r.length >= 6) polys.push({ pts: closeRing(r), left: 1 });
+        const p = l.pts;
+        for (let i = 2; i < p.length; i += 2) strokeSegs.push([p[i - 2], p[i - 1], p[i], p[i + 1], h]);
+        if (l.closed) strokeSegs.push([p.at(-2), p.at(-1), p[0], p[1], h]);
+      }
+    }
+    if (s.fill) {
+      const rings = s.lines.map((l) => l.pts);
+      for (const r of rings) polys.push({ pts: closeRing(r), left: 0 });
+      fills.push({ rings, evenodd: s.fill.rule === 'evenodd', box: bounds(rings) });
+    }
+    if (!s.fill && !(h > 0)) for (const l of s.lines) polys.push({ pts: l.closed ? closeRing(l.pts) : l.pts, left: 0 });
+  }
+  const lines = polys.map((p) => p.pts);
+  const b = bounds(lines);
+  const diag = Math.hypot(b.maxX - b.minX, b.maxY - b.minY);
+  // Points this close are the same point: only there to absorb rounding.
+  const eps = diag * 1e-8;
+
+  // Points and segments. Segment k runs from point sa[k] to sb[k]; sf: ink on its left.
   const px = [], py = [];
-  const sa = [], sb = [], sl = [], s0 = [], s1 = [];
-  lines.forEach((p, li) => {
-    let prevId = -1, len = 0;
+  const sa = [], sb = [], sf = [];
+  for (const { pts: p, left } of polys) {
+    let prevId = -1, firstId = -1;
     for (let i = 0; i < p.length; i += 2) {
-      const id = px.push(p[i]) - 1; py.push(p[i + 1]);
+      // A loop that ends where it started shares that point.
+      const closes = i > 0 && i === p.length - 2 && p[i] === p[0] && p[i + 1] === p[1];
+      let id = firstId;
+      if (!closes) { id = px.push(p[i]) - 1; py.push(p[i + 1]); }
+      if (firstId < 0) firstId = id;
       if (prevId >= 0) {
-        const l = Math.hypot(px[id] - px[prevId], py[id] - py[prevId]);
-        if (l === 0) { px.pop(); py.pop(); continue; }
-        sa.push(prevId); sb.push(id); sl.push(li); s0.push(len); len += l; s1.push(len);
+        if (px[id] === px[prevId] && py[id] === py[prevId]) { if (!closes) { px.pop(); py.pop(); } continue; }
+        sa.push(prevId); sb.push(id); sf.push(left);
       }
       prevId = id;
     }
-  });
+  }
   const nSeg = sa.length;
   const nPt = px.length;
+  if (!nSeg) return empty;
 
-  // Union-find over points. A merged group never grows wider than 2 * eps,
-  // so dense strokes running side by side can't chain into one point.
+  // Union-find over points that coincide.
   const parent = [];
-  const gx0 = [], gy0 = [], gx1 = [], gy1 = [];
-  const addRoot = (i) => { parent[i] = i; gx0[i] = gx1[i] = px[i]; gy0[i] = gy1[i] = py[i]; };
-  for (let i = 0; i < px.length; i++) addRoot(i);
+  for (let i = 0; i < px.length; i++) parent[i] = i;
   const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-  const union = (i, j) => {
-    i = find(i); j = find(j);
-    if (i === j) return true;
-    const x0 = Math.min(gx0[i], gx0[j]), x1 = Math.max(gx1[i], gx1[j]);
-    const y0 = Math.min(gy0[i], gy0[j]), y1 = Math.max(gy1[i], gy1[j]);
-    if (x1 - x0 > 2 * eps || y1 - y0 > 2 * eps) return false;
-    parent[j] = i; gx0[i] = x0; gx1[i] = x1; gy0[i] = y0; gy1[i] = y1;
-    return true;
-  };
+  const union = (i, j) => { i = find(i); j = find(j); if (i !== j) parent[Math.max(i, j)] = Math.min(i, j); };
 
   // Split points per segment: [t, pointId] pairs.
   const splits = Array.from({ length: nSeg }, () => []);
 
   // Uniform grid; each segment is entered in the cells it passes through.
   let total = 0;
-  for (let k = 0; k < nSeg; k++) total += s1[k] - s0[k];
+  for (let k = 0; k < nSeg; k++) total += Math.hypot(px[sb[k]] - px[sa[k]], py[sb[k]] - py[sa[k]]);
   const cell = Math.max(total / nSeg, 4 * eps, diag / 4096);
   const cols = Math.ceil((b.maxX - b.minX + 2 * eps) / cell) + 1;
   const grid = new Map();
@@ -376,9 +612,7 @@ export function panelize(lines, { gap = 0 } = {}) {
             splits[i].push([t, id]); splits[j].push([u, id]);
           }
         }
-        // Gap closing and touching strokes, except between neighbouring
-        // parts of one stroke, which would otherwise fold dense curves up.
-        if (sl[i] === sl[j] && Math.max(s0[j] - s1[i], s0[i] - s1[j]) < 4 * eps) continue;
+        // Ends and corners lying on another segment, and overlapping edges.
         near(a, j); near(bb, j); near(c, i); near(d, i);
       }
     }
@@ -393,11 +627,11 @@ export function panelize(lines, { gap = 0 } = {}) {
   for (let i = 0; i < px.length; i++) {
     const gx = Math.floor((px[i] - b.minX) / pcell) + 1, gy = Math.floor((py[i] - b.minY) / pcell) + 1;
     if (i >= nPt) {
-      addRoot(i);
+      parent[i] = i;
       search: for (let ox = -1; ox <= 1; ox++) {
         for (let oy = -1; oy <= 1; oy++) {
           for (const j of pgrid.get(pkey(gx + ox, gy + oy)) || []) {
-            if (Math.hypot(px[j] - px[i], py[j] - py[i]) <= eps && union(j, i)) break search;
+            if (Math.hypot(px[j] - px[i], py[j] - py[i]) <= eps) { union(j, i); break search; }
           }
         }
       }
@@ -419,17 +653,22 @@ export function panelize(lines, { gap = 0 } = {}) {
     nodeOf[i] = nodeOf[r];
   }
 
-  // Edges between merged nodes, without duplicates.
+  // Edges between merged nodes, without duplicates. inkLeft holds the
+  // directed edges u -> v that have ink (a stroke's inside) on their left.
   const adj = Array.from({ length: nx.length }, () => new Set());
+  const inkLeft = new Set();
   for (let k = 0; k < nSeg; k++) {
     const pts = [[0, sa[k]], ...splits[k], [1, sb[k]]].sort((p, q) => p[0] - q[0]);
     for (let i = 1; i < pts.length; i++) {
       const u = nodeOf[pts[i - 1][1]], v = nodeOf[pts[i][1]];
-      if (u !== v) { adj[u].add(v); adj[v].add(u); }
+      if (u === v) continue;
+      adj[u].add(v); adj[v].add(u);
+      if (sf[k]) inkLeft.add(u * nx.length + v);
     }
   }
 
-  // Prune loose ends (overshoots, stray lines) until every node closes a loop.
+  // Prune loose ends of plain lines until every node closes a loop. Stroke
+  // outlines are closed already.
   const queue = [];
   for (let v = 0; v < adj.length; v++) if (adj[v].size === 1) queue.push(v);
   while (queue.length) {
@@ -441,8 +680,10 @@ export function panelize(lines, { gap = 0 } = {}) {
   }
 
   // Neighbours sorted by angle; trace every face.
-  const ring = adj.map((set, v) => [...set].sort((p, q) => Math.atan2(ny[p] - ny[v], nx[p] - nx[v]) - Math.atan2(ny[q] - ny[v], nx[q] - nx[v])));
-  const pos = ring.map((list) => new Map(list.map((u, i) => [u, i])));
+  const ring = adj.map((set, v) => {
+    if (set.size < 2) return [...set];
+    return [...set].map((u) => [Math.atan2(ny[u] - ny[v], nx[u] - nx[v]), u]).sort((p, q) => p[0] - q[0]).map((e) => e[1]);
+  });
   const used = ring.map((list) => new Uint8Array(list.length));
   const comp = new Int32Array(nx.length).fill(-1);
   let nComp = 0;
@@ -458,39 +699,71 @@ export function panelize(lines, { gap = 0 } = {}) {
     for (let e0 = 0; e0 < ring[v0].length; e0++) {
       if (used[v0][e0]) continue;
       const r = [];
-      let v = v0, e = e0, guard = 0;
+      let v = v0, e = e0, guard = 0, ink = false;
       while (!used[v][e] && guard++ < 4 * nx.length + 8) {
         used[v][e] = 1;
         r.push(nx[v], ny[v]);
         const u = ring[v][e];
-        const k = pos[u].get(v);
+        if (inkLeft.has(v * nx.length + u)) ink = true;
+        const k = ring[u].indexOf(v);
         e = (k - 1 + ring[u].length) % ring[u].length;
         v = u;
       }
-      faces.push({ r, area: signedArea(r), comp: comp[v0] });
+      faces.push({ r, area: signedArea(r), comp: comp[v0], ink });
     }
   }
 
+  // Ink test for faces no ink edge borders: near a stroke's centre line, or inside a fill.
+  const scell = Math.max(2 * maxH, diag / 512);
+  const sgrid = new Map();
+  const skey = (gx, gy) => `${gx},${gy}`;
+  for (const g of strokeSegs) {
+    const [ax, ay, bx, by, h] = g;
+    for (let gx = Math.floor((Math.min(ax, bx) - h) / scell); gx <= Math.floor((Math.max(ax, bx) + h) / scell); gx++) {
+      for (let gy = Math.floor((Math.min(ay, by) - h) / scell); gy <= Math.floor((Math.max(ay, by) + h) / scell); gy++) {
+        const key = skey(gx, gy);
+        if (!sgrid.has(key)) sgrid.set(key, []);
+        sgrid.get(key).push(g);
+      }
+    }
+  }
+  const inked = (x, y) => {
+    for (const [ax, ay, bx, by, h] of sgrid.get(skey(Math.floor(x / scell), Math.floor(y / scell))) || []) {
+      const dx = bx - ax, dy = by - ay, ll = dx * dx + dy * dy;
+      const t = ll ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / ll)) : 0;
+      if (Math.hypot(ax + t * dx - x, ay + t * dy - y) < h) return true;
+    }
+    for (const f of fills) {
+      if (x < f.box.minX || x > f.box.maxX || y < f.box.minY || y > f.box.maxY) continue;
+      if (windingOf(f.rings, x, y, f.evenodd) !== 0) return true;
+    }
+    return false;
+  };
+
   const minArea = eps * eps;
-  const panels = faces.filter((f) => f.area > minArea).map((f) => ({ rings: [f.r], area: f.area, comp: f.comp, box: bounds([f.r]) }));
+  const bounded = faces.filter((f) => f.area > minArea).map((f) => ({ ...f, rings: [f.r], box: bounds([f.r]) }));
   const outers = faces.filter((f) => f.area < 0);
 
-  // A separate drawing inside a panel cuts a hole in it.
+  // A separate drawing inside a face cuts a hole in it.
   for (const o of outers) {
     const x = o.r[0], y = o.r[1];
     let best = null;
-    for (const p of panels) {
+    for (const p of bounded) {
       if (p.comp === o.comp || x < p.box.minX || x > p.box.maxX || y < p.box.minY || y > p.box.maxY) continue;
-      if ((!best || p.area < best.area) && contains(p.rings[0], x, y)) best = p;
+      if ((!best || p.area < best.area) && windingOf([p.rings[0]], x, y, true)) best = p;
     }
-    if (best) best.holes = [...(best.holes || []), o];
+    if (best) { best.rings.push(o.r); best.net = (best.net ?? best.area) + o.area; }
   }
-  for (const p of panels) for (const o of p.holes || []) { p.rings.push(o.r); p.net = (p.net ?? p.area) + o.area; }
 
+  const panels = bounded.filter((f) => {
+    if (f.ink) return false;
+    const pt = interiorPoint(f.rings);
+    return pt && !inked(pt.x, pt.y);
+  });
   panels.sort((p, q) => (p.box.minY - q.box.minY) || (p.box.minX - q.box.minX));
   return {
     panels: panels.map((p) => ({ rings: p.rings, area: p.net ?? p.area })),
-    stats: { strokes: lines.length, segments: nSeg, panels: panels.length },
+    stats: { shapes: shapes.length, segments: nSeg, panels: panels.length },
   };
 }
 

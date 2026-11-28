@@ -10,6 +10,7 @@ import { toast } from '../../shared/toast.js';
 import { strings } from './strings.js';
 import { IDENTITY, multiply, parseTransform, shapeToPath } from './geometry.js';
 import { EXAMPLE_SVG } from './example.js';
+import { ROOT_STYLE, computeStyle, inkOf, parseCss } from './paint.js';
 
 extendStrings(strings);
 
@@ -134,33 +135,34 @@ function load(text, file) {
   run();
 }
 
-// Shapes with their transforms, in the root's coordinate system.
+// Shapes with their transforms and paint, in the root's coordinate system.
+// Only ink counts: shapes with no visible stroke or fill are left out.
 const SHAPES = new Set(['path', 'line', 'polyline', 'polygon', 'rect', 'circle', 'ellipse']);
 const CONTAINERS = new Set(['g', 'a', 'switch', 'svg']);
-function hidden(el) {
-  const style = (el.getAttribute('style') || '').replace(/\s/g, '');
-  return el.getAttribute('display') === 'none' || /(^|;)display:none/.test(style);
-}
 function collect(root, doc) {
   const items = [];
+  const rules = parseCss([...doc.getElementsByTagName('style')].map((el) => el.textContent).join('\n'));
   // A symbol only draws through a use element that points at it.
-  const walk = (el, m, depth, isRoot, viaUse) => {
-    if (depth > 64 || hidden(el)) return;
+  const walk = (el, m, parent, depth, isRoot, viaUse) => {
+    if (depth > 64) return;
+    const style = computeStyle(el, parent, rules);
+    if (style.display === 'none') return;
     const tag = el.localName;
     const own = isRoot ? m : multiply(m, parseTransform(el.getAttribute('transform')));
     if (SHAPES.has(tag)) {
       const d = tag === 'path' ? el.getAttribute('d') : shapeToPath(tag, (a) => el.getAttribute(a));
-      if (d) items.push({ d, m: own });
+      const { stroke, fill } = inkOf(style);
+      if (d && (stroke || fill)) items.push({ d, m: own, stroke, fill });
     } else if (tag === 'use') {
       const ref = (el.getAttribute('href') || el.getAttribute('xlink:href') || '').replace(/^#/, '');
       const target = ref && doc.getElementById(ref);
       const x = parseFloat(el.getAttribute('x')) || 0, y = parseFloat(el.getAttribute('y')) || 0;
-      if (target && !target.contains(el)) walk(target, multiply(own, [1, 0, 0, 1, x, y]), depth + 1, false, true);
+      if (target && !target.contains(el)) walk(target, multiply(own, [1, 0, 0, 1, x, y]), style, depth + 1, false, true);
     } else if (CONTAINERS.has(tag) || (tag === 'symbol' && viaUse)) {
-      for (const child of el.children) walk(child, own, depth + 1, false, false);
+      for (const child of el.children) walk(child, own, style, depth + 1, false, false);
     }
   };
-  walk(root, IDENTITY, 0, true, false);
+  walk(root, IDENTITY, ROOT_STYLE, 0, true, false);
   return items;
 }
 
