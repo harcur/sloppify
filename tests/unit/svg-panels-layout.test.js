@@ -82,6 +82,31 @@ test('panels are turned to fit, unless turning is off', () => {
   assert.deepEqual(layoutSheets(bar, { ...tall, rotate: false }).tooLarge, [0]);
 });
 
+test('panels may turn to any angle: a bar too long for the sheet fits on the diagonal', () => {
+  // 120 long on a 90 x 90 usable area: only a slant fits.
+  const bar = [rect(0, 0, 120, 6)];
+  const layout = layoutSheets(bar, { ...sheet, budget: 0 });
+  assert.deepEqual(layout.tooLarge, []);
+  assert.equal(layout.sheets[0].parts.length, 1);
+  assertValid(layout, sheet);
+});
+
+test('a slanted panel is turned to lie flat, so more of them fit', () => {
+  // Bars drawn at 30 degrees, each 70 x 12: at their own angle they take 66 x 45 boxes.
+  const slanted = [...Array(6)].map((_, i) => {
+    const a = Math.PI / 6, c = Math.cos(a), s = Math.sin(a), ox = i * 100;
+    const pts = [[0, 0], [70, 0], [70, 12], [0, 12]].flatMap(([x, y]) => [ox + x * c - y * s, x * s + y * c]);
+    return { rings: [pts], area: 840 };
+  });
+  const layout = layoutSheets(slanted, { ...sheet, budget: 0 });
+  const moved = layout.sheets.flatMap((s) => s.parts.filter((p) => p.moved));
+  assert.ok(moved.length >= 4);
+  for (const p of moved) {
+    const b = boxOf(p), w = b.maxX - b.minX, h = b.maxY - b.minY;
+    assert.ok(Math.abs(Math.max(w, h) - 70) < 0.01 && Math.abs(Math.min(w, h) - 12) < 0.01, `moved bar is ${w} x ${h}`);
+  }
+});
+
 test('a sheet smaller than its margins places nothing', () => {
   const layout = layoutSheets([rect(0, 0, 1, 1)], { width: 10, height: 10, margin: 5 });
   assert.equal(layout.sheets.length, 0);

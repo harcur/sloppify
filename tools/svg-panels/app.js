@@ -241,9 +241,18 @@ function collect(root, doc) {
 
 // Processing -----------------------------------------------------------
 
-const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-worker.addEventListener('message', ({ data }) => {
+// A new job while one is running replaces the worker, so changes never queue
+// up behind a layout that is no longer wanted.
+let worker = null;
+let busy = false;
+function startWorker() {
+  if (worker) worker.terminate();
+  worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  worker.addEventListener('message', onResult);
+}
+function onResult({ data }) {
   if (data.id !== jobId || !source) return;
+  busy = false;
   main.setAttribute('aria-busy', 'false');
   if (data.error) { fail('failed', source.file); return; }
   const { file } = source;
@@ -277,7 +286,7 @@ worker.addEventListener('message', ({ data }) => {
     setStatus(data.count === 1 ? 'one' : 'done', { count: data.count, file });
   }
   downloadBtn.disabled = false;
-});
+}
 
 // The drawing preview shows everything drawn, also outside the file's own drawing area.
 function showWholeDrawing(box) {
@@ -308,9 +317,11 @@ function run() {
   jobId++;
   downloadBtn.disabled = true;
   main.setAttribute('aria-busy', 'true');
-  setStatus('working');
+  setStatus(settings.output === 'sheets' ? 'laying' : 'working');
   const { width, height, margin, spacing } = settings.sheet;
   const sheet = settings.output === 'sheets' ? { width, height, margin, spacing, rotate: settings.rotate === 'yes', scale: scale() } : null;
+  if (!worker || busy) startWorker();
+  busy = true;
   worker.postMessage({ id: jobId, sourceId: source.id, items: source.items, frame: source.frame, gap: settings.gap, fill: settings.fill, sheet });
 }
 
