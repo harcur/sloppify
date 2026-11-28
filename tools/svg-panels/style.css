@@ -41,7 +41,9 @@
 .sp-status { margin: 0; min-height: 1.5em; font-size: 14px; line-height: 1.5; }
 .sp-status[data-state="none"], .sp-status[data-state="noShapes"], .sp-status[data-state="notSvg"],
 .sp-status[data-state="tooBig"], .sp-status[data-state="failed"] { color: var(--danger); }
-.sp-download { width: 100%; }
+.sp-download, .sp-keep { width: 100%; }
+.sp-keep[hidden], .sp-progress[hidden] { display: none; }
+.sp-progress { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sp-download:disabled { cursor: not-allowed; border-color: var(--line); background: transparent; color: var(--muted); }
 .sp-summary { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 14px; line-height: 1.5; }
 .sp-summary:empty { display: none; }
