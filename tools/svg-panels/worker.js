@@ -3,7 +3,8 @@
 
 // Runs the panel search and the sheet layout off the main thread.
 // In: { id, sourceId, items: [{ d, m, stroke, fill }], frame, gap, fill, sheet, colours }
-//   sheet: null, or { width, height, margin, spacing, rotate, scale } in mm (scale: mm per drawing unit).
+//   sheet: null, or { width, height, margin, spacing, rotate, scale, mix } in mm (scale: mm per drawing unit;
+//   mix: 'together' packs all colours onto shared sheets, 'separate' gives each colour its own).
 //   colours: { of: [group id per panel, 0 for none], groups: [{ id, colour }] }.
 //   labels: { sheet } caption under each previewed sheet, {n} its number.
 // Out: { id, count, inkBox, panelBox, shapes, svg, groups } or { id, error }.
@@ -84,6 +85,36 @@ self.onmessage = ({ data }) => {
         const only = new Set(g.indices);
         return { id: g.id, count: g.indices.length, svg: buildSvg(panels, { ...opts, only }), preview: buildSvg(panels, { ...opts, only, ghost: coloured }), overview: null, sheets: null, tooLarge: 0 };
       });
+    } else if (coloured && sheet.mix !== 'separate') {
+      // All colours together on shared sheets; each colour step shows its panels there, the rest faint.
+      const mm = panels.map((p) => ({ rings: scaleRings(p.rings, sheet.scale), area: p.area * sheet.scale * sheet.scale }));
+      const layout = layoutSheets(mm, sheet);
+      const sheetOf = new Map();
+      layout.sheets.forEach((s, n) => { for (const p of s.parts) sheetOf.set(p.index, n); });
+      const groupOf = (i) => (palette.has(of[i]) ? of[i] : 0);
+      const sheetOpts = { ...sheet, fill, fillOf };
+      const caption = { outlines: true, label: labels.sheet || '' };
+      const many = layout.sheets.length > 1;
+      const marks = (list) => (many ? list.filter((i) => sheetOf.has(i)).map((i) => ({ i, text: String(sheetOf.get(i) + 1) })) : null);
+      out.svg = buildSheetsSvg(layout, mm, { ...sheetOpts, groupOf });
+      out.groups = groups.map((g) => {
+        const only = new Set(g.indices);
+        const on = layout.sheets.map((s, n) => ({ n: n + 1, parts: s.parts.filter((p) => only.has(p.index)), used: s.used })).filter((s) => s.parts.length);
+        return {
+          id: g.id, count: g.indices.length,
+          svg: buildSheetsSvg(layout, mm, { ...sheetOpts, only }),
+          preview: buildSheetsSvg(layout, mm, { ...sheetOpts, ...caption, only, ghost: true }),
+          overview: buildSvg(panels, { ...opts, only, ghost: true, marks: marks(g.indices) }),
+          sheets: on.map((s) => ({ n: s.n, count: s.parts.length, moved: s.parts.filter((p) => p.moved).length, used: s.used, shared: true })),
+          tooLarge: layout.tooLarge.filter((i) => only.has(i)).length,
+        };
+      });
+      out.all = {
+        preview: buildSheetsSvg(layout, mm, { ...sheetOpts, ...caption }),
+        overview: buildSvg(panels, { ...opts, marks: marks(panels.map((_, i) => i)) }),
+        sheetCount: layout.sheets.length,
+        tooLarge: layout.tooLarge.length,
+      };
     } else {
       // Each colour on sheets of its own: one glass or vinyl colour per sheet.
       const mm = panels.map((p) => ({ rings: scaleRings(p.rings, sheet.scale), area: p.area * sheet.scale * sheet.scale }));
@@ -122,10 +153,11 @@ self.onmessage = ({ data }) => {
     }
     // With colours, the first step shows them all together.
     if (coloured) {
-      const sheetCount = sheet ? out.groups.reduce((n, g) => n + g.sheets.length, 0) : 0;
+      const shared = sheet && out.all.sheetCount != null;
+      const sheetCount = !sheet ? 0 : shared ? out.all.sheetCount : out.groups.reduce((n, g) => n + g.sheets.length, 0);
       out.groups.unshift({
         id: 'all', count: panels.length, svg: out.svg, preview: sheet ? out.all.preview : out.svg, overview: sheet ? out.all.overview : null,
-        sheets: null, sheetCount, tooLarge: out.groups.reduce((n, g) => n + g.tooLarge, 0),
+        sheets: null, sheetCount, tooLarge: shared ? out.all.tooLarge : out.groups.reduce((n, g) => n + g.tooLarge, 0),
       });
       delete out.all;
     }

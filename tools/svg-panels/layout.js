@@ -17,7 +17,7 @@
 // the spacing, so moved panels stay at least the spacing apart from each
 // other and from panels that kept their place. All sizes are millimetres.
 
-import { panelColour, PLAIN_FILL, ringsToPath } from './geometry.js';
+import { panelColour, PLAIN_FILL, GHOST_OPACITY, ringsToPath } from './geometry.js';
 
 export const UNIT_MM = { mm: 1, cm: 10, in: 25.4, pt: 25.4 / 72, pc: 25.4 / 6, px: 25.4 / 96, '': 25.4 / 96 };
 
@@ -480,29 +480,42 @@ const fmt = (v) => String(Number(v.toFixed(3)));
  * counting from first).
  * Returns { markup, width, height }.
  */
-export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, ox: x0 = 0, oy = 0, prefix = '', label = '', first = 1 } = {}) {
+export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, ox: x0 = 0, oy = 0, prefix = '', label = '', first = 1, only = null, ghost = false, groupOf = null } = {}) {
   const gap = Math.max(width, height) * 0.08;
   const colour = (i) => (fillOf ? fillOf(i) : fill === 'plain' ? PLAIN_FILL : panelColour(i));
   const n = layout.sheets.length;
+  // Panels drawn in full, panels drawn faint (with ghost), and the rest left out.
+  const kind = (i) => (!only || only.has(i) ? 'full' : ghost ? 'faint' : null);
+  const draw = (items, groupId) => {
+    const faint = items.filter((it) => kind(it.i) === 'faint').map((it) => `<path fill="${colour(it.i)}" fill-opacity="${GHOST_OPACITY}" d="${ringsToPath(it.rings, 2)}"/>`);
+    const full = items.filter((it) => kind(it.i) === 'full');
+    const path = (it) => `<path id="${prefix}panel-${it.i + 1}" fill="${colour(it.i)}" d="${ringsToPath(it.rings, 2)}"/>`;
+    let body;
+    if (groupOf) {
+      const byGroup = new Map();
+      for (const it of full) { const g = groupOf(it.i); if (!byGroup.has(g)) byGroup.set(g, []); byGroup.get(g).push(it); }
+      body = [...byGroup].sort((a, b) => (a[0] || Infinity) - (b[0] || Infinity)).map(([g, list]) => `<g id="${groupId}-colour-${g}">\n${list.map(path).join('\n')}\n</g>`);
+    } else body = full.map(path);
+    return [...faint, ...body].join('\n');
+  };
   const groups = layout.sheets.map((s, i) => {
     const ox = x0 + i * (width + gap);
-    const paths = s.parts.map((p) => {
-      const rings = ox || oy ? mapRings(p.rings, (u, v) => [u + ox, v + oy]) : p.rings;
-      return `<path id="${prefix}panel-${p.index + 1}" fill="${colour(p.index)}" d="${ringsToPath(rings, 2)}"/>`;
-    }).join('\n');
+    const items = s.parts.map((p) => ({ i: p.index, rings: ox || oy ? mapRings(p.rings, (u, v) => [u + ox, v + oy]) : p.rings }));
     const fs = Math.max(width, height) * 0.06;
     const caption = outlines && label ? `<text x="${fmt(ox + width / 2)}" y="${fmt(oy + height + fs * 1.1)}" font-size="${fmt(fs)}" font-family="system-ui, sans-serif" text-anchor="middle" fill="#5a5a5a">${String(label).replace('{n}', first + i).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>\n` : '';
     const edge = outlines ? `${caption}<rect class="sheet-edge" x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(width)}" height="${fmt(height)}" fill="#ffffff" stroke="#8a8a8a" stroke-width="${fmt(Math.max(width, height) / 400)}"/>\n` : '';
-    return `${edge}<g id="${prefix}sheet-${i + 1}">\n${paths}\n</g>`;
+    const id = `${prefix}sheet-${i + 1}`;
+    return `${edge}<g id="${id}">\n${draw(items, id)}\n</g>`;
   });
   let total = n ? n * width + (n - 1) * gap : 0;
   let tall = n ? height + (outlines && label ? Math.max(width, height) * 0.06 * 1.5 : 0) : 0;
-  if (layout.tooLarge.length) {
-    const rings = layout.tooLarge.map((i) => panels[i].rings);
+  const large = layout.tooLarge.filter((i) => kind(i));
+  if (large.length) {
+    const rings = large.map((i) => panels[i].rings);
     const b = boundsOf(rings.map((r) => r[0]));
     const dx = x0 + (n ? total + gap : 0) - b.minX, dy = oy - b.minY;
-    const paths = layout.tooLarge.map((i, k) => `<path id="${prefix}panel-${i + 1}" fill="${colour(i)}" d="${ringsToPath(mapRings(rings[k], (u, v) => [u + dx, v + dy]), 2)}"/>`).join('\n');
-    groups.push(`<g id="${prefix}too-large">\n${paths}\n</g>`);
+    const items = large.map((i, k) => ({ i, rings: mapRings(rings[k], (u, v) => [u + dx, v + dy]) }));
+    groups.push(`<g id="${prefix}too-large">\n${draw(items, `${prefix}too-large`)}\n</g>`);
     total = (n ? total + gap : 0) + (b.maxX - b.minX);
     tall = Math.max(tall, b.maxY - b.minY);
   }

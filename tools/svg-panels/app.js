@@ -24,6 +24,7 @@ const FILLS = ['varied', 'groups', 'plain'];
 const OUTPUTS = ['drawing', 'sheets'];
 const UNITS = ['mm', 'cm', 'in'];
 const YESNO = ['yes', 'no'];
+const MIXES = ['together', 'separate'];
 // Sheet sizes are kept in millimetres and shown in the chosen unit.
 const SHEET = { width: 300, height: 300, margin: 5, spacing: 2 };
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -39,6 +40,7 @@ const settings = {
   output: OUTPUTS.includes(saved.output) ? saved.output : 'drawing',
   unit: UNITS.includes(saved.unit) ? saved.unit : 'mm',
   rotate: YESNO.includes(saved.rotate) ? saved.rotate : 'yes',
+  mix: MIXES.includes(saved.mix) ? saved.mix : 'together',
   sheet: Object.fromEntries(Object.entries(SHEET).map(([key, d]) => [key, positive(saved.sheet && saved.sheet[key], d)])),
 };
 const save = () => { if (saving) store.set('settings', settings); };
@@ -118,10 +120,13 @@ const drawingHeight = h('div', { class: 'sp-num' },
   h('label', { class: 'sp-num-label', for: 'sp-drawingHeight' }, t(k('drawingHeight'))), drawingHeightValue);
 const unitField = seg('unit', UNITS, settings.unit, (v) => { settings.unit = v; save(); syncSheetFields(); renderCut(); });
 const rotateField = seg('rotate', YESNO, settings.rotate, (v) => { settings.rotate = v; save(); run(); });
+const mixField = seg('mix', MIXES, settings.mix, (v) => { settings.mix = v; save(); run(); });
+mixField.append(h('p', { class: 'sp-hint' }, t(k('mixHint'))));
 const sheetsBox = h('div', { class: 'sp-sheets' },
   h('p', { class: 'sp-hint' }, t(k('sheetsHint'))),
   h('div', { class: 'sp-num-grid' }, sheetFields),
   h('div', { class: 'sp-pair' }, unitField, rotateField),
+  mixField,
   h('div', { class: 'sp-num-grid' }, drawingWidthField, drawingHeight));
 const outputField = seg('output', OUTPUTS, settings.output, (v) => { settings.output = v; save(); syncSheetFields(); run(); });
 outputField.classList.add('sp-output');
@@ -336,8 +341,10 @@ function onResult({ data }) {
   const each = groupsOut.filter((g) => g.id !== 'all');
   const colours = each.filter((g) => g.id).length;
   if (sheets) {
-    const n = each.reduce((s, g) => s + g.sheets.length, 0);
-    const tooLarge = each.reduce((s, g) => s + g.tooLarge, 0);
+    // With colours, the All colours step has the totals (shared sheets count once).
+    const all = groupsOut.find((g) => g.id === 'all');
+    const n = all ? all.sheetCount : each.reduce((s, g) => s + g.sheets.length, 0);
+    const tooLarge = all ? all.tooLarge : each.reduce((s, g) => s + g.tooLarge, 0);
     const key = tooLarge ? (n === 1 ? 'someOneSheet' : 'someSheets') : n === 1 ? 'oneSheet' : 'sheets';
     setStatus(key, { count: data.count, placed: data.count - tooLarge, sheets: n, file });
   } else {
@@ -505,7 +512,7 @@ function renderCut() {
   if (g.sheets) {
     const unit = t(k(`unit.${settings.unit}`));
     g.sheets.forEach((s, i) => {
-      const key = !s.moved ? 'sheet.kept' : s.moved === s.count ? 'sheet.packed' : 'sheet.mixed';
+      const key = s.shared ? 'sheet.shared' : !s.moved ? 'sheet.kept' : s.moved === s.count ? 'sheet.packed' : 'sheet.mixed';
       cutSummary.append(h('li', {}, t(k(key), { n: s.n || i + 1, count: s.count, moved: s.moved, w: toUnit(s.used.width), h: toUnit(s.used.height), unit })));
     });
     if (g.tooLarge) cutSummary.append(h('li', { class: 'sp-warn' }, t(k('status.tooLarge'), { count: g.tooLarge })));
@@ -520,7 +527,7 @@ function run() {
   main.setAttribute('aria-busy', 'true');
   setStatus(settings.output === 'sheets' ? 'laying' : 'working');
   const { width, height, margin, spacing } = settings.sheet;
-  const sheet = settings.output === 'sheets' ? { width, height, margin, spacing, rotate: settings.rotate === 'yes', scale: scale() } : null;
+  const sheet = settings.output === 'sheets' ? { width, height, margin, spacing, rotate: settings.rotate === 'yes', scale: scale(), mix: settings.mix } : null;
   const colours = { of: paint.of, groups: paint.groups.map((colour, g) => ({ id: g + 1, colour })) };
   if (!worker || busy) startWorker();
   busy = true;
