@@ -179,3 +179,17 @@ test('all colours together: every sheet in one grid, numbered through, too-large
   assert.ok(w > 300 && h < w, `grid is ${w} x ${h}`);
   assert.match(svg, /id="all-too-large"/);
 });
+
+test('shared sheets: one colour in full, others faint, and colour groups within each sheet', () => {
+  const panels = [rect(0, 0, 40, 40), rect(50, 0, 40, 40)];
+  const layout = layoutSheets(panels, { ...sheet, budget: 0 });
+  const fillOf = (i) => ['#ff0000', '#0000ff'][i];
+  const grouped = buildSheetsSvg(layout, panels, { ...sheet, fillOf, groupOf: (i) => i + 1 });
+  assert.match(grouped, /<g id="sheet-1-colour-1">\n<path id="panel-1" fill="#ff0000"/);
+  assert.match(grouped, /<g id="sheet-1-colour-2">\n<path id="panel-2" fill="#0000ff"/);
+  const faint = buildSheetsSvg(layout, panels, { ...sheet, fillOf, only: new Set([1]), ghost: true });
+  assert.match(faint, /<path fill="#ff0000" fill-opacity="0.3"/);
+  assert.match(faint, /<path id="panel-2" fill="#0000ff"/);
+  const alone = buildSheetsSvg(layout, panels, { ...sheet, fillOf, only: new Set([1]) });
+  assert.equal((alone.match(/<path /g) || []).length, 1);
+});
