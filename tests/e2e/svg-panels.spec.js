@@ -32,7 +32,7 @@ test('a drawing with crossing strokes becomes one path per panel', async ({ page
   const { name, text } = await downloadSvg(page);
   expect(name).toBe('grid-panels.svg');
   expect(text.match(/<path /g)).toHaveLength(9);
-  expect(text).toContain('viewBox="0 0 90 90"');
+  expect(text).toContain('viewBox="1 1 88 88"');
   expect(text).not.toContain('stroke-width');
 });
 
