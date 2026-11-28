@@ -11,6 +11,7 @@ import { strings } from './strings.js';
 import { IDENTITY, multiply, parseTransform, shapeToPath } from './geometry.js';
 import { EXAMPLE_SVG } from './example.js';
 import { ROOT_STYLE, computeStyle, inkOf, parseCss } from './paint.js';
+import { UNIT_MM, mmPerUnit } from './layout.js';
 
 extendStrings(strings);
 
@@ -20,15 +21,25 @@ const { main } = initPage({ toolId: TOOL_ID, toolName: name, license: 'MIT', sou
 
 const GAPS = ['off', 'small', 'medium', 'large'];
 const FILLS = ['varied', 'plain'];
+const OUTPUTS = ['drawing', 'sheets'];
+const UNITS = ['mm', 'cm', 'in'];
+const YESNO = ['yes', 'no'];
+// Sheet sizes are kept in millimetres and shown in the chosen unit.
+const SHEET = { width: 300, height: 300, margin: 5, spacing: 2 };
 const MAX_BYTES = 20 * 1024 * 1024;
 
 // Saved: settings only. Drawings are never stored.
 const store = openStore(TOOL_ID, { version: 1 });
 const saving = await guardStore(store, name);
 const saved = (saving && store.get('settings', {})) || {};
+const positive = (v, d) => (typeof v === 'number' && v >= 0 && Number.isFinite(v) ? v : d);
 const settings = {
   gap: GAPS.includes(saved.gap) ? saved.gap : 'small',
   fill: FILLS.includes(saved.fill) ? saved.fill : 'varied',
+  output: OUTPUTS.includes(saved.output) ? saved.output : 'drawing',
+  unit: UNITS.includes(saved.unit) ? saved.unit : 'mm',
+  rotate: YESNO.includes(saved.rotate) ? saved.rotate : 'yes',
+  sheet: Object.fromEntries(Object.entries(SHEET).map(([key, d]) => [key, positive(saved.sheet && saved.sheet[key], d)])),
 };
 const save = () => { if (saving) store.set('settings', settings); };
 
@@ -61,16 +72,75 @@ gapField.append(h('p', { class: 'sp-hint' }, t(k('gapHint'))));
 const fillField = seg('fill', FILLS, settings.fill, (v) => { settings.fill = v; save(); run(); });
 fillField.classList.add('sp-fill');
 
+// Sheets: a size to lay the panels out on, such as a cutting mat.
+const toUnit = (mm) => Number((mm / UNIT_MM[settings.unit]).toFixed(settings.unit === 'mm' ? 1 : 3));
+const later = (() => { let timer; return (fn) => { clearTimeout(timer); timer = setTimeout(fn, 350); }; })();
+function numberField(id, getMm, setMm, { min = 0 } = {}) {
+  const input = h('input', { class: 'sp-input', id: `sp-${id}`, type: 'text', inputmode: 'decimal', autocomplete: 'off', spellcheck: 'false' });
+  const suffix = h('span', { class: 'sp-suffix', 'aria-hidden': 'true' });
+  const field = h('div', { class: 'sp-num' },
+    h('label', { class: 'sp-num-label', for: `sp-${id}` }, t(k(id))),
+    h('div', { class: 'sp-control' }, input, suffix));
+  const sync = () => {
+    if (document.activeElement !== input) { const v = getMm(); input.value = v == null ? '' : String(toUnit(v)); }
+    suffix.textContent = t(k(`unit.${settings.unit}`));
+    input.setAttribute('aria-label', `${t(k(id))}, ${t(k(`unitName.${settings.unit}`))}`);
+  };
+  input.addEventListener('input', () => {
+    const v = Number(input.value.replace(',', '.'));
+    const ok = input.value.trim() !== '' && Number.isFinite(v) && v >= min && (min > 0 || v >= 0) && !(min > 0 && v === 0);
+    input.setAttribute('aria-invalid', String(!ok));
+    if (ok) { setMm(v * UNIT_MM[settings.unit]); later(() => { save(); run(); }); }
+  });
+  input.addEventListener('blur', sync);
+  field.sync = sync;
+  return field;
+}
+const setSheet = (key) => (mm) => { settings.sheet[key] = mm; };
+const sheetFields = [
+  numberField('sheetWidth', () => settings.sheet.width, setSheet('width'), { min: 1e-9 }),
+  numberField('sheetHeight', () => settings.sheet.height, setSheet('height'), { min: 1e-9 }),
+  numberField('margin', () => settings.sheet.margin, setSheet('margin')),
+  numberField('spacing', () => settings.sheet.spacing, setSheet('spacing')),
+];
+// The drawing's real size: read from the file, or set here for this file.
+const drawingWidthField = numberField('drawingWidth', () => (source && source.panelBox ? source.panelBox.width * scale() : null), (mm) => {
+  if (source && source.panelBox && source.panelBox.width > 0) source.scale = mm / source.panelBox.width;
+}, { min: 1e-9 });
+const drawingHeightValue = h('output', { class: 'sp-readout', id: 'sp-drawingHeight', 'aria-live': 'polite' });
+const drawingHeight = h('div', { class: 'sp-num' },
+  h('label', { class: 'sp-num-label', for: 'sp-drawingHeight' }, t(k('drawingHeight'))), drawingHeightValue);
+const unitField = seg('unit', UNITS, settings.unit, (v) => { settings.unit = v; save(); syncSheetFields(); renderSummary(); });
+const rotateField = seg('rotate', YESNO, settings.rotate, (v) => { settings.rotate = v; save(); run(); });
+const summary = h('ul', { class: 'sp-summary' });
+const sheetsBox = h('div', { class: 'sp-sheets' },
+  h('p', { class: 'sp-hint' }, t(k('sheetsHint'))),
+  h('div', { class: 'sp-num-grid' }, sheetFields),
+  h('div', { class: 'sp-pair' }, unitField, rotateField),
+  h('div', { class: 'sp-num-grid' }, drawingWidthField, drawingHeight));
+const outputField = seg('output', OUTPUTS, settings.output, (v) => { settings.output = v; save(); syncSheetFields(); run(); });
+outputField.classList.add('sp-output');
+outputField.append(sheetsBox);
+const scale = () => (source && source.scale) || (source ? mmPerUnit(source.frame) : 1);
+function syncSheetFields() {
+  sheetsBox.hidden = settings.output !== 'sheets';
+  for (const f of [...sheetFields, drawingWidthField]) f.sync();
+  const box = source && source.panelBox;
+  drawingHeightValue.textContent = box ? `${toUnit(box.height * scale())} ${t(k(`unit.${settings.unit}`))}` : '';
+}
+
 const drawingImg = h('img', { class: 'sp-img', alt: t(k('drawingAlt')) });
 const panelsImg = h('img', { class: 'sp-img', alt: '' });
-const figure = (img, label, which) => h('figure', { class: 'sp-figure', 'data-which': which },
-  h('figcaption', { class: 'sp-caption' }, label), h('div', { class: 'sp-frame' }, img));
-const drawingFig = figure(drawingImg, t(k('drawing')), 'drawing');
-const panelsFig = figure(panelsImg, t(k('panels')), 'panels');
+const figure = (img, caption, which) => h('figure', { class: 'sp-figure', 'data-which': which },
+  caption, h('div', { class: 'sp-frame' }, img));
+const panelsCaption = h('figcaption', { class: 'sp-caption' }, t(k('panels')));
+const drawingFig = figure(drawingImg, h('figcaption', { class: 'sp-caption' }, t(k('drawing'))), 'drawing');
+const panelsFig = figure(panelsImg, panelsCaption, 'panels');
 const empty = h('p', { class: 'sp-empty' }, t(k('drop')));
 const previews = h('div', { class: 'sp-previews', 'data-show': 'panels', hidden: true }, drawingFig, panelsFig);
 const viewField = seg('view', ['drawing', 'panels'], 'panels', (v) => { previews.dataset.show = v; });
 viewField.classList.add('sp-view-toggle');
+const panelsToggle = viewField.querySelector('[data-value="panels"]');
 viewField.hidden = true;
 const view = h('section', { class: 'sp-view', 'aria-label': t(k('preview')) }, viewField, empty, previews);
 
@@ -81,8 +151,9 @@ main.append(
     h('div', { class: 'sp-actions' }, openBtn, exampleBtn, fileInput),
     view,
     h('div', { class: 'sp-result' }, status, downloadBtn),
-    gapField, fillField,
-    h('p', { class: 'sp-method' }, t(k('method')))),
+    summary,
+    gapField, fillField, outputField,
+    h('details', { class: 'sp-method' }, h('summary', {}, t(k('methodTitle'))), h('p', {}, t(k('method'))))),
 );
 
 // Loading --------------------------------------------------------------
@@ -90,6 +161,7 @@ main.append(
 let source = null; // { items, frame, file, text }
 let result = null; // { svg, file }
 let jobId = 0;
+let sourceCount = 0;
 const urls = { drawing: null, panels: null };
 
 function show(img, which, text) {
@@ -114,7 +186,8 @@ async function loadFile(file) {
 }
 
 function fail(key, file) {
-  source = null; result = null;
+  source = null; result = null; lastSheets = null;
+  renderSummary(); syncSheetFields();
   downloadBtn.disabled = true;
   previews.hidden = true; viewField.hidden = true; empty.hidden = false;
   show(drawingImg, 'drawing', null); show(panelsImg, 'panels', null);
@@ -129,7 +202,7 @@ function load(text, file) {
   if (!items.length) { fail('noShapes', file); return; }
   const frame = {};
   for (const a of ['viewBox', 'width', 'height']) { const v = root.getAttribute(a); if (v) frame[a] = v; }
-  source = { items, frame, file };
+  source = { id: ++sourceCount, items, frame, file, doc, root, scale: null, panelBox: null, framed: false };
   show(drawingImg, 'drawing', text);
   empty.hidden = true; previews.hidden = false; viewField.hidden = false;
   run();
@@ -174,18 +247,61 @@ worker.addEventListener('message', ({ data }) => {
   main.setAttribute('aria-busy', 'false');
   if (data.error) { fail('failed', source.file); return; }
   const { file } = source;
+  if (!source.framed && data.inkBox) showWholeDrawing(data.inkBox);
+  source.panelBox = data.panelBox;
+  syncSheetFields();
+  lastSheets = data.sheets;
+  renderSummary();
   if (!data.count) {
     result = null; downloadBtn.disabled = true; show(panelsImg, 'panels', null);
     panelsImg.alt = t(k('panelsAlt'), { count: 0 });
     setStatus('none', { file });
     return;
   }
-  result = { svg: data.svg, file: `${file.replace(/\.svg$/i, '') || 'drawing'}-panels.svg` };
-  show(panelsImg, 'panels', data.svg);
-  panelsImg.alt = t(k('panelsAlt'), { count: data.count });
+  const base = file.replace(/\.svg$/i, '') || 'drawing';
+  if (data.sheets) {
+    const n = data.sheets.summary.length;
+    result = { svg: data.sheets.svg, file: `${base}-sheets.svg` };
+    show(panelsImg, 'panels', data.sheets.preview);
+    panelsImg.alt = t(k('sheetsAlt'), { count: data.count, sheets: n });
+    panelsCaption.textContent = t(k('sheetsTitle'));
+    panelsToggle.textContent = t(k('view.sheets'));
+    const placed = data.count - data.sheets.tooLarge;
+    setStatus(data.sheets.tooLarge ? (n === 1 ? 'someOneSheet' : 'someSheets') : n === 1 ? 'oneSheet' : 'sheets', { count: data.count, placed, sheets: n, file });
+  } else {
+    result = { svg: data.svg, file: `${base}-panels.svg` };
+    show(panelsImg, 'panels', data.svg);
+    panelsImg.alt = t(k('panelsAlt'), { count: data.count });
+    panelsCaption.textContent = t(k('panels'));
+    panelsToggle.textContent = t(k('view.panels'));
+    setStatus(data.count === 1 ? 'one' : 'done', { count: data.count, file });
+  }
   downloadBtn.disabled = false;
-  setStatus(data.count === 1 ? 'one' : 'done', { count: data.count, file });
 });
+
+// The drawing preview shows everything drawn, also outside the file's own drawing area.
+function showWholeDrawing(box) {
+  source.framed = true;
+  const pad = Math.max(box.width, box.height) * 0.01;
+  const root = source.root.cloneNode(true);
+  root.setAttribute('viewBox', [box.x - pad, box.y - pad, box.width + 2 * pad, box.height + 2 * pad].join(' '));
+  root.removeAttribute('width');
+  root.removeAttribute('height');
+  show(drawingImg, 'drawing', new XMLSerializer().serializeToString(root));
+}
+
+let lastSheets = null;
+function renderSummary() {
+  summary.replaceChildren();
+  if (!lastSheets || settings.output !== 'sheets') return;
+  const unit = t(k(`unit.${settings.unit}`));
+  lastSheets.summary.forEach((s, i) => {
+    const key = !s.moved ? 'sheet.kept' : s.moved === s.count ? 'sheet.packed' : 'sheet.mixed';
+    summary.append(h('li', {}, t(k(key), { n: i + 1, count: s.count, moved: s.moved, w: toUnit(s.used.width), h: toUnit(s.used.height), unit })));
+  });
+  if (lastSheets.tooLarge) summary.append(h('li', { class: 'sp-warn' }, t(k('status.tooLarge'), { count: lastSheets.tooLarge })));
+  if (!lastSheets.summary.length && !lastSheets.tooLarge) summary.append(h('li', { class: 'sp-warn' }, t(k('status.badSheet'))));
+}
 
 function run() {
   if (!source) return;
@@ -193,7 +309,9 @@ function run() {
   downloadBtn.disabled = true;
   main.setAttribute('aria-busy', 'true');
   setStatus('working');
-  worker.postMessage({ id: jobId, items: source.items, frame: source.frame, gap: settings.gap, fill: settings.fill });
+  const { width, height, margin, spacing } = settings.sheet;
+  const sheet = settings.output === 'sheets' ? { width, height, margin, spacing, rotate: settings.rotate === 'yes', scale: scale() } : null;
+  worker.postMessage({ id: jobId, sourceId: source.id, items: source.items, frame: source.frame, gap: settings.gap, fill: settings.fill, sheet });
 }
 
 function download() {
@@ -216,3 +334,5 @@ view.addEventListener('drop', (e) => {
   const file = e.dataTransfer && e.dataTransfer.files[0];
   if (file) loadFile(file);
 });
+
+syncSheetFields();

@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 sloppify contributors
+// SPDX-License-Identifier: MIT
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { layoutSheets, buildSheetsSvg, mmPerUnit, rasterize, boundsOf } from '../../tools/svg-panels/layout.js';
+
+const rect = (x, y, w, h) => ({ rings: [[x, y, x + w, y, x + w, y + h, x, y + h]], area: w * h });
+const boxOf = (p) => boundsOf([p.rings[0]]);
+const sheet = { width: 100, height: 100, margin: 5, spacing: 2 };
+
+// Every panel on a sheet lies inside its margins, and moved panels keep the spacing from all others.
+function assertValid(layout, { width, height, margin, spacing }) {
+  for (const s of layout.sheets) {
+    const boxes = s.parts.map((p) => ({ ...boxOf(p), moved: p.moved }));
+    for (const b of boxes) {
+      assert.ok(b.minX >= margin - 1e-6 && b.minY >= margin - 1e-6, 'inside the top-left margin');
+      assert.ok(b.maxX <= width - margin + 1e-6 && b.maxY <= height - margin + 1e-6, 'inside the bottom-right margin');
+    }
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        if (!boxes[i].moved && !boxes[j].moved) continue;
+        const a = boxes[i], b = boxes[j];
+        const gap = Math.max(b.minX - a.maxX, a.minX - b.maxX, b.minY - a.maxY, a.minY - b.maxY);
+        assert.ok(gap >= spacing - 1e-6, `panels ${i} and ${j} are ${gap} apart`);
+      }
+    }
+  }
+}
+
+test('a drawing that fits keeps its own layout on one sheet', () => {
+  const panels = [rect(100, 200, 40, 40), rect(140, 200, 40, 40), rect(100, 240, 40, 40), rect(140, 240, 40, 40)];
+  const layout = layoutSheets(panels, sheet);
+  assert.equal(layout.sheets.length, 1);
+  const parts = layout.sheets[0].parts;
+  assert.equal(parts.length, 4);
+  assert.ok(parts.every((p) => !p.moved));
+  // Same relative positions, moved as one piece to the top-left margin.
+  assert.deepEqual(parts.map((p) => [boxOf(p).minX, boxOf(p).minY]), [[5, 5], [45, 5], [5, 45], [45, 45]]);
+});
+
+test('panels that don’t fit move into free space on the same sheet first', () => {
+  const panels = [0, 1, 2, 3].map((i) => rect(i * 40, 0, 40, 40));
+  const layout = layoutSheets(panels, sheet);
+  assert.equal(layout.sheets.length, 1);
+  assert.equal(layout.sheets[0].parts.filter((p) => p.moved).length, 2);
+  assertValid(layout, sheet);
+});
+
+test('extra sheets are used only when needed, with spacing and margins kept', () => {
+  const panels = [...Array(9)].map((_, i) => rect((i % 3) * 45, Math.floor(i / 3) * 45, 45, 45));
+  const layout = layoutSheets(panels, sheet);
+  assert.equal(layout.sheets.reduce((n, s) => n + s.parts.length, 0), 9);
+  assert.deepEqual(layout.tooLarge, []);
+  assertValid(layout, sheet);
+});
+
+test('extra sheets are packed towards the top left', () => {
+  const panels = [rect(0, 0, 90, 90), ...[...Array(4)].map((_, i) => rect(100 + i * 12, 0, 10, 10))];
+  const layout = layoutSheets(panels, sheet);
+  assert.equal(layout.sheets.length, 2);
+  const second = layout.sheets[1];
+  assert.equal(second.parts.length, 4);
+  assert.ok(second.used.height < 20, `uses ${second.used.height} mm of height`);
+  assertValid(layout, sheet);
+});
+
+test('a small panel can go inside a large panel’s hole', () => {
+  const frame = { rings: [[0, 0, 90, 0, 90, 90, 0, 90], [20, 20, 70, 20, 70, 70, 20, 70]], area: 8100 - 2500 };
+  const layout = layoutSheets([frame, rect(200, 0, 30, 30)], sheet);
+  assert.equal(layout.sheets.length, 1);
+  assertValid({ sheets: [{ parts: layout.sheets[0].parts.filter((p) => p.moved) }] }, sheet);
+});
+
+test('panels are turned to fit, unless turning is off', () => {
+  const bar = [rect(0, 0, 80, 20)];
+  const tall = { width: 50, height: 100, margin: 0, spacing: 0 };
+  const turned = layoutSheets(bar, tall);
+  assert.equal(turned.sheets.length, 1);
+  const b = boxOf(turned.sheets[0].parts[0]);
+  assert.ok(Math.abs(b.maxX - b.minX - 20) < 1e-6 && Math.abs(b.maxY - b.minY - 80) < 1e-6);
+  assert.deepEqual(layoutSheets(bar, { ...tall, rotate: false }).tooLarge, [0]);
+});
+
+test('a sheet smaller than its margins places nothing', () => {
+  const layout = layoutSheets([rect(0, 0, 1, 1)], { width: 10, height: 10, margin: 5 });
+  assert.equal(layout.sheets.length, 0);
+  assert.equal(layout.error, 'sheet');
+});
+
+test('rasters cover the shape and its spacing', () => {
+  const r = rasterize([[0, 0, 10, 0, 10, 10, 0, 10]], 1, 2);
+  assert.equal(r.w, 15);
+  assert.equal(r.h, 15);
+  assert.deepEqual(r.spans[7], [0, 14]);
+});
+
+test('drawing scale comes from the root width and viewBox', () => {
+  assert.equal(mmPerUnit({ width: '210mm', viewBox: '0 0 105 50' }), 2);
+  assert.ok(Math.abs(mmPerUnit({ width: '8.5in', viewBox: '0 0 850 1100' }) - 0.254) < 1e-9);
+  assert.equal(mmPerUnit({}), 25.4 / 96);
+  assert.equal(mmPerUnit({ width: '100%', viewBox: '0 0 10 10' }), 25.4 / 96);
+});
+
+test('one SVG in millimetres, a group per sheet, too-large panels apart', () => {
+  const panels = [rect(0, 0, 90, 90), rect(100, 0, 90, 90), rect(0, 100, 200, 10)];
+  const layout = layoutSheets(panels, sheet);
+  const svg = buildSheetsSvg(layout, panels, sheet);
+  assert.match(svg, /width="\d+(\.\d+)?mm" height="\d+(\.\d+)?mm"/);
+  assert.match(svg, /<g id="sheet-1">/);
+  assert.match(svg, /<g id="sheet-2">/);
+  assert.match(svg, /<g id="too-large">/);
+  assert.equal((svg.match(/<path /g) || []).length, 3);
+  assert.doesNotMatch(svg, /<rect/);
+  assert.match(buildSheetsSvg(layout, panels, { ...sheet, outlines: true }), /<rect class="sheet-edge"/);
+});
