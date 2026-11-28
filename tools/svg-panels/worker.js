@@ -96,26 +96,34 @@ self.onmessage = ({ data }) => {
         return { id: g.id, layout };
       });
       const sheetOpts = { ...sheet, fill, fillOf };
+      // Sheets are numbered through the whole job: one colour's sheets, then the next.
+      let next = 1;
+      const firsts = rows.map(({ layout }) => { const f = next; next += layout.sheets.length; return f; });
+      const total = next - 1;
+      const sheetMarks = (k) => rows[k].layout.sheets.flatMap((s, n) => s.parts.map((p) => ({ i: p.index, text: String(firsts[k] + n) })));
       out.svg = coloured ? buildRowsSvg(rows, mm, sheetOpts) : buildSheetsSvg(rows[0].layout, mm, sheetOpts);
       out.groups = rows.map(({ id: gid, layout }, k) => ({
         id: gid, count: groups[k].indices.length,
         svg: buildSheetsSvg(layout, mm, sheetOpts),
-        preview: buildSheetsSvg(layout, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '' }),
-        // Where this colour's panels sit in the drawing, numbered by sheet when it needs more than one.
-        overview: buildSvg(panels, {
-          ...opts, only: new Set(groups[k].indices), ghost: true,
-          marks: layout.sheets.length > 1 ? layout.sheets.flatMap((s, n) => s.parts.map((p) => ({ i: p.index, text: String(n + 1) }))) : null,
-        }),
-        sheets: layout.sheets.map((s) => ({ count: s.parts.length, moved: s.parts.filter((p) => p.moved).length, used: s.used })),
+        preview: buildSheetsSvg(layout, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '', first: firsts[k] }),
+        // Where this colour's panels sit in the drawing, numbered by sheet when there is more than one.
+        overview: buildSvg(panels, { ...opts, only: new Set(groups[k].indices), ghost: true, marks: total > 1 ? sheetMarks(k) : null }),
+        sheets: layout.sheets.map((s, n) => ({ n: firsts[k] + n, count: s.parts.length, moved: s.parts.filter((p) => p.moved).length, used: s.used })),
         tooLarge: layout.tooLarge.length,
       }));
-      if (coloured) out.all = { preview: buildRowsSvg(rows, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '' }) };
+      if (coloured) {
+        out.all = {
+          preview: buildRowsSvg(rows, mm, { ...sheetOpts, outlines: true, label: labels.sheet || '' }),
+          // Every panel numbered with its sheet.
+          overview: buildSvg(panels, { ...opts, marks: total > 1 ? rows.flatMap((_, k) => sheetMarks(k)) : null }),
+        };
+      }
     }
     // With colours, the first step shows them all together.
     if (coloured) {
       const sheetCount = sheet ? out.groups.reduce((n, g) => n + g.sheets.length, 0) : 0;
       out.groups.unshift({
-        id: 'all', count: panels.length, svg: out.svg, preview: sheet ? out.all.preview : out.svg, overview: null,
+        id: 'all', count: panels.length, svg: out.svg, preview: sheet ? out.all.preview : out.svg, overview: sheet ? out.all.overview : null,
         sheets: null, sheetCount, tooLarge: out.groups.reduce((n, g) => n + g.tooLarge, 0),
       });
       delete out.all;

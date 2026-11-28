@@ -127,6 +127,8 @@ test('sheets with colours: each colour gets sheets of its own', async ({ page })
   await expect(status(page)).toHaveText(/^9 panels on \d sheets?\. In 1 colour\.$/, { timeout: 15000 });
   await page.getByRole('button', { name: 'cutting', exact: true }).click();
   await expect(page.locator('.sp-step-label')).toHaveText(/^All colours: 9 panels on \d sheets \(1 of 3\)$/);
+  // All colours: the drawing with every panel numbered by its sheet.
+  await expect(page.getByRole('img', { name: /^The drawing, each panel numbered with the sheet it is on/ })).toBeVisible();
   await page.getByRole('button', { name: 'Next colour' }).click();
   await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels on 1 sheet (2 of 3)');
   await expect(page.locator('.sp-summary li').first()).toContainText('Sheet 1: 3 panels');
@@ -134,6 +136,19 @@ test('sheets with colours: each colour gets sheets of its own', async ({ page })
   const { text } = await downloadSvg(page);
   expect(text).toContain('<g id="colour-1-sheet-1">');
   expect(text).toContain('<g id="colour-0-sheet-1">');
+});
+
+test('the latest drawing comes back after a reload, until cleared', async ({ page }) => {
+  await page.locator('input.sp-file').setInputFiles({ name: 'grid.svg', mimeType: 'image/svg+xml', buffer: grid });
+  await expect(status(page)).toHaveText('9 panels found in grid.svg.');
+  await page.reload();
+  await expect(status(page)).toHaveText('9 panels found in grid.svg.');
+  await page.getByRole('button', { name: 'Clear drawing' }).click();
+  await expect(page.getByText('Drop an SVG file here, or open one.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clear drawing' })).toBeHidden();
+  await page.reload();
+  await expect(page.getByText('Drop an SVG file here, or open one.')).toBeVisible();
+  await expect(status(page)).toHaveText('');
 });
 
 test('files that are not drawings get a clear message', async ({ page }) => {
