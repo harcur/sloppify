@@ -23,10 +23,11 @@ Turns a line drawing into filled panels: one closed `<path>` for every area the 
 For cutters with a fixed sheet or mat. Sizes are in millimetres internally; the drawing's real size comes from its root `width` and `viewBox` (CSS pixels when unknown) and can be overridden.
 
 1. Sheet 1 keeps the drawing's own layout: of every position of the drawing on the sheet (with rotation on, also the drawing turned 90°), the one keeping the most panel area wins. The kept piece is moved to the top-left margin.
-2. Every other panel, largest first, goes to the top-most free spot on the first sheet with room, trying all four quarter turns when rotation is on, and otherwise onto a new sheet. Packing towards the top keeps the rest of each sheet in one piece.
-3. A new sheet also keeps the original layout first when a large piece of the remaining drawing fits on it (at least 40% of the sheet).
-4. Free space is a grid of about 1/250 of the sheet. Panels are drawn into it grown by half the spacing, so moved panels stay at least the spacing apart. Panels that kept their layout aren't spaced from each other.
-5. Output: one SVG in millimetres, sheets side by side, a group per sheet (`sheet-1`, ...), panel ids unchanged. Panels larger than a sheet go in a `too-large` group to the right.
+2. Every other panel goes to free space on the first sheet with room, or else onto a new sheet. With rotation on, each panel is tried at quarter turns of the angles where it's most compact (an edge of its convex hull lying flat); one too long for those is tried in 2.5° steps for a slant that fits, such as the diagonal.
+3. Where it goes on a sheet: among the left-most free spot on every row, the one where its edge touches the most (other panels and the sheet edge) with a pull towards the top, or simply the top-most spot. Both styles are tried.
+4. Several layouts are tried within about 2 seconds: three packing orders, both placement styles, later sheets keeping the original layout or not, the next-best positions for sheet 1, then small shuffles of the best order. Fewest sheets wins, then least of the last sheet used. A later sheet keeps the original layout only when a piece of at least 40% of the sheet fits.
+5. Free space is a grid of 1/400 of the sheet. Panels are drawn into it grown by half the spacing (round), so moved panels stay at least the spacing apart. Panels that kept their layout aren't spaced from each other.
+6. Output: one SVG in millimetres, sheets side by side, a group per sheet (`sheet-1`, ...), panel ids unchanged. Panels larger than a sheet go in a `too-large` group to the right.
 
 ## Saved data
 

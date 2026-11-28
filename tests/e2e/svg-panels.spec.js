@@ -59,7 +59,7 @@ test('sheets: panels are laid out on cutting-mat sized sheets, one group per she
   for (const [label, value] of [['Sheet width', '70'], ['Sheet height', '70'], ['Margin', '0'], ['Spacing', '1']]) {
     await page.getByLabel(`${label}, millimetres`).fill(value);
   }
-  await expect(status(page)).toHaveText(/^9 panels on \d sheets\.$/);
+  await expect(status(page)).toHaveText(/^9 panels on \d sheets\.$/, { timeout: 15000 });
   await expect(page.locator('.sp-summary li').first()).toContainText('Sheet 1: 4 panels, in the original layout.');
   const { name, text } = await downloadSvg(page);
   expect(name).toBe('grid-sheets.svg');
