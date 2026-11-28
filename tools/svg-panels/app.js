@@ -20,7 +20,7 @@ const name = t(`${TOOL_ID}.name`);
 const { main } = initPage({ toolId: TOOL_ID, toolName: name, license: 'MIT', sourcePath: 'tools/svg-panels/' });
 
 const GAPS = ['off', 'small', 'medium', 'large'];
-const FILLS = ['varied', 'plain'];
+const FILLS = ['varied', 'groups', 'plain'];
 const OUTPUTS = ['drawing', 'sheets'];
 const UNITS = ['mm', 'cm', 'in'];
 const YESNO = ['yes', 'no'];
@@ -64,6 +64,11 @@ function seg(id, options, current, onPick) {
   const buttonOf = (opt) => buttons[options.indexOf(opt)];
   return h('div', { class: 'sp-field' }, label,
     h('div', { class: `seg sp-seg sp-seg-${options.length}`, role: 'group', 'aria-labelledby': `sp-${id}-label` }, buttons));
+}
+
+// Shows a value as chosen in a segmented control, without running its action.
+function setSeg(field, value) {
+  for (const b of field.querySelectorAll('.seg-btn')) b.setAttribute('aria-pressed', String(b.dataset.value === value));
 }
 
 const gapField = seg('gap', GAPS, settings.gap, (v) => { settings.gap = v; save(); run(); });
@@ -110,9 +115,8 @@ const drawingWidthField = numberField('drawingWidth', () => (source && source.pa
 const drawingHeightValue = h('output', { class: 'sp-readout', id: 'sp-drawingHeight', 'aria-live': 'polite' });
 const drawingHeight = h('div', { class: 'sp-num' },
   h('label', { class: 'sp-num-label', for: 'sp-drawingHeight' }, t(k('drawingHeight'))), drawingHeightValue);
-const unitField = seg('unit', UNITS, settings.unit, (v) => { settings.unit = v; save(); syncSheetFields(); renderSummary(); });
+const unitField = seg('unit', UNITS, settings.unit, (v) => { settings.unit = v; save(); syncSheetFields(); renderCut(); });
 const rotateField = seg('rotate', YESNO, settings.rotate, (v) => { settings.rotate = v; save(); run(); });
-const summary = h('ul', { class: 'sp-summary' });
 const sheetsBox = h('div', { class: 'sp-sheets' },
   h('p', { class: 'sp-hint' }, t(k('sheetsHint'))),
   h('div', { class: 'sp-num-grid' }, sheetFields),
@@ -129,20 +133,47 @@ function syncSheetFields() {
   drawingHeightValue.textContent = box ? `${toUnit(box.height * scale())} ${t(k(`unit.${settings.unit}`))}` : '';
 }
 
+// Preview: the drawing as opened, the panels to paint in colours, and the
+// result one colour at a time for cutting.
+const SVGNS = 'http://www.w3.org/2000/svg';
+const NO_COLOUR = '#d9d9d9';
+const SWATCHES = ['#d1495b', '#2e86c1', '#edae49', '#3c9d5d', '#8d5fd3', '#e07bb0', '#2bb3a8', '#a0673a', '#6c7a89', '#c9c94a'];
+
 const drawingImg = h('img', { class: 'sp-img', alt: t(k('drawingAlt')) });
-const panelsImg = h('img', { class: 'sp-img', alt: '' });
-const figure = (img, caption, which) => h('figure', { class: 'sp-figure', 'data-which': which },
-  caption, h('div', { class: 'sp-frame' }, img));
-const panelsCaption = h('figcaption', { class: 'sp-caption' }, t(k('panels')));
-const drawingFig = figure(drawingImg, h('figcaption', { class: 'sp-caption' }, t(k('drawing'))), 'drawing');
-const panelsFig = figure(panelsImg, panelsCaption, 'panels');
+const drawingPane = h('div', { class: 'sp-pane', 'data-pane': 'drawing' }, h('div', { class: 'sp-frame' }, drawingImg));
+
+// Colours: a palette, and the panels in their original places to paint.
+const palette = h('div', { class: 'sp-palette', role: 'group', 'aria-label': t(k('palette')) });
+const shadeInput = h('input', { type: 'color', class: 'sp-shade', id: 'sp-shade' });
+const shadeLabel = h('label', { class: 'sp-shade-label', for: 'sp-shade' });
+const removeBtn = h('button', { type: 'button', class: 'btn btn-link sp-remove' });
+const groupTools = h('div', { class: 'sp-group-tools' }, shadeLabel, shadeInput, removeBtn);
+const paintSvg = document.createElementNS(SVGNS, 'svg');
+paintSvg.setAttribute('class', 'sp-paint');
+paintSvg.setAttribute('role', 'group');
+paintSvg.setAttribute('aria-label', t(k('paintLabel')));
+const coloursPane = h('div', { class: 'sp-pane', 'data-pane': 'colours' },
+  palette, groupTools, h('div', { class: 'sp-frame' }, paintSvg), h('p', { class: 'sp-hint' }, t(k('paintHint'))));
+
+// Cutting: one colour at a time.
+const prevBtn = h('button', { type: 'button', class: 'btn sp-step', 'aria-label': t(k('prevColour')), onclick: () => step(-1) }, '‹');
+const nextBtn = h('button', { type: 'button', class: 'btn sp-step', 'aria-label': t(k('nextColour')), onclick: () => step(1) }, '›');
+const stepSwatch = h('span', { class: 'sp-swatch', 'aria-hidden': 'true' });
+const stepText = h('span', {});
+const stepLabel = h('p', { class: 'sp-step-label', 'aria-live': 'polite' }, stepSwatch, stepText);
+const cutImg = h('img', { class: 'sp-img', alt: '' });
+const cutSummary = h('ul', { class: 'sp-summary' });
+const cutDownload = h('button', { type: 'button', class: 'btn sp-cut-download', onclick: () => downloadGroup() }, icon('download'), h('span', {}));
+const cutPane = h('div', { class: 'sp-pane', 'data-pane': 'cut' },
+  h('div', { class: 'sp-stepper' }, prevBtn, stepLabel, nextBtn),
+  h('div', { class: 'sp-frame' }, cutImg), cutSummary, cutDownload);
+
 const empty = h('p', { class: 'sp-empty' }, t(k('drop')));
-const previews = h('div', { class: 'sp-previews', 'data-show': 'panels', hidden: true }, drawingFig, panelsFig);
-const viewField = seg('view', ['drawing', 'panels'], 'panels', (v) => { previews.dataset.show = v; });
+const panes = h('div', { class: 'sp-panes', 'data-show': 'cut', hidden: true }, drawingPane, coloursPane, cutPane);
+const viewField = seg('view', ['drawing', 'colours', 'cut'], 'cut', (v) => { panes.dataset.show = v; });
 viewField.classList.add('sp-view-toggle');
-const panelsToggle = viewField.querySelector('[data-value="panels"]');
 viewField.hidden = true;
-const view = h('section', { class: 'sp-view', 'aria-label': t(k('preview')) }, viewField, empty, previews);
+const view = h('section', { class: 'sp-view', 'aria-label': t(k('preview')) }, viewField, empty, panes);
 
 main.append(
   h('h1', { class: 'tool-title' }, name),
@@ -151,7 +182,6 @@ main.append(
     h('div', { class: 'sp-actions' }, openBtn, exampleBtn, fileInput),
     view,
     h('div', { class: 'sp-result' }, status, downloadBtn),
-    summary,
     gapField, fillField, outputField,
     h('details', { class: 'sp-method' }, h('summary', {}, t(k('methodTitle'))), h('p', {}, t(k('method'))))),
 );
@@ -162,7 +192,7 @@ let source = null; // { items, frame, file, text }
 let result = null; // { svg, file }
 let jobId = 0;
 let sourceCount = 0;
-const urls = { drawing: null, panels: null };
+const urls = { drawing: null, cut: null };
 
 function show(img, which, text) {
   if (urls[which]) URL.revokeObjectURL(urls[which]);
@@ -186,11 +216,11 @@ async function loadFile(file) {
 }
 
 function fail(key, file) {
-  source = null; result = null; lastSheets = null;
-  renderSummary(); syncSheetFields();
+  source = null; result = null; groupsOut = [];
+  renderCut(); syncSheetFields();
   downloadBtn.disabled = true;
-  previews.hidden = true; viewField.hidden = true; empty.hidden = false;
-  show(drawingImg, 'drawing', null); show(panelsImg, 'panels', null);
+  panes.hidden = true; viewField.hidden = true; empty.hidden = false;
+  show(drawingImg, 'drawing', null);
   setStatus(key, { file });
 }
 
@@ -202,10 +232,19 @@ function load(text, file) {
   if (!items.length) { fail('noShapes', file); return; }
   const frame = {};
   for (const a of ['viewBox', 'width', 'height']) { const v = root.getAttribute(a); if (v) frame[a] = v; }
-  source = { id: ++sourceCount, items, frame, file, doc, root, scale: null, panelBox: null, framed: false };
+  source = { id: ++sourceCount, hash: hashText(text), items, frame, file, doc, root, scale: null, panelBox: null, framed: false };
+  paint = { groups: [], of: [], selected: 0 };
+  cutIndex = 0;
   show(drawingImg, 'drawing', text);
-  empty.hidden = true; previews.hidden = false; viewField.hidden = false;
+  empty.hidden = true; panes.hidden = false; viewField.hidden = false;
   run();
+}
+
+// FNV-1a, to recognise a drawing opened again (for its saved colours).
+function hashText(text) {
+  let x = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { x ^= text.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; }
+  return `${x.toString(36)}-${text.length.toString(36)}`;
 }
 
 // Shapes with their transforms and paint, in the root's coordinate system.
@@ -259,32 +298,28 @@ function onResult({ data }) {
   if (!source.framed && data.inkBox) showWholeDrawing(data.inkBox);
   source.panelBox = data.panelBox;
   syncSheetFields();
-  lastSheets = data.sheets;
-  renderSummary();
+  if (data.shapes) setShapes(data.shapes);
   if (!data.count) {
-    result = null; downloadBtn.disabled = true; show(panelsImg, 'panels', null);
-    panelsImg.alt = t(k('panelsAlt'), { count: 0 });
+    result = null; groupsOut = []; downloadBtn.disabled = true;
+    renderCut();
     setStatus('none', { file });
     return;
   }
   const base = file.replace(/\.svg$/i, '') || 'drawing';
-  if (data.sheets) {
-    const n = data.sheets.summary.length;
-    result = { svg: data.sheets.svg, file: `${base}-sheets.svg` };
-    show(panelsImg, 'panels', data.sheets.preview);
-    panelsImg.alt = t(k('sheetsAlt'), { count: data.count, sheets: n });
-    panelsCaption.textContent = t(k('sheetsTitle'));
-    panelsToggle.textContent = t(k('view.sheets'));
-    const placed = data.count - data.sheets.tooLarge;
-    setStatus(data.sheets.tooLarge ? (n === 1 ? 'someOneSheet' : 'someSheets') : n === 1 ? 'oneSheet' : 'sheets', { count: data.count, placed, sheets: n, file });
+  const sheets = settings.output === 'sheets';
+  result = { svg: data.svg, file: `${base}-${sheets ? 'sheets' : 'panels'}.svg`, base };
+  groupsOut = data.groups;
+  renderCut();
+  const colours = groupsOut.filter((g) => g.id).length;
+  if (sheets) {
+    const n = groupsOut.reduce((s, g) => s + g.sheets.length, 0);
+    const tooLarge = groupsOut.reduce((s, g) => s + g.tooLarge, 0);
+    const key = tooLarge ? (n === 1 ? 'someOneSheet' : 'someSheets') : n === 1 ? 'oneSheet' : 'sheets';
+    setStatus(key, { count: data.count, placed: data.count - tooLarge, sheets: n, file });
   } else {
-    result = { svg: data.svg, file: `${base}-panels.svg` };
-    show(panelsImg, 'panels', data.svg);
-    panelsImg.alt = t(k('panelsAlt'), { count: data.count });
-    panelsCaption.textContent = t(k('panels'));
-    panelsToggle.textContent = t(k('view.panels'));
     setStatus(data.count === 1 ? 'one' : 'done', { count: data.count, file });
   }
+  if (colours) status.textContent += ` ${t(k(colours === 1 ? 'status.oneColour' : 'status.colours'), { colours })}`;
   downloadBtn.disabled = false;
 }
 
@@ -299,17 +334,152 @@ function showWholeDrawing(box) {
   show(drawingImg, 'drawing', new XMLSerializer().serializeToString(root));
 }
 
-let lastSheets = null;
-function renderSummary() {
-  summary.replaceChildren();
-  if (!lastSheets || settings.output !== 'sheets') return;
-  const unit = t(k(`unit.${settings.unit}`));
-  lastSheets.summary.forEach((s, i) => {
-    const key = !s.moved ? 'sheet.kept' : s.moved === s.count ? 'sheet.packed' : 'sheet.mixed';
-    summary.append(h('li', {}, t(k(key), { n: i + 1, count: s.count, moved: s.moved, w: toUnit(s.used.width), h: toUnit(s.used.height), unit })));
+// Colours ------------------------------------------------------------------
+
+// paint: { groups: ['#hex', ...] (colour n is groups[n - 1]), of: [colour per panel, 0 for none], selected }
+let paint = { groups: [], of: [], selected: 0 };
+let paths = [];
+const colourName = (n) => (n ? t(k('colourN'), { n }) : t(k('noColour')));
+const shadeOf = (n) => (n ? paint.groups[n - 1] : NO_COLOUR);
+const paintKey = () => `${source.hash}|${settings.gap}`;
+
+function setShapes({ viewBox, paths: ds }) {
+  paintSvg.setAttribute('viewBox', viewBox);
+  paintSvg.replaceChildren();
+  paths = ds.map((d, i) => {
+    const p = document.createElementNS(SVGNS, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('fill-rule', 'evenodd');
+    p.setAttribute('tabindex', '0');
+    p.setAttribute('role', 'button');
+    p.dataset.i = String(i);
+    paintSvg.append(p);
+    return p;
   });
-  if (lastSheets.tooLarge) summary.append(h('li', { class: 'sp-warn' }, t(k('status.tooLarge'), { count: lastSheets.tooLarge })));
-  if (!lastSheets.summary.length && !lastSheets.tooLarge) summary.append(h('li', { class: 'sp-warn' }, t(k('status.badSheet'))));
+  // Colours saved for this drawing, if any.
+  const savedPaint = saving ? store.get('colours', {})[paintKey()] : null;
+  paint = savedPaint && Array.isArray(savedPaint.of) && savedPaint.of.length === ds.length && Array.isArray(savedPaint.groups)
+    ? { groups: savedPaint.groups.filter((c) => /^#[0-9a-f]{6}$/i.test(c)), of: savedPaint.of.map((n) => (Number.isInteger(n) && n >= 0 && n <= savedPaint.groups.length ? n : 0)), selected: savedPaint.groups.length ? 1 : 0 }
+    : { groups: [], of: ds.map(() => 0), selected: 0 };
+  renderPaint();
+  // The result so far was made before these colours were known.
+  if (paint.groups.length) later(run);
+}
+
+function renderPaint() {
+  paths.forEach((p, i) => {
+    const n = paint.of[i];
+    p.setAttribute('fill', shadeOf(n));
+    p.setAttribute('aria-label', t(k('panelLabel'), { n: i + 1, colour: colourName(n) }));
+  });
+  const counts = paint.groups.map((_, g) => paint.of.filter((n) => n === g + 1).length);
+  const swatch = (n, label) => {
+    const sw = h('span', { class: 'sp-swatch', 'aria-hidden': 'true' });
+    sw.style.backgroundColor = shadeOf(n);
+    return h('button', { type: 'button', class: 'sp-colour', 'aria-pressed': String(paint.selected === n), onclick: () => { paint.selected = n; renderPaint(); } }, sw, label);
+  };
+  palette.replaceChildren(
+    ...paint.groups.map((_, g) => swatch(g + 1, h('span', {}, String(g + 1), h('span', { class: 'sp-count' }, ` · ${counts[g]}`)))),
+    swatch(0, h('span', {}, t(k('noColourShort')))),
+    h('button', { type: 'button', class: 'sp-colour sp-add', onclick: addColour }, t(k('addColour'))),
+  );
+  for (const [g, b] of [...palette.querySelectorAll('.sp-colour:not(.sp-add)')].entries()) {
+    const n = g < paint.groups.length ? g + 1 : 0;
+    if (n) b.setAttribute('aria-label', t(k('colourCount'), { n, count: counts[n - 1] }));
+    else b.title = t(k('noColourPick'));
+  }
+  groupTools.hidden = !paint.selected;
+  if (paint.selected) {
+    shadeInput.value = paint.groups[paint.selected - 1];
+    shadeLabel.textContent = t(k('shade'), { n: paint.selected });
+    removeBtn.textContent = t(k('removeColour'), { n: paint.selected });
+  }
+}
+
+function addColour() {
+  paint.groups.push(SWATCHES[paint.groups.length % SWATCHES.length]);
+  paint.selected = paint.groups.length;
+  if (settings.fill !== 'groups') { settings.fill = 'groups'; save(); setSeg(fillField, 'groups'); }
+  changed();
+}
+
+function setPanel(i) {
+  if (!paint.groups.length) addColour();
+  const n = paint.selected;
+  paint.of[i] = paint.of[i] === n ? 0 : n;
+  changed();
+  paths[i].focus();
+}
+
+const savePaint = (() => {
+  let timer;
+  return () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!saving || !source) return;
+      const all = store.get('colours', {});
+      all[paintKey()] = { groups: paint.groups, of: paint.of, t: Date.now() };
+      // Keep the ten most recent drawings.
+      const keys = Object.keys(all).sort((a, b) => (all[b].t || 0) - (all[a].t || 0));
+      for (const key of keys.slice(10)) delete all[key];
+      store.set('colours', all);
+    }, 400);
+  };
+})();
+
+function changed() {
+  renderPaint();
+  savePaint();
+  later(run);
+}
+
+paintSvg.addEventListener('click', (e) => { const p = e.target.closest('path'); if (p) setPanel(Number(p.dataset.i)); });
+paintSvg.addEventListener('keydown', (e) => {
+  const p = e.target.closest('path');
+  if (p && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setPanel(Number(p.dataset.i)); }
+});
+shadeInput.addEventListener('input', () => { if (paint.selected) { paint.groups[paint.selected - 1] = shadeInput.value; changed(); } });
+removeBtn.addEventListener('click', () => {
+  const n = paint.selected;
+  if (!n) return;
+  paint.groups.splice(n - 1, 1);
+  paint.of = paint.of.map((m) => (m === n ? 0 : m > n ? m - 1 : m));
+  paint.selected = Math.min(n, paint.groups.length);
+  changed();
+  toast(t(k('removed'), { n }));
+});
+
+// Cutting ------------------------------------------------------------------
+
+let groupsOut = [];
+let cutIndex = 0;
+function step(d) { cutIndex = Math.max(0, Math.min(groupsOut.length - 1, cutIndex + d)); renderCut(); }
+
+function renderCut() {
+  cutIndex = Math.max(0, Math.min(groupsOut.length - 1, cutIndex));
+  const g = groupsOut[cutIndex];
+  const coloured = groupsOut.some((x) => x.id);
+  prevBtn.disabled = cutIndex <= 0;
+  nextBtn.disabled = cutIndex >= groupsOut.length - 1;
+  cutSummary.replaceChildren();
+  if (!g) { stepText.textContent = ''; show(cutImg, 'cut', null); cutDownload.hidden = true; return; }
+  stepSwatch.hidden = !coloured;
+  stepSwatch.style.backgroundColor = g.id ? shadeOf(g.id) : NO_COLOUR;
+  const what = coloured ? colourName(g.id) : t(k('allPanels'));
+  stepText.textContent = t(k('stepLabel'), { what, count: g.count, n: cutIndex + 1, of: groupsOut.length });
+  show(cutImg, 'cut', g.preview);
+  cutImg.alt = t(k('cutAlt'), { what, count: g.count });
+  cutDownload.hidden = !coloured;
+  cutDownload.lastChild.textContent = t(k('downloadColour'), { what });
+  if (g.sheets) {
+    const unit = t(k(`unit.${settings.unit}`));
+    g.sheets.forEach((s, i) => {
+      const key = !s.moved ? 'sheet.kept' : s.moved === s.count ? 'sheet.packed' : 'sheet.mixed';
+      cutSummary.append(h('li', {}, t(k(key), { n: i + 1, count: s.count, moved: s.moved, w: toUnit(s.used.width), h: toUnit(s.used.height), unit })));
+    });
+    if (g.tooLarge) cutSummary.append(h('li', { class: 'sp-warn' }, t(k('status.tooLarge'), { count: g.tooLarge })));
+    if (!g.sheets.length && !g.tooLarge) cutSummary.append(h('li', { class: 'sp-warn' }, t(k('status.badSheet'))));
+  }
 }
 
 function run() {
@@ -320,20 +490,30 @@ function run() {
   setStatus(settings.output === 'sheets' ? 'laying' : 'working');
   const { width, height, margin, spacing } = settings.sheet;
   const sheet = settings.output === 'sheets' ? { width, height, margin, spacing, rotate: settings.rotate === 'yes', scale: scale() } : null;
+  const colours = { of: paint.of, groups: paint.groups.map((colour, g) => ({ id: g + 1, colour })) };
   if (!worker || busy) startWorker();
   busy = true;
-  worker.postMessage({ id: jobId, sourceId: source.id, items: source.items, frame: source.frame, gap: settings.gap, fill: settings.fill, sheet });
+  worker.postMessage({ id: jobId, sourceId: source.id, items: source.items, frame: source.frame, gap: settings.gap, fill: settings.fill, sheet, colours });
 }
 
-function download() {
-  if (!result) return;
-  const url = URL.createObjectURL(new Blob([result.svg], { type: 'image/svg+xml' }));
-  const a = h('a', { href: url, download: result.file, class: 'sr-only' });
+function saveFile(svg, file) {
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  const a = h('a', { href: url, download: file, class: 'sr-only' });
   document.body.append(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast(t(k('downloaded'), { file: result.file }));
+  toast(t(k('downloaded'), { file }));
+}
+
+function download() {
+  if (result) saveFile(result.svg, result.file);
+}
+
+function downloadGroup() {
+  const g = groupsOut[cutIndex];
+  if (!g || !result) return;
+  saveFile(g.svg, `${result.base}-${settings.output === 'sheets' ? 'sheets-' : ''}${g.id ? `colour-${g.id}` : 'no-colour'}.svg`);
 }
 
 // Drag and drop onto the preview area.

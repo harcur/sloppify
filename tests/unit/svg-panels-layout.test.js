@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutSheets, buildSheetsSvg, mmPerUnit, rasterize, boundsOf } from '../../tools/svg-panels/layout.js';
+import { layoutSheets, buildSheetsSvg, buildRowsSvg, mmPerUnit, rasterize, boundsOf } from '../../tools/svg-panels/layout.js';
 
 const rect = (x, y, w, h) => ({ rings: [[x, y, x + w, y, x + w, y + h, x, y + h]], area: w * h });
 const boxOf = (p) => boundsOf([p.rings[0]]);
@@ -138,4 +138,19 @@ test('one SVG in millimetres, a group per sheet, too-large panels apart', () => 
   assert.equal((svg.match(/<path /g) || []).length, 3);
   assert.doesNotMatch(svg, /<rect/);
   assert.match(buildSheetsSvg(layout, panels, { ...sheet, outlines: true }), /<rect class="sheet-edge"/);
+});
+
+test('sheets for several colours: one row each, stacked, groups named by colour and sheet', () => {
+  const panels = [rect(0, 0, 40, 40), rect(50, 0, 40, 40), rect(0, 50, 40, 40)];
+  const rows = [{ id: 1, indices: [0, 2] }, { id: 2, indices: [1] }].map(({ id, indices }) => {
+    const layout = layoutSheets(indices.map((i) => panels[i]), { ...sheet, budget: 0 });
+    for (const s of layout.sheets) for (const p of s.parts) p.index = indices[p.index];
+    return { id, layout };
+  });
+  const svg = buildRowsSvg(rows, panels, sheet);
+  assert.match(svg, /<g id="colour-1">\n<g id="colour-1-sheet-1">/);
+  assert.match(svg, /<g id="colour-2">\n<g id="colour-2-sheet-1">/);
+  assert.match(svg, /id="colour-2-panel-2"/);
+  // Two rows of one 100 mm sheet each, with a gap between them.
+  assert.match(svg, /viewBox="0 0 100 216"/);
 });

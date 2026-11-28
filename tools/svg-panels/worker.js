@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 // Runs the panel search and the sheet layout off the main thread.
-// In: { id, sourceId, items: [{ d, m, stroke, fill }], frame, gap, fill, sheet }
+// In: { id, sourceId, items: [{ d, m, stroke, fill }], frame, gap, fill, sheet, colours }
 //   sheet: null, or { width, height, margin, spacing, rotate, scale } in mm (scale: mm per drawing unit).
-// Out: { id, svg, count, inkBox, panelBox, sheets } or { id, error }.
-import { flattenPath, applyMatrix, scaleOf, panelize, diagonal, buildSvg } from './geometry.js';
-import { layoutSheets, buildSheetsSvg, boundsOf, scaleRings } from './layout.js';
+//   colours: { of: [group id per panel, 0 for none], groups: [{ id, colour }] }.
+// Out: { id, count, inkBox, panelBox, shapes, svg, groups } or { id, error }.
+//   shapes: { viewBox, paths: [d per panel] } for painting, sent when the panels change.
+//   groups: one per colour in use (or one for all panels): { id, count, svg, preview, sheets, tooLarge }.
+import { flattenPath, applyMatrix, scaleOf, panelize, diagonal, buildSvg, ringsToPath } from './geometry.js';
+import { layoutSheets, buildSheetsSvg, buildRowsSvg, boundsOf, scaleRings } from './layout.js';
 
 const GAPS = { off: 0, small: 0.002, medium: 0.006, large: 0.015 };
+// Panels without a colour, when filling by colour.
+const NO_COLOUR = '#d9d9d9';
 
 // Shapes in the root's coordinate system, stroke widths scaled with them.
 function shapes(items, tol) {
@@ -34,29 +39,68 @@ function inkBounds(list) {
 let cache = null; // { key, panels, size, inkBox }
 
 self.onmessage = ({ data }) => {
-  const { id, sourceId, items, frame, gap, fill, sheet } = data;
+  const { id, sourceId, items, frame, gap, fill, sheet, colours } = data;
   try {
     const key = `${sourceId}|${gap}`;
+    let fresh = false;
     if (!cache || cache.key !== key) {
       const size = diagonal(shapes(items, Infinity).flatMap((s) => s.lines.map((l) => l.pts)));
       const tol = (size || 1) / 4000;
       const list = shapes(items, tol);
       const { panels } = panelize(list, { gap: (GAPS[gap] ?? GAPS.small) * size, tol });
       cache = { key, panels, size, inkBox: inkBounds(list) };
+      fresh = true;
     }
     const { panels, size, inkBox } = cache;
     const pb = boundsOf(panels.map((p) => p.rings[0]));
-    const panelBox = Number.isFinite(pb.minX) ? { width: pb.maxX - pb.minX, height: pb.maxY - pb.minY } : null;
-    const out = { id, svg: buildSvg(panels, { frame, fill, size }), count: panels.length, inkBox, panelBox, sheets: null };
-    if (sheet && panels.length) {
+    const has = Number.isFinite(pb.minX);
+    const out = {
+      id, count: panels.length, inkBox,
+      panelBox: has ? { width: pb.maxX - pb.minX, height: pb.maxY - pb.minY } : null,
+      shapes: fresh && has ? {
+        viewBox: [pb.minX, pb.minY, pb.maxX - pb.minX, pb.maxY - pb.minY].join(' '),
+        paths: panels.map((p) => ringsToPath(p.rings, Math.min(6, Math.max(0, 4 - Math.floor(Math.log10(size || 1000)))))),
+      } : null,
+      svg: null, groups: [],
+    };
+    if (!panels.length) { self.postMessage(out); return; }
+
+    // Colour groups in use, in palette order; panels without a colour last.
+    const of = colours && colours.of && colours.of.length === panels.length ? colours.of : panels.map(() => 0);
+    const palette = new Map(((colours && colours.groups) || []).map((g) => [g.id, g.colour]));
+    const used = [...palette.keys()].map((gid) => ({ id: gid, indices: panels.map((_, i) => i).filter((i) => of[i] === gid) })).filter((g) => g.indices.length);
+    const none = panels.map((_, i) => i).filter((i) => !palette.has(of[i]));
+    const coloured = used.length > 0;
+    const groups = coloured ? [...used, ...(none.length ? [{ id: 0, indices: none }] : [])] : [{ id: 0, indices: none }];
+    const fillOf = fill === 'groups' && coloured ? (i) => palette.get(of[i]) || NO_COLOUR : null;
+    const opts = { frame, fill, size, fillOf };
+
+    if (!sheet) {
+      out.svg = buildSvg(panels, { ...opts, groups: coloured ? groups : null });
+      out.groups = groups.map((g) => {
+        const only = new Set(g.indices);
+        return { id: g.id, count: g.indices.length, svg: buildSvg(panels, { ...opts, only }), preview: buildSvg(panels, { ...opts, only, ghost: coloured }), sheets: null, tooLarge: 0 };
+      });
+    } else {
+      // Each colour on sheets of its own: one glass or vinyl colour per sheet.
       const mm = panels.map((p) => ({ rings: scaleRings(p.rings, sheet.scale), area: p.area * sheet.scale * sheet.scale }));
-      const layout = layoutSheets(mm, sheet);
-      out.sheets = {
-        svg: buildSheetsSvg(layout, mm, { ...sheet, fill }),
-        preview: buildSheetsSvg(layout, mm, { ...sheet, fill, outlines: true }),
-        summary: layout.sheets.map((s) => ({ count: s.parts.length, moved: s.parts.filter((p) => p.moved).length, used: s.used })),
+      const budget = Math.max(300, 2000 / groups.length);
+      const rows = groups.map((g) => {
+        const layout = layoutSheets(g.indices.map((i) => mm[i]), { ...sheet, budget });
+        // Back to panel numbers in the whole drawing.
+        for (const s of layout.sheets) for (const p of s.parts) p.index = g.indices[p.index];
+        layout.tooLarge = layout.tooLarge.map((i) => g.indices[i]);
+        return { id: g.id, layout };
+      });
+      const sheetOpts = { ...sheet, fill, fillOf };
+      out.svg = coloured ? buildRowsSvg(rows, mm, sheetOpts) : buildSheetsSvg(rows[0].layout, mm, sheetOpts);
+      out.groups = rows.map(({ id: gid, layout }, k) => ({
+        id: gid, count: groups[k].indices.length,
+        svg: buildSheetsSvg(layout, mm, sheetOpts),
+        preview: buildSheetsSvg(layout, mm, { ...sheetOpts, outlines: true }),
+        sheets: layout.sheets.map((s) => ({ count: s.parts.length, moved: s.parts.filter((p) => p.moved).length, used: s.used })),
         tooLarge: layout.tooLarge.length,
-      };
+      }));
     }
     self.postMessage(out);
   } catch {

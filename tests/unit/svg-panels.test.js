@@ -235,6 +235,21 @@ test('output covers geometry outside the source drawing area, at the same physic
   assert.doesNotMatch(buildSvg(panels, { frame: { width: '100%', height: '100%' } }), /width=/);
 });
 
+test('output by colour: a group per colour, one colour alone, others faint in previews', () => {
+  const { panels } = panelize(fl('M0 0H30V10H0ZM10 0V10M20 0V10'));
+  assert.equal(panels.length, 3);
+  const fillOf = (i) => ['#ff0000', '#0000ff', '#d9d9d9'][i];
+  const grouped = buildSvg(panels, { fillOf, groups: [{ id: 1, indices: [0] }, { id: 2, indices: [1] }, { id: 0, indices: [2] }] });
+  assert.match(grouped, /<g id="colour-1">\n<path id="panel-1" fill="#ff0000"/);
+  assert.match(grouped, /<g id="colour-2">\n<path id="panel-2" fill="#0000ff"/);
+  const one = buildSvg(panels, { fillOf, only: new Set([1]) });
+  assert.equal((one.match(/<path /g) || []).length, 1);
+  assert.match(one, /viewBox="10 0 10 10"/);
+  const preview = buildSvg(panels, { fillOf, only: new Set([1]), ghost: true });
+  assert.equal((preview.match(/<path /g) || []).length, 3);
+  assert.match(preview, /viewBox="0 0 30 10"/);
+});
+
 test('panel colours are distinct hex colours', () => {
   const c = Array.from({ length: 12 }, (_, i) => panelColour(i));
   for (const x of c) assert.match(x, /^#[0-9a-f]{6}$/);

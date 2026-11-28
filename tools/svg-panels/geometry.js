@@ -779,6 +779,8 @@ export function panelColour(i) {
 }
 
 export const PLAIN_FILL = '#d9d9d9';
+// Panels of other colours, in a one-colour preview.
+export const GHOST_FILL = '#ececec';
 
 export function ringsToPath(rings, decimals = 2) {
   const f = (v) => String(Number(v.toFixed(decimals)));
@@ -792,16 +794,20 @@ export function ringsToPath(rings, decimals = 2) {
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
 /**
- * Builds the output document. The viewBox covers every panel, wherever the
- * source's drawing area was. A physical width and height in the source
+ * Builds the output document. The viewBox covers every panel drawn, wherever
+ * the source's drawing area was. A physical width and height in the source
  * (frame: { viewBox, width, height }) are scaled to match, so shapes keep
- * their real-world size. fill: 'varied' or 'plain'.
+ * their real-world size. fill: 'varied' or 'plain'; fillOf(i), when given,
+ * decides instead. groups: [{ id, indices }] wraps panels in a group each
+ * (colour-<id>). only: the panels to include (a Set); with ghost, the others
+ * are drawn faint, for previews.
  */
-export function buildSvg(panels, { frame = {}, fill = 'varied', size = 0 } = {}) {
+export function buildSvg(panels, { frame = {}, fill = 'varied', size = 0, fillOf = null, groups = null, only = null, ghost = false } = {}) {
   const decimals = Math.min(6, Math.max(0, 4 - Math.floor(Math.log10(size || 1000))));
   const q = 10 ** decimals;
   const attrs = ['xmlns="http://www.w3.org/2000/svg"'];
-  const b = bounds(panels.map((p) => p.rings[0]));
+  const included = (i) => !only || only.has(i);
+  const b = bounds(panels.filter((_, i) => ghost || included(i)).map((p) => p.rings[0]));
   if (Number.isFinite(b.minX)) {
     // Rounded outwards, so no edge is clipped.
     const x = Math.floor(b.minX * q) / q, y = Math.floor(b.minY * q) / q;
@@ -815,6 +821,12 @@ export function buildSvg(panels, { frame = {}, fill = 'varied', size = 0 } = {})
       attrs.push(`width="${out(w * per(fw.n, 2))}${fw.u}"`, `height="${out(hh * per(fh.n, 3))}${fh.u}"`);
     }
   }
-  const body = panels.map((p, i) => `<path id="panel-${i + 1}" fill="${fill === 'plain' ? PLAIN_FILL : panelColour(i)}" d="${ringsToPath(p.rings, decimals)}"/>`).join('\n');
-  return `<svg ${attrs.join(' ')}>\n<g id="panels" fill-rule="evenodd" stroke="none">\n${body}\n</g>\n</svg>\n`;
+  const colourOf = (i) => (fillOf ? fillOf(i) : fill === 'plain' ? PLAIN_FILL : panelColour(i));
+  const path = (i) => `<path id="panel-${i + 1}" fill="${colourOf(i)}" d="${ringsToPath(panels[i].rings, decimals)}"/>`;
+  const all = panels.map((_, i) => i);
+  const faint = ghost && only ? all.filter((i) => !only.has(i)).map((i) => `<path fill="${GHOST_FILL}" d="${ringsToPath(panels[i].rings, decimals)}"/>\n`).join('') : '';
+  const body = groups
+    ? groups.map((g) => `<g id="colour-${g.id}">\n${g.indices.filter(included).map(path).join('\n')}\n</g>`).join('\n')
+    : all.filter(included).map(path).join('\n');
+  return `<svg ${attrs.join(' ')}>\n<g id="panels" fill-rule="evenodd" stroke="none">\n${faint}${body}\n</g>\n</svg>\n`;
 }
