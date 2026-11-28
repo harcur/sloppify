@@ -54,6 +54,10 @@ const exampleBtn = h('button', { type: 'button', class: 'btn', onclick: () => lo
 const clearBtn = h('button', { type: 'button', class: 'btn btn-link sp-clear', hidden: true, onclick: () => clearDrawing() }, t(k('clear')));
 const status = h('p', { class: 'sp-status', role: 'status' });
 const downloadBtn = h('button', { type: 'button', class: 'btn btn-primary sp-download', disabled: true, onclick: download }, icon('download'), t(k('download')));
+// Sheet mode: carry on searching for a better layout until stopped.
+const keepBtn = h('button', { type: 'button', class: 'btn sp-keep', hidden: true, onclick: () => (keeping ? stopKeeping() : startKeeping()) }, t(k('keep')));
+const progress = h('p', { class: 'sp-progress', id: 'sp-progress', hidden: true });
+keepBtn.setAttribute('aria-describedby', 'sp-progress');
 
 function seg(id, options, current, onPick) {
   const label = h('span', { class: 'sp-label', id: `sp-${id}-label` }, t(k(id)));
@@ -189,7 +193,7 @@ main.append(
   h('div', { class: 'sp-layout' },
     h('div', { class: 'sp-actions' }, openBtn, exampleBtn, clearBtn, fileInput),
     view,
-    h('div', { class: 'sp-result' }, status, downloadBtn),
+    h('div', { class: 'sp-result' }, status, downloadBtn, keepBtn, progress),
     gapField, fillField, outputField,
     h('details', { class: 'sp-method' }, h('summary', {}, t(k('methodTitle'))), h('p', {}, t(k('method'))))),
 );
@@ -224,6 +228,8 @@ async function loadFile(file) {
 }
 
 function fail(key, file) {
+  endKeeping();
+  keepBtn.hidden = true; progress.hidden = true;
   source = null; result = null; groupsOut = [];
   renderCut(); syncSheetFields();
   downloadBtn.disabled = true;
@@ -239,6 +245,8 @@ function keepDrawing(text, file) {
 }
 
 function clearDrawing() {
+  if (keeping) stopKeeping();
+  keepBtn.hidden = true; progress.hidden = true;
   if (saving) store.remove('drawing');
   source = null; result = null; groupsOut = [];
   paint = { groups: [], of: [], selected: 0 };
@@ -319,9 +327,14 @@ function startWorker() {
 }
 function onResult({ data }) {
   if (data.id !== jobId || !source) return;
-  busy = false;
+  // Once stopped, what the search was still finishing is left out: the layout shown stays.
+  if (!keeping && (data.improved || data.done || (data.count == null && !data.error))) return;
+  if (data.progress) showProgress(data.progress);
+  if (data.done) { endKeeping(data.exhausted ? 'exhausted' : 'stopped'); return; }
+  if (data.count == null && !data.error) return;
+  if (!keeping) busy = false;
   main.setAttribute('aria-busy', 'false');
-  if (data.error) { fail('failed', source.file); return; }
+  if (data.error) { endKeeping(); fail('failed', source.file); return; }
   const { file } = source;
   if (!source.framed && data.inkBox) showWholeDrawing(data.inkBox);
   source.panelBox = data.panelBox;
@@ -338,6 +351,8 @@ function onResult({ data }) {
   result = { svg: data.svg, file: `${base}-${sheets ? 'sheets' : 'panels'}.svg`, base };
   groupsOut = data.groups;
   renderCut();
+  keepBtn.hidden = !sheets;
+  progress.hidden = !sheets;
   const each = groupsOut.filter((g) => g.id !== 'all');
   const colours = each.filter((g) => g.id).length;
   if (sheets) {
@@ -351,7 +366,38 @@ function onResult({ data }) {
     setStatus(data.count === 1 ? 'one' : 'done', { count: data.count, file });
   }
   if (colours) status.textContent += ` ${t(k(colours === 1 ? 'status.oneColour' : 'status.colours'), { colours })}`;
+  if (data.improved) status.textContent += ` ${t(k('status.better'))}`;
   downloadBtn.disabled = false;
+}
+
+// Keep optimising ----------------------------------------------------------
+
+let keeping = false;
+function showProgress({ attempts, sheets, use }) {
+  const separate = settings.mix === 'separate' && paint.groups.length;
+  const key = separate ? 'progressColours' : sheets === 1 ? 'progressOne' : 'progress';
+  progress.textContent = t(k(key), { attempts, sheets, use: Math.round(use * 100) });
+}
+function startKeeping() {
+  if (!worker || !source || busy) return;
+  keeping = true;
+  busy = true;
+  keepBtn.textContent = t(k('stopKeep'));
+  setStatus('keeping');
+  worker.postMessage({ keep: jobId });
+}
+function stopKeeping() {
+  if (!keeping) return;
+  worker.postMessage({ stop: jobId });
+  endKeeping('stopped');
+}
+// Back to the normal state; reason: a status to announce, if any.
+function endKeeping(reason) {
+  if (!keeping) return;
+  keeping = false;
+  busy = false;
+  keepBtn.textContent = t(k('keep'));
+  if (reason) setStatus(reason);
 }
 
 // The drawing preview shows everything drawn, also outside the file's own drawing area.
@@ -522,6 +568,12 @@ function renderCut() {
 
 function run() {
   if (!source) return;
+  // A change of settings stops any search still going (the worker is replaced).
+  const restart = busy || keeping;
+  endKeeping();
+  keepBtn.hidden = true;
+  progress.hidden = true;
+  progress.textContent = '';
   jobId++;
   downloadBtn.disabled = true;
   main.setAttribute('aria-busy', 'true');
@@ -529,7 +581,7 @@ function run() {
   const { width, height, margin, spacing } = settings.sheet;
   const sheet = settings.output === 'sheets' ? { width, height, margin, spacing, rotate: settings.rotate === 'yes', scale: scale(), mix: settings.mix } : null;
   const colours = { of: paint.of, groups: paint.groups.map((colour, g) => ({ id: g + 1, colour })) };
-  if (!worker || busy) startWorker();
+  if (!worker || restart) startWorker();
   busy = true;
   worker.postMessage({ id: jobId, sourceId: source.id, items: source.items, frame: source.frame, gap: settings.gap, fill: settings.fill, sheet, colours, labels: { sheet: t(k('sheetLabel')) } });
 }

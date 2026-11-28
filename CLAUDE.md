@@ -25,6 +25,7 @@ Check the idea against `docs/TOOL-GUIDELINES.md` first. For a game, also use the
 - Regenerate the hub's tool list: `npm run tools` (`--check` to verify)
 - Unit tests: `npm run test:unit`
 - Browser tests for what you changed (vs `origin/main`): `npm run test:changed` (add `-- --project=desktop-chromium` to narrow). CI skips browser tests on pull requests and runs them all on `main`, alongside the deploy; run this before merging anything risky.
+- svg panels sheet-layout benchmark: `node scripts/bench-svg-panels.mjs` (`--base <dir>` to compare another version, `--keep <ms>` for Keep optimising)
 - Browser + accessibility tests: `npm install && npx playwright install && npm run test:e2e` (passing in Chromium desktop and mobile; Firefox and WebKit not yet run locally, CI runs all five projects)
 
 ## Open items

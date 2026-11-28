@@ -208,3 +208,43 @@ test('accessible in light and dark mode, empty and with a result', async ({ page
   await page.emulateMedia({ colorScheme: 'dark' });
   await expectAccessible(page, 'result, dark');
 });
+
+test('sheets: keep optimising searches on, shows progress, and stops', async ({ page }) => {
+  // A 120 mm grid of 12 mm cells (100 panels), laid out on 60 mm sheets.
+  const lines = Array.from({ length: 9 }, (_, i) => `M${12 * (i + 1)} -4V124M-4 ${12 * (i + 1)}H124`).join('');
+  const big = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120mm" height="120mm">
+<g fill="none" stroke="#000" stroke-width="1"><rect width="120" height="120"/><path d="${lines}"/></g></svg>`);
+  await page.locator('input.sp-file').setInputFiles({ name: 'big.svg', mimeType: 'image/svg+xml', buffer: big });
+  await expect(status(page)).toHaveText('100 panels found in big.svg.');
+  const keep = page.getByRole('button', { name: 'Keep optimising' });
+  await expect(keep).toBeHidden();
+  await page.getByRole('button', { name: 'sheets', exact: true }).click();
+  await page.getByLabel('Sheet width, millimetres').fill('60');
+  await page.getByLabel('Sheet height, millimetres').fill('60');
+  await expect(status(page)).toHaveText(/^100 panels on \d+ sheets\.$/, { timeout: 15000 });
+  const progress = page.locator('.sp-progress');
+  await expect(progress).toHaveText(/^\d+ layouts tried\. Best: \d+ sheets, the last \d+% used\.$/);
+  const tried = () => progress.textContent().then((text) => Number(text.match(/^\d+/)[0]));
+  const before = await tried();
+
+  await keep.click();
+  const stop = page.getByRole('button', { name: 'Stop optimising' });
+  await expect(stop).toBeVisible();
+  await expect(status(page)).toContainText('Looking for a better layout.');
+  await expect.poll(tried, { timeout: 10000 }).toBeGreaterThan(before);
+  // The download stays available while it searches.
+  await expect(page.getByRole('button', { name: 'Download SVG' })).toBeEnabled();
+  await stop.click();
+  await expect(keep).toBeVisible();
+  await expect(status(page)).toHaveText('Stopped. The best layout found is shown.');
+
+  // Changing a setting stops it too.
+  await keep.click();
+  await expect(stop).toBeVisible();
+  await page.getByLabel('Spacing, millimetres').fill('1');
+  await expect(stop).toBeHidden();
+  await expect(status(page)).toHaveText(/^100 panels on \d+ sheets\.$/, { timeout: 15000 });
+  await expect(keep).toBeVisible();
+  const { text } = await downloadSvg(page);
+  expect(text.match(/<path /g)).toHaveLength(100);
+});
