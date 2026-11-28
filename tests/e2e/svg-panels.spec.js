@@ -123,8 +123,9 @@ test('sheets with colours: each colour gets sheets of its own', async ({ page })
   await page.getByRole('button', { name: 'sheets', exact: true }).click();
   await expect(status(page)).toHaveText(/^9 panels on \d sheets?\. In 1 colour\.$/, { timeout: 15000 });
   await page.getByRole('button', { name: 'cutting', exact: true }).click();
-  await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels (1 of 2)');
+  await expect(page.locator('.sp-step-label')).toHaveText('Colour 1: 3 panels on 1 sheet (1 of 2)');
   await expect(page.locator('.sp-summary li').first()).toContainText('Sheet 1: 3 panels');
+  await expect(page.getByRole('img', { name: 'Where Colour 1 sits in the drawing; other colours faint' })).toBeVisible();
   const { text } = await downloadSvg(page);
   expect(text).toContain('<g id="colour-1-sheet-1">');
   expect(text).toContain('<g id="colour-0-sheet-1">');

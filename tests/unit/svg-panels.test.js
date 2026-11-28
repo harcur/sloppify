@@ -245,9 +245,13 @@ test('output by colour: a group per colour, one colour alone, others faint in pr
   const one = buildSvg(panels, { fillOf, only: new Set([1]) });
   assert.equal((one.match(/<path /g) || []).length, 1);
   assert.match(one, /viewBox="10 0 10 10"/);
-  const preview = buildSvg(panels, { fillOf, only: new Set([1]), ghost: true });
+  const preview = buildSvg(panels, { fillOf, only: new Set([1]), ghost: true, marks: [{ i: 1, text: '2' }] });
   assert.equal((preview.match(/<path /g) || []).length, 3);
   assert.match(preview, /viewBox="0 0 30 10"/);
+  // Other colours keep their own colour, faint; the mark sits inside its panel.
+  assert.match(preview, /<path fill="#ff0000" fill-opacity="0.3"/);
+  const mark = preview.match(/<text x="([\d.]+)" y="([\d.]+)"[^>]*>2<\/text>/);
+  assert.ok(mark && +mark[1] > 10 && +mark[1] < 20 && +mark[2] > 0 && +mark[2] < 10);
 });
 
 test('panel colours are distinct hex colours', () => {
