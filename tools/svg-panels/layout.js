@@ -129,7 +129,8 @@ export function rasterize(rings, c, d, gx = 0, gy = 0) {
 }
 
 function makeSheet(cols, rows) {
-  return { cols, rows, grid: new Uint8Array(cols * rows), pre: new Int32Array((cols + 1) * rows), parts: [] };
+  // box: the cells all placed panels span so far, [x0, y0, x1, y1), or null.
+  return { cols, rows, grid: new Uint8Array(cols * rows), pre: new Int32Array((cols + 1) * rows), parts: [], box: null };
 }
 
 // -1 when a raster fits at (X, Y); otherwise the next column worth trying on
@@ -152,6 +153,8 @@ function fits(sheet, r, X, Y) {
 // Marks a raster on a sheet at frame cell (X, Y), clipped to the sheet.
 function stamp(sheet, r, X, Y) {
   const { cols, rows, grid, pre } = sheet;
+  const b = [Math.max(0, X), Math.max(0, Y), Math.min(cols, X + r.w), Math.min(rows, Y + r.h)];
+  sheet.box = sheet.box ? [Math.min(sheet.box[0], b[0]), Math.min(sheet.box[1], b[1]), Math.max(sheet.box[2], b[2]), Math.max(sheet.box[3], b[3])] : b;
   for (let k = 0; k < r.h; k++) {
     const y = Y + k;
     if (y < 0 || y >= rows) continue;
@@ -187,21 +190,41 @@ function contact(sheet, r, X, Y, x1, y1) {
   return n / (e.length / 4);
 }
 
+// The area all placed panels would span with this one added, as a share of
+// the sheet: SVGnest's way of keeping parts together, so the free part of
+// the sheet stays in one piece.
+function boxGrowth(sheet, r, X, Y) {
+  const b = sheet.box || [X, Y, X + r.w, Y + r.h];
+  const w = Math.max(b[2], X + r.w) - Math.min(b[0], X), h = Math.max(b[3], Y + r.h) - Math.min(b[1], Y);
+  return (w * h) / (sheet.cols * sheet.rows);
+}
+
 // The best placement among the left-most fit on every row, up to (maxX, maxY),
 // or null. pull: [weight of touching other panels and the sheet edge, weight
-// of staying near the top]; ties go to the higher one.
+// of staying near the top], or 'box' for the smallest span of all placed
+// panels; ties go to the higher one.
 function bestFit(sheet, r, maxX, maxY, x1, y1, pull) {
   let best = null;
+  const box = pull === 'box', topOnly = !box && !pull[0];
+  const area = sheet.cols * sheet.rows;
   for (let Y = 0; Y <= maxY && Y + r.h <= sheet.rows; Y++) {
+    // Further down only makes the box taller: stop once it can't beat the best.
+    if (box && best && sheet.box) {
+      const b = sheet.box;
+      const low = (b[2] - b[0]) * (Math.max(b[3], Y + r.h) - Math.min(b[1], Y)) / area;
+      if (Y >= b[1] && low >= -best.score - 1e-12) break;
+    }
     for (let X = 0; X <= maxX && X + r.w <= sheet.cols;) {
       const next = fits(sheet, r, X, Y);
       if (next < 0) {
-        const score = (pull[0] ? contact(sheet, r, X, Y, x1, y1) * pull[0] : 0) - ((Y + r.h) / sheet.rows) * pull[1];
+        const score = box ? -boxGrowth(sheet, r, X, Y) : (pull[0] ? contact(sheet, r, X, Y, x1, y1) * pull[0] : 0) - ((Y + r.h) / sheet.rows) * pull[1];
         if (!best || score > best.score + 1e-9) best = { X, Y, score };
         break;
       }
       X = Math.max(X + 1, next);
     }
+    // Top-most first: the first row that fits is the best there is.
+    if (topOnly && best) break;
   }
   return best;
 }
@@ -399,17 +422,23 @@ export function layoutSheets(panels, { width, height, margin = 5, spacing = 2, r
     (a, b) => side(b) - side(a),
     (a, b) => (b.box.maxX - b.box.minX) * (b.box.maxY - b.box.minY) - (a.box.maxX - a.box.minX) * (a.box.maxY - a.box.minY),
   ];
-  // Placement styles: nestle against neighbours with a pull towards the top, or top-most first.
-  const pulls = [[1, 0.5], [0, 1]];
+  // Placement styles: nestle against neighbours with a pull towards the top,
+  // top-most first, or keep everything placed in the smallest box (as SVGnest does).
+  // Two phases. First the fewest sheets: packing orders and layouts, placed
+  // top-most first (the fastest style), then shuffles of the best order. Then
+  // the most compact last sheet: the best order again, placed so everything
+  // stays in the smallest box (as SVGnest does) or nestled against neighbours.
+  const TOP = [0, 1], NESTLE = [1, 0.5];
   const tries = [];
-  for (const pull of pulls) for (const laterWindows of [true, false]) for (const order of orders) tries.push({ order, laterWindows, firstWindow: firstWindows[0], pull });
-  for (const firstWindow of firstWindows.slice(1)) tries.push({ order: orders[0], laterWindows: false, firstWindow, pull: pulls[0] });
+  for (const order of orders) for (const laterWindows of [true, false]) tries.push({ order, laterWindows, firstWindow: firstWindows[0], pull: TOP });
+  for (const firstWindow of firstWindows.slice(1)) tries.push({ order: orders[0], laterWindows: false, firstWindow, pull: TOP });
   const score = (sheets) => {
     const last = sheets.at(-1);
     return [sheets.length, last ? last.used.width * last.used.height : 0];
   };
   const better = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1] - 1e-6);
   const start = Date.now();
+  const sheetsBudget = budget * 0.6;
   let best = null;
   const attempt = (t) => {
     const sheets = run(t);
@@ -417,13 +446,13 @@ export function layoutSheets(panels, { width, height, margin = 5, spacing = 2, r
     if (!best || better(sc, best.sc)) best = { sheets, sc, t };
   };
   for (const t of tries) {
-    if (best && Date.now() - start > budget) break;
+    if (best && Date.now() - start > sheetsBudget) break;
     attempt(t);
   }
-  // Then, while time allows, small shuffles of the best order so far.
+  // Small shuffles of the best order so far.
   let seed = 12345;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  while (Date.now() - start < budget && placeable.length > 2) {
+  while (Date.now() - start < sheetsBudget && placeable.length > 2) {
     const base = [...placeable].sort(best.t.order);
     for (let n = 0; n < Math.max(1, base.length >> 3); n++) {
       const i = Math.floor(rnd() * base.length), j = Math.min(base.length - 1, i + 1 + Math.floor(rnd() * 3));
@@ -431,6 +460,11 @@ export function layoutSheets(panels, { width, height, margin = 5, spacing = 2, r
     }
     const rank = new Map(base.map((p, i) => [p, i]));
     attempt({ ...best.t, order: (a, b) => rank.get(a) - rank.get(b) });
+  }
+  // Compact the last sheet: always try both other styles once on the best order.
+  if (best) {
+    const found = best.t;
+    for (const pull of ['box', NESTLE]) attempt({ ...found, pull });
   }
   return { sheets: best ? best.sheets : [], tooLarge };
 }

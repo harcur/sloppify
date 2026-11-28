@@ -26,7 +26,7 @@ export const strings = {
     'svg-panels.drop': 'Drop an SVG file here, or open one.',
     'svg-panels.download': 'Download SVG',
     'svg-panels.methodTitle': 'How it works',
-    'svg-panels.method': 'Every line is traced around its outline, using its own thickness, caps and corners, and filled shapes count as lines too (white fills, such as a background, do not). What no line covers becomes panels, so loose ends and stray lines are cut out as well. Curves are approximated by short straight lines. A shape drawn inside another one cuts a hole in it. Each panel is a path with its own id, panel-1, panel-2 and so on, ordered from the top.',
+    'svg-panels.method': 'Every line is traced around its outline, using its own thickness, caps and corners, and filled shapes count as lines too (white fills, such as a background, do not). What no line covers becomes panels, so loose ends and stray lines are cut out as well. Curves are approximated by short straight lines. A shape drawn inside another one cuts a hole in it. On sheets, one way of placing panels, keeping everything placed in the smallest box, is an idea from SVGnest by Jack Qiao. Each panel is a path with its own id, panel-1, panel-2 and so on, ordered from the top.',
     'svg-panels.status.working': 'Finding panels…',
     'svg-panels.status.laying': 'Laying out on sheets…',
     'svg-panels.status.done': '{count} panels found in {file}.',
