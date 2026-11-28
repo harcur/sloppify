@@ -476,10 +476,11 @@ const fmt = (v) => String(Number(v.toFixed(3)));
  * Group ids are `${prefix}sheet-N`; panels larger than a sheet go in
  * `${prefix}too-large` to the right, at full size. outlines: also draw each
  * sheet's edge (for previews, not cutting). fillOf(i) overrides fill.
- * label: with outlines, a caption under each sheet ({n} is its number).
+ * label: with outlines, a caption under each sheet ({n} is its number,
+ * counting from first).
  * Returns { markup, width, height }.
  */
-export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, oy = 0, prefix = '', label = '' } = {}) {
+export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', fillOf = null, outlines = false, oy = 0, prefix = '', label = '', first = 1 } = {}) {
   const gap = Math.max(width, height) * 0.08;
   const colour = (i) => (fillOf ? fillOf(i) : fill === 'plain' ? PLAIN_FILL : panelColour(i));
   const n = layout.sheets.length;
@@ -490,7 +491,7 @@ export function sheetsMarkup(layout, panels, { width, height, fill = 'varied', f
       return `<path id="${prefix}panel-${p.index + 1}" fill="${colour(p.index)}" d="${ringsToPath(rings, 2)}"/>`;
     }).join('\n');
     const fs = Math.max(width, height) * 0.06;
-    const caption = outlines && label ? `<text x="${fmt(ox + width / 2)}" y="${fmt(oy + height + fs * 1.1)}" font-size="${fmt(fs)}" font-family="system-ui, sans-serif" text-anchor="middle" fill="#5a5a5a">${String(label).replace('{n}', i + 1).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>\n` : '';
+    const caption = outlines && label ? `<text x="${fmt(ox + width / 2)}" y="${fmt(oy + height + fs * 1.1)}" font-size="${fmt(fs)}" font-family="system-ui, sans-serif" text-anchor="middle" fill="#5a5a5a">${String(label).replace('{n}', first + i).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>\n` : '';
     const edge = outlines ? `${caption}<rect class="sheet-edge" x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(width)}" height="${fmt(height)}" fill="#ffffff" stroke="#8a8a8a" stroke-width="${fmt(Math.max(width, height) / 400)}"/>\n` : '';
     return `${edge}<g id="${prefix}sheet-${i + 1}">\n${paths}\n</g>`;
   });
@@ -523,9 +524,11 @@ export function buildSheetsSvg(layout, panels, opts = {}) {
  */
 export function buildRowsSvg(rows, panels, opts = {}) {
   const gap = Math.max(opts.width, opts.height) * 0.16;
-  let oy = 0, wide = 0;
+  let oy = 0, wide = 0, first = 1;
   const parts = rows.map(({ id, layout }) => {
-    const m = sheetsMarkup(layout, panels, { ...opts, oy, prefix: `colour-${id}-` });
+    // Sheets are numbered through all rows.
+    const m = sheetsMarkup(layout, panels, { ...opts, oy, prefix: `colour-${id}-`, first });
+    first += layout.sheets.length;
     const out = `<g id="colour-${id}">\n${m.markup}\n</g>`;
     wide = Math.max(wide, m.width);
     oy += m.height + gap;

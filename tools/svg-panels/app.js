@@ -49,6 +49,7 @@ const k = (key) => `${TOOL_ID}.${key}`;
 const fileInput = h('input', { type: 'file', accept: '.svg,image/svg+xml', class: 'sr-only sp-file', tabindex: '-1', 'aria-hidden': 'true' });
 const openBtn = h('button', { type: 'button', class: 'btn btn-primary sp-open', onclick: () => fileInput.click() }, icon('upload'), t(k('open')));
 const exampleBtn = h('button', { type: 'button', class: 'btn', onclick: () => load(EXAMPLE_SVG, t(k('exampleFile'))) }, t(k('example')));
+const clearBtn = h('button', { type: 'button', class: 'btn btn-link sp-clear', hidden: true, onclick: () => clearDrawing() }, t(k('clear')));
 const status = h('p', { class: 'sp-status', role: 'status' });
 const downloadBtn = h('button', { type: 'button', class: 'btn btn-primary sp-download', disabled: true, onclick: download }, icon('download'), t(k('download')));
 
@@ -181,7 +182,7 @@ main.append(
   h('h1', { class: 'tool-title' }, name),
   h('p', { class: 'sp-intro' }, t(k('intro'))),
   h('div', { class: 'sp-layout' },
-    h('div', { class: 'sp-actions' }, openBtn, exampleBtn, fileInput),
+    h('div', { class: 'sp-actions' }, openBtn, exampleBtn, clearBtn, fileInput),
     view,
     h('div', { class: 'sp-result' }, status, downloadBtn),
     gapField, fillField, outputField,
@@ -226,7 +227,26 @@ function fail(key, file) {
   setStatus(key, { file });
 }
 
-function load(text, file) {
+// The latest drawing is kept in this browser, so a reload brings it back, until cleared.
+function keepDrawing(text, file) {
+  if (!saving) return;
+  if (!store.set('drawing', { text, file })) { store.remove('drawing'); toast(t(k('notKept'))); }
+}
+
+function clearDrawing() {
+  if (saving) store.remove('drawing');
+  source = null; result = null; groupsOut = [];
+  paint = { groups: [], of: [], selected: 0 };
+  renderCut(); syncSheetFields();
+  downloadBtn.disabled = true;
+  panes.hidden = true; viewField.hidden = true; empty.hidden = false; clearBtn.hidden = true;
+  show(drawingImg, 'drawing', null);
+  status.textContent = ''; delete status.dataset.state;
+  toast(t(k('cleared')));
+  openBtn.focus();
+}
+
+function load(text, file, { restoring = false } = {}) {
   const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
   const root = doc.documentElement;
   if (doc.getElementsByTagName('parsererror').length || !root || root.localName !== 'svg') { fail('notSvg', file); return; }
@@ -238,7 +258,8 @@ function load(text, file) {
   paint = { groups: [], of: [], selected: 0 };
   cutIndex = 0;
   show(drawingImg, 'drawing', text);
-  empty.hidden = true; panes.hidden = false; viewField.hidden = false;
+  empty.hidden = true; panes.hidden = false; viewField.hidden = false; clearBtn.hidden = false;
+  if (!restoring) keepDrawing(text, file);
   run();
 }
 
@@ -478,14 +499,14 @@ function renderCut() {
   // Sheet mode: where these panels sit in the drawing, numbered by sheet when split.
   overviewFrame.hidden = !g.overview;
   show(overviewImg, 'overview', g.overview);
-  overviewImg.alt = g.overview ? t(k(sheets > 1 ? 'overviewSplitAlt' : 'overviewAlt'), { what, sheets }) : '';
+  overviewImg.alt = !g.overview ? '' : all ? t(k('overviewAllAlt'), { sheets }) : t(k(sheets > 1 ? 'overviewSplitAlt' : 'overviewAlt'), { what, sheets });
   cutDownload.hidden = !coloured || all;
   cutDownload.lastChild.textContent = t(k('downloadColour'), { what });
   if (g.sheets) {
     const unit = t(k(`unit.${settings.unit}`));
     g.sheets.forEach((s, i) => {
       const key = !s.moved ? 'sheet.kept' : s.moved === s.count ? 'sheet.packed' : 'sheet.mixed';
-      cutSummary.append(h('li', {}, t(k(key), { n: i + 1, count: s.count, moved: s.moved, w: toUnit(s.used.width), h: toUnit(s.used.height), unit })));
+      cutSummary.append(h('li', {}, t(k(key), { n: s.n || i + 1, count: s.count, moved: s.moved, w: toUnit(s.used.width), h: toUnit(s.used.height), unit })));
     });
     if (g.tooLarge) cutSummary.append(h('li', { class: 'sp-warn' }, t(k('status.tooLarge'), { count: g.tooLarge })));
     if (!g.sheets.length && !g.tooLarge) cutSummary.append(h('li', { class: 'sp-warn' }, t(k('status.badSheet'))));
@@ -537,3 +558,7 @@ view.addEventListener('drop', (e) => {
 });
 
 syncSheetFields();
+
+// Reopen the drawing kept from last time.
+const kept = saving ? store.get('drawing', null) : null;
+if (kept && typeof kept.text === 'string' && kept.text) load(kept.text, typeof kept.file === 'string' ? kept.file : t(k('exampleFile')), { restoring: true });

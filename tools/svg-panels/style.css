@@ -26,6 +26,8 @@
 .sp-output { grid-area: output; }
 .sp-method { grid-area: method; }
 
+.sp-clear { grid-column: 1 / -1; justify-self: start; }
+.sp-actions .sp-clear[hidden] { display: none; }
 .sp-actions .btn, .sp-download { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 
 .sp-result {

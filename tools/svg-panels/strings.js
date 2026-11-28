@@ -4,9 +4,12 @@
 export const strings = {
   en: {
     'svg-panels.name': 'svg panels',
-    'svg-panels.intro': 'Open a line drawing as an SVG file. Every area its lines enclose becomes a filled shape of its own, and the lines themselves, at their full thickness, are left blank. The file never leaves this browser.',
+    'svg-panels.intro': 'Open a line drawing as an SVG file. Every area its lines enclose becomes a filled shape of its own, and the lines themselves, at their full thickness, are left blank. The file never leaves this browser; the latest one is kept here until you clear it.',
     'svg-panels.open': 'Open SVG',
     'svg-panels.example': 'Try an example',
+    'svg-panels.clear': 'Clear drawing',
+    'svg-panels.cleared': 'Drawing cleared',
+    'svg-panels.notKept': 'This drawing is too large to keep in this browser, so it will be gone after a reload.',
     'svg-panels.gap': 'Close gaps',
     'svg-panels.gap.off': 'off',
     'svg-panels.gap.small': 'small',
@@ -87,7 +90,8 @@ export const strings = {
     'svg-panels.stepLabelSheets': '{what}: {count} panels on {sheets} sheets ({n} of {of})',
     'svg-panels.cutSheetsAlt': '{what}: {count} panels laid out on {sheets} sheets, each sheet captioned with its number',
     'svg-panels.overviewAlt': 'Where {what} sits in the drawing; other colours faint',
-    'svg-panels.overviewSplitAlt': 'Where {what} sits in the drawing, each panel numbered with the sheet it is on (1 to {sheets}); other colours faint',
+    'svg-panels.overviewAllAlt': 'The drawing, each panel numbered with the sheet it is on ({sheets} sheets)',
+    'svg-panels.overviewSplitAlt': 'Where {what} sits in the drawing, each panel numbered with the sheet it is on; other colours faint',
     'svg-panels.sheetLabel': 'Sheet {n}',
     'svg-panels.cutAlt': '{what}: {count} panels to cut',
     'svg-panels.downloadColour': 'Download {what} only',
