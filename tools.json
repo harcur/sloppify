@@ -65,6 +65,27 @@
       ],
       "license": "MIT",
       "path": "tools/sudoku/"
+    },
+    {
+      "id": "svg-panels",
+      "name": {
+        "en": "svg panels"
+      },
+      "description": {
+        "en": "Turn a line drawing into filled shapes, one for each area its strokes enclose"
+      },
+      "category": "tool",
+      "tags": [
+        "svg",
+        "vector",
+        "drawing",
+        "shapes",
+        "fill",
+        "regions",
+        "convert"
+      ],
+      "license": "MIT",
+      "path": "tools/svg-panels/"
     }
   ]
 }
