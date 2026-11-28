@@ -515,7 +515,7 @@ export function panelize(shapes, { gap = 0, tol } = {}) {
   const lines = polys.map((p) => p.pts);
   const b = bounds(lines);
   const diag = Math.hypot(b.maxX - b.minX, b.maxY - b.minY);
-  // Points this close are the same point: only there to absorb rounding.
+  // Absorbs rounding only.
   const eps = diag * 1e-8;
 
   // Points and segments. Segment k runs from point sa[k] to sb[k]; sf: ink on its left.
@@ -549,7 +549,7 @@ export function panelize(shapes, { gap = 0, tol } = {}) {
   // Split points per segment: [t, pointId] pairs.
   const splits = Array.from({ length: nSeg }, () => []);
 
-  // Uniform grid; each segment is entered in the cells it passes through.
+  // Grid: each segment goes in the cells it passes through.
   let total = 0;
   for (let k = 0; k < nSeg; k++) total += Math.hypot(px[sb[k]] - px[sa[k]], py[sb[k]] - py[sa[k]]);
   const cell = Math.max(total / nSeg, 4 * eps, diag / 4096);
@@ -618,8 +618,7 @@ export function panelize(shapes, { gap = 0, tol } = {}) {
     }
   }
 
-  // Crossing points join any point within eps of them, so crossings that
-  // land on or next to a vertex or another crossing become one node.
+  // Crossings on or next to a vertex or another crossing become one node.
   const pgrid = new Map();
   const pcell = Math.max(eps, diag * 1e-7);
   const pcols = Math.ceil((b.maxX - b.minX) / pcell) + 3;
@@ -653,8 +652,7 @@ export function panelize(shapes, { gap = 0, tol } = {}) {
     nodeOf[i] = nodeOf[r];
   }
 
-  // Edges between merged nodes, without duplicates. inkLeft holds the
-  // directed edges u -> v that have ink (a stroke's inside) on their left.
+  // Edges between merged nodes. inkLeft: directed edges u -> v with ink on their left.
   const adj = Array.from({ length: nx.length }, () => new Set());
   const inkLeft = new Set();
   for (let k = 0; k < nSeg; k++) {
@@ -667,8 +665,7 @@ export function panelize(shapes, { gap = 0, tol } = {}) {
     }
   }
 
-  // Prune loose ends of plain lines until every node closes a loop. Stroke
-  // outlines are closed already.
+  // Prune loose ends of plain lines.
   const queue = [];
   for (let v = 0; v < adj.length; v++) if (adj[v].size === 1) queue.push(v);
   while (queue.length) {
@@ -713,7 +710,7 @@ export function panelize(shapes, { gap = 0, tol } = {}) {
     }
   }
 
-  // Ink test for faces no ink edge borders: near a stroke's centre line, or inside a fill.
+  // Ink test for faces no ink edge borders.
   const scell = Math.max(2 * maxH, diag / 512);
   const sgrid = new Map();
   const skey = (gx, gy) => `${gx},${gy}`;
@@ -795,26 +792,29 @@ export function ringsToPath(rings, decimals = 2) {
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
 /**
- * Builds the output document.
- * frame: { viewBox, width, height } copied from the source (any may be missing).
- * fill: 'varied' or 'plain'.
+ * Builds the output document. The viewBox covers every panel, wherever the
+ * source's drawing area was. A physical width and height in the source
+ * (frame: { viewBox, width, height }) are scaled to match, so shapes keep
+ * their real-world size. fill: 'varied' or 'plain'.
  */
 export function buildSvg(panels, { frame = {}, fill = 'varied', size = 0 } = {}) {
-  let { viewBox, width, height } = frame;
-  if (!viewBox) {
-    const all = panels.map((p) => p.rings[0]);
-    const b = bounds(all);
-    const w = parseFloat(width), hh = parseFloat(height);
-    if (w > 0 && hh > 0) viewBox = `0 0 ${w} ${hh}`;
-    else if (Number.isFinite(b.minX)) viewBox = `${b.minX} ${b.minY} ${b.maxX - b.minX} ${b.maxY - b.minY}`;
-  }
   const decimals = Math.min(6, Math.max(0, 4 - Math.floor(Math.log10(size || 1000))));
-  const attrs = [
-    'xmlns="http://www.w3.org/2000/svg"',
-    viewBox && `viewBox="${esc(viewBox)}"`,
-    width && `width="${esc(width)}"`,
-    height && `height="${esc(height)}"`,
-  ].filter(Boolean).join(' ');
+  const q = 10 ** decimals;
+  const attrs = ['xmlns="http://www.w3.org/2000/svg"'];
+  const b = bounds(panels.map((p) => p.rings[0]));
+  if (Number.isFinite(b.minX)) {
+    // Rounded outwards, so no edge is clipped.
+    const x = Math.floor(b.minX * q) / q, y = Math.floor(b.minY * q) / q;
+    const w = Math.ceil((b.maxX - x) * q) / q, hh = Math.ceil((b.maxY - y) * q) / q;
+    attrs.push(`viewBox="${x} ${y} ${w} ${hh}"`);
+    const len = (v) => { const m = /^\s*(\d*\.?\d+(?:e[+-]?\d+)?)\s*([a-z]*)\s*$/i.exec(v || ''); return m && +m[1] > 0 ? { n: +m[1], u: m[2] } : null; };
+    const fw = len(frame.width), fh = len(frame.height), vb = numbers(frame.viewBox || '');
+    if (fw && fh) {
+      const per = (n, i) => n / (vb.length === 4 && vb[i] > 0 ? vb[i] : n);
+      const out = (v) => String(Number(v.toPrecision(8)));
+      attrs.push(`width="${out(w * per(fw.n, 2))}${fw.u}"`, `height="${out(hh * per(fh.n, 3))}${fh.u}"`);
+    }
+  }
   const body = panels.map((p, i) => `<path id="panel-${i + 1}" fill="${fill === 'plain' ? PLAIN_FILL : panelColour(i)}" d="${ringsToPath(p.rings, decimals)}"/>`).join('\n');
-  return `<svg ${attrs}>\n<g id="panels" fill-rule="evenodd" stroke="none">\n${body}\n</g>\n</svg>\n`;
+  return `<svg ${attrs.join(' ')}>\n<g id="panels" fill-rule="evenodd" stroke="none">\n${body}\n</g>\n</svg>\n`;
 }

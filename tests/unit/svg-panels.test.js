@@ -128,15 +128,16 @@ test('nothing closed means no panels', () => {
   assert.equal(panelize([]).panels.length, 0);
 });
 
-test('output: one filled path per panel, no strokes, frame kept', () => {
+test('output: one filled path per panel, no strokes', () => {
   const { panels } = panelize(fl('M0 0H10V10H0ZM5 0V10'));
-  const svg = buildSvg(panels, { frame: { viewBox: '0 0 10 10', width: '10mm' }, size: 14 });
-  assert.match(svg, /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 10 10" width="10mm">/);
+  const svg = buildSvg(panels, { frame: { viewBox: '0 0 10 10', width: '10mm', height: '10mm' }, size: 14 });
+  assert.match(svg, /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 10 10" width="10mm" height="10mm">/);
   assert.equal((svg.match(/<path /g) || []).length, 2);
   assert.match(svg, /id="panel-1"/);
   assert.match(svg, /stroke="none"/);
   assert.doesNotMatch(svg, /stroke-width/);
   const plain = buildSvg(panels, { fill: 'plain' });
+  assert.doesNotMatch(plain, /width=/);
   assert.match(plain, /viewBox="0 0 10 10"/);
   assert.equal((plain.match(/fill="#d9d9d9"/g) || []).length, 2);
 });
@@ -220,6 +221,18 @@ test('styles: attributes, simple rules, style attribute, inheritance', () => {
   const faded = computeStyle(el('path', { stroke: 'black' }), computeStyle(el('g', { opacity: '0' })));
   assert.deepEqual(inkOf(faded), { stroke: null, fill: null });
   assert.equal(inkOf(computeStyle(el('path', { stroke: 'black', fill: 'none', 'stroke-width': '0' }))).stroke, null);
+});
+
+test('output covers geometry outside the source drawing area, at the same physical scale', () => {
+  // Drawing area 0..10 at 2 mm per unit; the drawing reaches out to x = 30.
+  const { panels } = panelize(fl('M0 0H30V10H0Z'));
+  const svg = buildSvg(panels, { frame: { viewBox: '0 0 10 10', width: '20mm', height: '20mm' }, size: 32 });
+  assert.match(svg, /viewBox="0 0 30 10"/);
+  assert.match(svg, /width="60mm" height="20mm"/);
+  // Without a viewBox, width and height are user units.
+  assert.match(buildSvg(panels, { frame: { width: '10', height: '10' } }), /width="30" height="10"/);
+  // Relative sizes can't be scaled, so they are left out.
+  assert.doesNotMatch(buildSvg(panels, { frame: { width: '100%', height: '100%' } }), /width=/);
 });
 
 test('panel colours are distinct hex colours', () => {
