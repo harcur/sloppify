@@ -6,6 +6,8 @@ import { extendStrings, t } from '../../shared/i18n.js';
 import { h } from '../../shared/dom.js';
 import { openStore } from '../../shared/storage.js';
 import { confirmDialog } from '../../shared/dialog.js';
+import { optionsSheet } from '../../shared/sheet.js';
+import { icon } from '../../shared/icons.js';
 import { strings } from './strings.js';
 import { PRESETS, buildShape, cleanProfile, regularPolygon, buildPanel, TAU, dot, sub, add, mul, dist } from './shape.js';
 import * as E from './edit.js';
@@ -18,7 +20,8 @@ extendStrings(strings);
 const TOOL_ID = 'lamp-panels';
 const name = t(`${TOOL_ID}.name`);
 const T = (k, v) => t(`${TOOL_ID}.${k}`, v);
-const { main } = initPage({ toolId: TOOL_ID, toolName: name, license: 'MIT', sourcePath: 'tools/lamp-panels/' });
+const SOURCE_PATH = 'tools/lamp-panels/';
+const { main } = initPage({ toolId: TOOL_ID, toolName: name, license: 'MIT', sourcePath: SOURCE_PATH, app: true });
 
 // Saved: the design (shape, stamped panels, seed points) and the settings.
 const store = openStore(TOOL_ID, { version: 1 });
@@ -26,10 +29,11 @@ const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
+const TOOLS = ['select', 'stamp', 'draw', 'seed', 'erase'];
 const DEFAULTS = {
   tool: 'stamp', size: 45, autoFill: true, labels: false, solid: true,
   sym: { n: 6, mirror: true },
-  stamp: { sides: 6, width: 60, turn: 0, follow: true, ring: true },
+  stamp: { sides: 6, width: 60, turn: 0, follow: true },
   glass: { thickness: 3, gap: 1, ref: 'inner' },
 };
 const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
@@ -37,7 +41,7 @@ function cleanSettings(s) {
   const o = s && typeof s === 'object' ? s : {};
   const st = o.stamp || {}, g = o.glass || {}, sy = o.sym || {};
   return {
-    tool: ['stamp', 'seed', 'erase', 'turn'].includes(o.tool) ? o.tool : DEFAULTS.tool,
+    tool: TOOLS.includes(o.tool) ? o.tool : o.tool === 'turn' ? 'select' : DEFAULTS.tool,
     size: num(o.size, 10, 300, DEFAULTS.size),
     autoFill: typeof o.autoFill === 'boolean' ? o.autoFill : DEFAULTS.autoFill,
     labels: o.labels === true,
@@ -48,7 +52,6 @@ function cleanSettings(s) {
       width: num(st.width, 8, 400, DEFAULTS.stamp.width),
       turn: num(st.turn, -360, 360, DEFAULTS.stamp.turn),
       follow: typeof st.follow === 'boolean' ? st.follow : DEFAULTS.stamp.follow,
-      ring: typeof st.ring === 'boolean' ? st.ring : DEFAULTS.stamp.ring,
     },
     glass: {
       thickness: num(g.thickness, 0, 20, DEFAULTS.glass.thickness),
@@ -58,14 +61,12 @@ function cleanSettings(s) {
   };
 }
 let settings = cleanSettings(saving ? store.get('settings') : null);
-const editOpts = () => ({ sym: settings.sym, size: settings.size, ring: settings.stamp.ring });
-let seedCounter = Math.floor(Math.random() * 1e6);
-const random = () => E.rng(++seedCounter);
+const editOpts = () => ({ sym: settings.sym, size: settings.size });
 
 function freshDesign(profile = PRESETS.dome) {
   const shapeDef = cleanProfile(profile);
   const s = buildShape(shapeDef);
-  return E.layout({ shape: shapeDef, panels: [], seeds: [] }, s, 'rows', editOpts(), random());
+  return E.layout({ shape: shapeDef, panels: [], seeds: [] }, s, 'rows', editOpts());
 }
 
 let design = saving ? E.cleanDesign(store.get('design'), null) : null;
@@ -74,6 +75,8 @@ design.shape = cleanProfile(design.shape);
 let shape = buildShape(design.shape);
 const past = [], future = [];
 let result = null, selected = -1;
+// The stamped panel or seed being edited, found again by where it is.
+let sel = null; // { kind: 'panel' | 'seed', th, t, corner }
 
 let saveTimer = 0;
 function writeNow() {
@@ -126,58 +129,130 @@ function checkField(label, get, set) {
 const btn = (label, onclick, cls = 'btn') => h('button', { type: 'button', class: cls, onclick }, label);
 const fieldset = (legend, ...kids) => h('fieldset', { class: 'lp-group' }, h('legend', {}, legend), ...kids);
 
+// Icons: stroke drawings on a 24px grid, static markup only.
+const ICONS = {
+  select: '<path d="M6 3l13 7-6 2-2.5 6z"/>',
+  stamp: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/>',
+  draw: '<path d="M5 19L8 5l11 5-4 9z"/><path d="M5 19h.01M8 5h.01M19 10h.01M15 19h.01" stroke-width="4" stroke-linecap="round"/>',
+  seed: '<path d="M4 4h16v16H4z"/><path d="M12 8v8M8 12h8"/>',
+  erase: '<path d="M9 20h11M4 15l8-9 7 6-7 8H8z"/>',
+  fill: '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3z"/><path d="M14 14h7v7h-7z" stroke-dasharray="2 2"/>',
+  undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  redo: '<path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/>',
+  more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/>',
+  left: '<path d="M4 4v6h6"/><path d="M4.5 10A8 8 0 1 1 6 17"/>',
+  right: '<path d="M20 4v6h-6"/><path d="M19.5 10A8 8 0 1 0 18 17"/>',
+  smaller: '<path d="M4 4h16v16H4z"/><path d="M8 12h8"/>',
+  bigger: '<path d="M4 4h16v16H4z"/><path d="M12 8v8M8 12h8"/>',
+  out: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
+  in: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
+  addCorner: '<path d="M4 19L11 6l7 13z"/><path d="M18 3v6M15 6h6"/>',
+  removeCorner: '<path d="M4 19L11 6l7 13z"/><path d="M15 6h6"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  done: '<path d="M5 12l5 5 9-10"/>',
+  keys: '<path d="M2 6h20v12H2z"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" stroke-linecap="round"/>',
+};
+const ico = (n) => {
+  if (!ICONS[n]) return icon(n);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = `<svg class="icon lp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[n]}</svg>`;
+  return tpl.content.firstElementChild;
+};
+// A tool button: icon with a short caption under it; the full name and key on hover.
+const toolBtn = (n, cap, title, keys, attrs = {}) => h('button', {
+  type: 'button', class: 'lp-tool', title, 'aria-label': title, 'aria-keyshortcuts': keys, ...attrs,
+}, ico(n), h('span', { class: 'lp-cap', 'aria-hidden': 'true' }, cap));
+const ctxBtn = (n, label, keys, onclick) => h('button', {
+  type: 'button', class: 'lp-ctx-btn', 'aria-label': label, title: label, 'aria-keyshortcuts': keys, onclick,
+}, ico(n));
+
 // View and tools
 const canvas = h('canvas', {
   class: 'lp-canvas', tabindex: '0', role: 'application',
   'aria-label': T('view'), 'aria-describedby': 'lp-view-help',
 });
 const view = createView(canvas);
-const viewHelp = h('p', { class: 'lp-help', id: 'lp-view-help' }, T('viewHelp'));
-const status = h('p', { class: 'lp-status', role: 'status' });
+const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
+const status = h('p', { class: 'lp-state', role: 'status' }, name);
 const working = h('span', { class: 'lp-working', 'aria-hidden': 'true', hidden: true }, T('working'));
-const toolBtns = ['stamp', 'seed', 'erase', 'turn'].map((k) => h('button', {
-  type: 'button', class: 'seg-btn', 'data-tool': k, 'aria-pressed': String(settings.tool === k),
-  onclick: () => setTool(k),
-}, T(`tool.${k}`)));
-const undoBtn = btn(T('undo'), () => undo());
-const redoBtn = btn(T('redo'), () => redo());
-const toolbar = h('div', { class: 'lp-toolbar' },
-  h('div', { class: 'seg lp-tools', role: 'group', 'aria-label': T('tools') }, toolBtns),
-  h('div', { class: 'lp-history' }, undoBtn, redoBtn));
+const TOOL_KEYS = { select: 'v', stamp: 's', draw: 'd', seed: 'a', erase: 'e' };
+const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL_KEYS[k], {
+  'data-tool': k, 'aria-pressed': String(settings.tool === k), onclick: () => setTool(k),
+}));
+const fillBtn = toolBtn('fill', T('cap.fill'), T('fillTitle'), 'f', { onclick: () => fillAll() });
+const undoBtn = toolBtn('undo', T('cap.undo'), T('undoTitle'), 'Control+Z', { onclick: () => undo() });
+const redoBtn = toolBtn('redo', T('cap.redo'), T('redoTitle'), 'Control+Y', { onclick: () => redo() });
+const moreBtn = toolBtn('more', T('cap.more'), T('moreTitle'), '', { class: 'lp-tool lp-mob', 'aria-haspopup': 'dialog', onclick: () => optSheet.open() });
+const toolbar = h('div', { class: 'lp-tools', role: 'toolbar', 'aria-label': T('tools') }, toolBtns, fillBtn, undoBtn, redoBtn, moreBtn);
+const optSheet = optionsSheet({ title: T('options'), sourcePath: SOURCE_PATH, returnFocus: moreBtn });
+document.body.append(optSheet.sheet);
 
-function setTool(k) {
-  settings.tool = k;
-  toolBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === k)));
-  canvas.dataset.tool = k;
-  view.setOverlays([]);
-  save();
-}
-canvas.dataset.tool = settings.tool;
+// The selected panel's own toolbar, over the view.
+const ctxInfo = h('span', { class: 'lp-ctx-info' });
+const ctxPanel = [
+  ctxBtn('left', T('ctx.left'), 'Shift+R', () => editSel({ turn: -1 })),
+  ctxBtn('right', T('ctx.right'), 'R', () => editSel({ turn: 1 })),
+  ctxBtn('smaller', T('ctx.smaller'), '[', () => editSel({ scale: 1 / 1.1 })),
+  ctxBtn('bigger', T('ctx.bigger'), ']', () => editSel({ scale: 1.1 })),
+  ctxBtn('in', T('ctx.in'), 'PageDown', () => editSel({ push: -1 })),
+  ctxBtn('out', T('ctx.out'), 'PageUp', () => editSel({ push: 1 })),
+  ctxBtn('addCorner', T('ctx.addCorner'), 'N', () => editSel({ addCorner: true })),
+  ctxBtn('removeCorner', T('ctx.removeCorner'), 'Delete', () => editSel({ removeCorner: true })),
+];
+const ctxBar = h('div', { class: 'lp-ctx', role: 'toolbar', 'aria-label': T('ctx.label'), hidden: true },
+  ctxInfo, ctxPanel,
+  ctxBtn('trash', T('ctx.delete'), 'Delete', () => deleteSel()),
+  ctxBtn('done', T('ctx.done'), 'Escape', () => { select(null); canvas.focus(); }));
 
-// Panels tab
+// What the current tool does, and its settings.
 const sidesSel = h('select', {}, Array.from({ length: 10 }, (_, i) => h('option', { value: i + 3 }, String(i + 3))));
 sidesSel.value = String(settings.stamp.sides);
 sidesSel.addEventListener('change', () => { settings.stamp.sides = +sidesSel.value; save(); });
 const fields = [];
 const keep = (el) => { fields.push(el); return el; };
-const recomputeSetting = () => { save(); requestCompute(); };
-
-const panelsTab = h('div', {},
-  fieldset(T('stamp'),
-    h('p', { class: 'lp-help' }, T('stampHelp')),
+const drawFinish = btn(T('draw.finish'), () => finishDraw(), 'btn btn-primary');
+const drawBack = btn(T('draw.back'), () => { drawPts.pop(); drawOverlay(); });
+const drawCancel = btn(T('draw.cancel'), () => cancelDraw());
+const toolOpts = {
+  select: h('div', {}, h('p', { class: 'lp-help' }, T('help.select'))),
+  stamp: h('div', {},
+    h('p', { class: 'lp-help' }, T('help.stamp')),
     h('div', { class: 'lp-row' },
       field(T('sides'), sidesSel),
       keep(numberField(T('width'), () => settings.stamp.width, (v) => { settings.stamp.width = v; save(); }, { min: 8, max: 400 })),
       keep(numberField(T('turnBy'), () => settings.stamp.turn, (v) => { settings.stamp.turn = v; save(); }, { min: -360, max: 360, step: 5 }))),
-    keep(checkField(T('follow'), () => settings.stamp.follow, (v) => { settings.stamp.follow = v; save(); })),
-    keep(checkField(T('ring'), () => settings.stamp.ring, (v) => { settings.stamp.ring = v; save(); }))),
+    keep(checkField(T('follow'), () => settings.stamp.follow, (v) => { settings.stamp.follow = v; save(); }))),
+  draw: h('div', {}, h('p', { class: 'lp-help' }, T('help.draw')), h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
+  seed: h('div', {}, h('p', { class: 'lp-help' }, T('help.seed'))),
+  erase: h('div', {}, h('p', { class: 'lp-help' }, T('help.erase'))),
+};
+const toolTitle = h('h2', { class: 'lp-h2 lp-tool-title' });
+const toolPanel = h('section', { class: 'lp-tool-opts', 'aria-labelledby': 'lp-tool-title' }, toolTitle, Object.values(toolOpts));
+toolTitle.id = 'lp-tool-title';
+
+function setTool(k) {
+  if (k !== 'draw') cancelDraw(true);
+  if (k !== 'select') select(null);
+  settings.tool = k;
+  toolBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === k)));
+  for (const [n, el] of Object.entries(toolOpts)) el.hidden = n !== k;
+  toolTitle.textContent = T(`tool.${k}`);
+  canvas.dataset.tool = k;
+  view.setOverlays([]);
+  save();
+}
+
+// Panels tab
+const recomputeSetting = () => { save(); requestCompute(); };
+
+const panelsTab = h('div', {},
   fieldset(T('others'),
     h('p', { class: 'lp-help' }, T('othersHelp')),
     keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; recomputeSetting(); }, { min: 10, max: 300 })),
     h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('layout') },
       h('span', { class: 'lp-buttons-label', 'aria-hidden': 'true' }, T('layout')),
-      ['rows', 'columns', 'organic'].map((k) => btn(T(`layout.${k}`), () => commit(E.layout(design, shape, k, editOpts(), random()))))),
-    h('div', { class: 'lp-buttons' }, btn(T('fill'), () => commit(E.fill(design, shape, editOpts(), random())))),
+      ['rows', 'columns', 'organic'].map((k) => btn(T(`layout.${k}`), () => commit(E.layout(design, shape, k, editOpts()))))),
+    h('div', { class: 'lp-buttons' }, btn(T('fill'), () => fillAll())),
     keep(checkField(T('autoFill'), () => settings.autoFill, (v) => { settings.autoFill = v; save(); }))),
   fieldset(T('symmetry'),
     h('div', { class: 'lp-row' },
@@ -186,7 +261,7 @@ const panelsTab = h('div', {},
   keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
   keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); })),
   h('div', { class: 'lp-buttons' },
-    btn(T('clearStamps'), () => commit(withFill({ ...design, panels: [] }))),
+    btn(T('clearStamps'), () => commit(E.fill({ ...design, panels: [] }, shape, editOpts()))),
     btn(T('startOver'), async () => {
       if (await confirmDialog({ title: T('startOverTitle'), body: T('startOverBody'), confirmLabel: T('startOver') })) commit(freshDesign());
     })),
@@ -290,21 +365,50 @@ tablist.addEventListener('keydown', (e) => {
   if (e.key === 'End') { e.preventDefault(); showTab(tabs.length - 1, true); }
 });
 
-main.append(
-  h('h1', { class: 'tool-title' }, name),
-  h('p', { class: 'lp-intro' }, T('intro')),
-  h('div', { class: 'lp' },
-    h('section', { class: 'lp-stage', 'aria-label': T('view') },
-      h('div', { class: 'lp-canvas-wrap' }, canvas, working),
-      toolbar, status, viewHelp),
-    h('section', { class: 'lp-side' }, tablist, tabPanels)),
-  printArea,
-);
-setTool(settings.tool);
+// Keyboard shortcuts, listed in a dialog (? opens it).
+const KEYS = ['tools', 'fill', 'sides', 'size', 'turn', 'move', 'push', 'corner', 'addCorner', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
+const keysDialog = h('dialog', { class: 'dialog lp-keys', 'aria-labelledby': 'lp-keys-title' },
+  h('h2', { class: 'dialog-title', id: 'lp-keys-title' }, T('keys.title')),
+  h('dl', { class: 'lp-keys-list' }, KEYS.flatMap((k) => [h('dt', {}, T(`kk.${k}`)), h('dd', {}, T(`kd.${k}`))])),
+  h('div', { class: 'dialog-actions' }, h('span', { class: 'dialog-spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: () => keysDialog.close() }, T('keys.close'))));
+document.body.append(keysDialog);
+const keysBtn = h('button', { type: 'button', class: 'btn lp-keys-btn', 'aria-keyshortcuts': '?', onclick: () => keysDialog.showModal() }, ico('keys'), T('keys.open'));
+
+const introEl = h('p', { class: 'lp-help lp-intro' }, T('intro'));
+const side = h('div', { class: 'lp-side' });
+const settingsEl = h('section', { class: 'lp-settings', 'aria-label': T('tabs') }, tablist, tabPanels);
+const stage = h('section', { class: 'lp-stage', 'aria-label': T('view') },
+  h('div', { class: 'lp-canvas-wrap' }, canvas, working, ctxBar), viewHelp);
+main.classList.add('lp-main');
+main.append(h('h1', { class: 'tool-title' }, name), status, h('div', { class: 'lp' }, side, stage), printArea);
+
+// Phones: the tools sit in a row at the bottom and everything else goes in the
+// options sheet; on wider screens it's all in the side panel.
+const narrow = matchMedia('(max-width: 719px)');
+function arrange() {
+  if (narrow.matches) {
+    optSheet.body.prepend(toolPanel, settingsEl, keysBtn, introEl);
+    main.insertBefore(toolbar, printArea);
+  } else {
+    optSheet.close();
+    side.append(toolbar, toolPanel, settingsEl, keysBtn, introEl);
+  }
+}
+narrow.addEventListener('change', arrange);
+arrange();
 
 // Design changes --------------------------------------------------------
 
-function withFill(d) { return settings.autoFill ? E.fill(d, shape, editOpts(), random()) : d; }
+// Points where the design changed (with their symmetric copies): filling
+// after a change only moves the panels near them.
+const aroundOf = (list) => list.flatMap((q) => E.images(q.th, settings.sym).map((im) => shape.point(im.th, q.t)));
+function withFill(d, changedAt) {
+  return settings.autoFill ? E.fill(d, shape, editOpts(), { around: aroundOf(changedAt) }) : d;
+}
+function fillAll() {
+  commit(E.fill(design, shape, editOpts()));
+  announce(T('filled'));
+}
 
 function setShape() {
   shape = buildShape(design.shape);
@@ -312,6 +416,8 @@ function setShape() {
 }
 
 function refreshFields() {
+  sidesSel.value = String(settings.stamp.sides);
+  fields.forEach((f) => f.refresh());
   profileEditor.set(design.shape.pts);
   shapeFields.forEach((f) => f.refresh());
   undoBtn.disabled = !past.length;
@@ -331,6 +437,7 @@ function changed() {
   refreshFields();
   save();
   requestCompute();
+  showSelection();
 }
 function undo() {
   if (!past.length) return;
@@ -443,10 +550,10 @@ function renderTotals() {
   }, T('piece', { label: p.label, issues: p.warn.map((w) => T(`warn.${w}`)).join(', ') })))) : [h('li', { class: 'lp-help' }, T('checkNone'))]));
 }
 
-function selectFace(i) {
+function selectFace(i, quiet = false) {
   selected = i;
   view.setSelected(i);
-  if (i >= 0 && result) {
+  if (i >= 0 && result && !quiet) {
     const p = result.pattern.pieces[i];
     status.textContent = T('selected', { label: p.label, n: result.pattern.groups[p.group].members.length });
   }
@@ -502,13 +609,15 @@ const stampSpacing = () => {
   return sides % 2 ? width / 2 + width / 2 / Math.cos(Math.PI / sides) : width;
 };
 const eraseRadius = () => settings.size * 0.6;
+const angleDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= TAU; while (d < -Math.PI) d += TAU; return d; };
 
-function snap(hit) {
-  if (settings.tool !== 'stamp') return hit;
-  const tol = (settings.stamp.width * 0.3) / Math.max(1, shape.radius(hit.th, hit.t));
+function snap(hit, width = settings.stamp.width) {
+  const tol = (width * 0.3) / Math.max(1, shape.radius(hit.th, hit.t));
   return { ...hit, th: E.snapToMirror(hit.th, settings.sym, tol) };
 }
+function announce(text) { status.textContent = text; }
 
+// Stamp, Add panel and Erase work in strokes: press, drag, let go.
 function applyAt(d, hit, dir) {
   const tool = settings.tool;
   if (tool === 'stamp') return E.stamp(d, shape, { th: hit.th, t: hit.t, poly: stampPoly(hit, dir) }, editOpts());
@@ -519,7 +628,7 @@ function applyAt(d, hit, dir) {
 
 let stroke = null;
 function startStroke(hit) {
-  stroke = { base: design, pts: [snap(hit)] };
+  stroke = { base: design, pts: [settings.tool === 'stamp' ? snap(hit) : hit] };
   design = applyAt(design, stroke.pts[0], null);
   strokeOverlay();
   requestCompute();
@@ -527,12 +636,11 @@ function startStroke(hit) {
 function extendStroke(hit) {
   const last = stroke.pts[stroke.pts.length - 1];
   const P = shape.point(last.th, last.t), Q = shape.point(hit.th, hit.t), d = dist(P, Q);
-  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'seed' ? settings.size * 0.8 : eraseRadius() * 0.5;
+  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'seed' ? settings.size * 0.9 : eraseRadius() * 0.5;
   if (d < spacing) return;
-  let dth = hit.th - last.th;
-  if (dth > Math.PI) dth -= TAU; else if (dth < -Math.PI) dth += TAU;
   const f = spacing / d;
-  const next = snap({ th: (((last.th + dth * f) % TAU) + TAU) % TAU, t: last.t + (hit.t - last.t) * f });
+  let next = { th: (((last.th + angleDiff(hit.th, last.th) * f) % TAU) + TAU) % TAU, t: last.t + (hit.t - last.t) * f };
+  if (settings.tool === 'stamp') next = snap(next);
   stroke.pts.push(next);
   if (settings.tool === 'stamp' && stroke.pts.length === 2 && settings.stamp.follow) {
     // The first stamp now knows which way the stroke goes: redo it lined up.
@@ -547,11 +655,11 @@ function extendStroke(hit) {
   if (d - spacing >= spacing) extendStroke(hit);
 }
 function endStroke() {
-  const base = stroke.base;
+  const { base, pts } = stroke;
   stroke = null;
   view.setOverlays([]);
   if (design === base) return;
-  const next = withFill(design);
+  const next = withFill(design, pts);
   design = base;
   commit(next, base);
 }
@@ -565,8 +673,8 @@ function cancelStroke() {
 
 // Outlines of what the tool would do at a point (all symmetric copies).
 function previewAt(hit) {
-  if (!hit || settings.tool === 'turn') return [];
-  hit = snap(hit);
+  if (!hit || settings.tool === 'select' || settings.tool === 'draw') return [];
+  if (settings.tool === 'stamp') hit = snap(hit);
   const out = [];
   for (const im of E.images(hit.th, settings.sym)) {
     if (settings.tool === 'stamp') {
@@ -574,17 +682,261 @@ function previewAt(hit) {
       if (im.mirror) poly = poly.map(([x, y]) => [-x, y]).reverse();
       out.push({ pts: buildPanel(shape, { th: im.th, t: hit.t, poly }).corners, dash: out.length > 0 });
     } else {
-      const f = shape.frame(im.th, hit.t), r = settings.tool === 'erase' ? eraseRadius() : settings.size / 2;
-      const pts = Array.from({ length: 28 }, (_, k) => add(f.p, add(mul(f.e1, r * Math.cos((k * TAU) / 28)), mul(f.e2, r * Math.sin((k * TAU) / 28)))));
-      out.push({ pts, dash: settings.tool === 'erase' || out.length > 0 });
+      out.push({ pts: circle(im.th, hit.t, settings.tool === 'erase' ? eraseRadius() : settings.size / 2), dash: settings.tool === 'erase' || out.length > 0 });
     }
   }
   return out;
 }
+const circle = (th, t, r) => {
+  const f = shape.frame(th, t);
+  return Array.from({ length: 28 }, (_, k) => add(f.p, add(mul(f.e1, r * Math.cos((k * TAU) / 28)), mul(f.e2, r * Math.sin((k * TAU) / 28)))));
+};
 function strokeOverlay() {
   if (settings.tool !== 'stamp') { view.setOverlays([]); return; }
   const fresh = design.panels.slice(-E.images(0, settings.sym).length * stroke.pts.length);
   view.setOverlays(fresh.map((p) => ({ pts: buildPanel(shape, p).corners })));
+}
+
+// Selecting and changing stamped panels and hand-placed panels -------------
+
+const same = (a, b) => Math.abs(Math.sin((a.th - b.th) / 2)) < 1e-6 && Math.abs(a.t - b.t) < 1e-6;
+function selIndex() {
+  if (!sel) return -1;
+  const list = sel.kind === 'panel' ? design.panels : design.seeds;
+  return list.findIndex((q) => same(q, sel));
+}
+function select(next, quiet = false) {
+  sel = next ? { corner: -1, ...next } : null;
+  showSelection();
+  if (!quiet && sel) announce(T(sel.kind === 'panel' ? 'sel.panel' : 'sel.seed'));
+}
+// The selection's outline, its copies dashed, and the corner handles.
+function showSelection() {
+  if (settings.tool !== 'select') { ctxBar.hidden = true; return; }
+  const i = selIndex();
+  if (sel && i < 0) sel = null;
+  ctxBar.hidden = !sel;
+  if (!sel) { if (!stroke && !drag) view.setOverlays([]); return; }
+  ctxPanel.forEach((b) => { b.hidden = sel.kind !== 'panel'; });
+  const out = [];
+  if (sel.kind === 'panel') {
+    const P = design.panels[i];
+    const B = buildPanel(shape, P);
+    for (const j of E.orbitOf(design, i, settings.sym)) if (j !== i) out.push({ pts: buildPanel(shape, design.panels[j]).corners, dash: true });
+    out.push({ pts: B.corners });
+    if (sel.corner >= P.poly.length) sel.corner = -1;
+    B.corners.forEach((c, k) => out.push({ dot: c, active: k === sel.corner }));
+    ctxInfo.textContent = T('ctx.info', { n: P.poly.length, d: fmt(P.depth || 0, 1) });
+    ctxPanel[7].disabled = P.poly.length <= 3;
+  } else {
+    const q = design.seeds[i];
+    out.push({ pts: circle(q.th, q.t, settings.size / 2) }, { dot: shape.point(q.th, q.t), active: true });
+    ctxInfo.textContent = T('ctx.seed');
+  }
+  view.setOverlays(out);
+}
+
+// One change to the selected panel, from a button or key.
+function editSel(op) {
+  const i = selIndex();
+  if (i < 0) return;
+  if (sel.kind === 'seed') {
+    if (op.move) {
+      const q = design.seeds[i];
+      const [th, t] = stepFrom(q.th, q.t, op.move);
+      const next = E.moveSeed(design, shape, i, th, t, editOpts());
+      commit(withFill(next, [q, { th, t }]));
+      select({ kind: 'seed', th: wrapTh(th), t: clampT(t) }, true);
+    }
+    return;
+  }
+  const P = design.panels[i];
+  let change = null;
+  let corner = sel.corner;
+  if (op.turn) change = { poly: E.rotatePoly(P.poly, op.turn * (op.fine ? 5 : 15) * deg) };
+  else if (op.scale) change = { poly: E.scalePoly(P.poly, op.scale) };
+  else if (op.push) change = { depth: Math.max(-50, Math.min(50, (P.depth || 0) + op.push * (op.fine ? 5 : 1))) };
+  else if (op.addCorner) {
+    // A new corner halfway along the edge after the selected corner (or the longest edge).
+    let k = corner;
+    if (k < 0) {
+      let best = -1;
+      P.poly.forEach(([ax, ay], j) => { const [bx, by] = P.poly[(j + 1) % P.poly.length]; const l = Math.hypot(bx - ax, by - ay); if (l > best) { best = l; k = j; } });
+    }
+    const [ax, ay] = P.poly[k], [bx, by] = P.poly[(k + 1) % P.poly.length];
+    const poly = P.poly.slice();
+    poly.splice(k + 1, 0, [(ax + bx) / 2, (ay + by) / 2]);
+    change = { poly };
+    corner = k + 1;
+  } else if (op.removeCorner) {
+    if (P.poly.length <= 3) return;
+    const k = corner >= 0 ? corner : P.poly.length - 1;
+    change = { poly: P.poly.filter((_, j) => j !== k) };
+    corner = -1;
+  } else if (op.move) {
+    if (corner >= 0) {
+      const [u, v] = tangentStep(P.th, P.t, op.move);
+      change = { poly: P.poly.map((q, j) => (j === corner ? [q[0] + u, q[1] + v] : q)) };
+    } else {
+      const [th, t] = stepFrom(P.th, P.t, op.move);
+      change = { th, t };
+    }
+  }
+  if (!change) return;
+  const next = E.editPanel(design, shape, i, change, editOpts());
+  const at = { th: wrapTh(change.th ?? P.th), t: clampT(change.t ?? P.t) };
+  commit(withFill(next, [P, at]));
+  select({ kind: 'panel', ...at, corner }, true);
+  announce(T('sel.changed', { n: design.panels[selIndex()]?.poly.length ?? 0, d: fmt(design.panels[selIndex()]?.depth || 0, 1) }));
+}
+function deleteSel() {
+  const i = selIndex();
+  if (i < 0) return;
+  if (sel.kind === 'panel' && sel.corner >= 0) { editSel({ removeCorner: true }); return; }
+  const at = sel.kind === 'panel' ? design.panels[i] : design.seeds[i];
+  let next;
+  if (sel.kind === 'panel') next = E.removePanel(design, i, settings.sym);
+  else {
+    const ims = E.images(at.th, settings.sym);
+    next = { ...design, seeds: design.seeds.filter((q) => !(Math.abs(q.t - at.t) < 1e-9 && ims.some((im) => Math.abs(Math.sin((im.th - q.th) / 2)) < 1e-7))) };
+  }
+  select(null, true);
+  commit(withFill(next, [at]));
+  announce(T('sel.deleted'));
+}
+const wrapTh = (th) => ((th % TAU) + TAU) % TAU;
+const clampT = (t) => Math.min(0.999, Math.max(0.001, t));
+
+// A step of mm millimetres in the tangent plane at (th, t), in the direction
+// that moves the right way on screen: [dx, dy] in screen terms.
+function tangentStep(th, t, [sx, sy, mm]) {
+  const f = shape.frame(th, t);
+  const s0 = view.toClient(f.p), s1 = view.toClient(add(f.p, mul(f.e1, 10))), s2 = view.toClient(add(f.p, mul(f.e2, 10)));
+  const a = [(s1[0] - s0[0]) / 10, (s1[1] - s0[1]) / 10], b = [(s2[0] - s0[0]) / 10, (s2[1] - s0[1]) / 10];
+  const det = a[0] * b[1] - a[1] * b[0];
+  let u = sx, v = sy;
+  if (Math.abs(det) > 1e-6) { u = (sx * b[1] - sy * b[0]) / det; v = (a[0] * sy - a[1] * sx) / det; }
+  const l = Math.hypot(u, v) || 1;
+  return [(u / l) * mm, (v / l) * mm];
+}
+function stepFrom(th, t, move) {
+  const [u, v] = tangentStep(th, t, move);
+  const f = shape.frame(th, t);
+  const gth = dot(shape.dth(th, t), f.e1), gt = dot(shape.dt(th, t), f.e2);
+  return [th + u / (gth || 1), t + v / (gt || 1)];
+}
+
+// Draw: corners clicked one by one become a panel.
+let drawPts = [];
+let drawHover = null;
+function drawOverlay() {
+  const pts = drawPts.map((q) => shape.point(q.th, q.t));
+  const out = pts.map((p, k) => ({ dot: p, active: k === 0 && drawPts.length >= 3 }));
+  if (pts.length) out.unshift({ pts: drawHover ? [...pts, shape.point(drawHover.th, drawHover.t)] : pts, open: true });
+  view.setOverlays(out);
+  drawFinish.disabled = drawPts.length < 3;
+  drawBack.disabled = !drawPts.length;
+  drawCancel.disabled = !drawPts.length;
+}
+function addDrawPoint(hit) {
+  if (drawPts.length >= 3) {
+    // Back on the first corner closes the outline.
+    const [x0, y0] = view.toClient(shape.point(drawPts[0].th, drawPts[0].t)), [x1, y1] = view.toClient(shape.point(hit.th, hit.t));
+    if (Math.hypot(x1 - x0, y1 - y0) < 14) { finishDraw(); return; }
+  }
+  if (drawPts.length >= 24) return;
+  drawPts.push(hit);
+  announce(T('draw.count', { n: drawPts.length }));
+  drawOverlay();
+}
+function finishDraw() {
+  if (drawPts.length < 3) return;
+  const P = E.drawnPanel(shape, drawPts);
+  drawPts = [];
+  drawHover = null;
+  drawOverlay();
+  if (!P) { announce(T('draw.tooSmall')); return; }
+  commit(withFill(E.stamp(design, shape, P, editOpts()), [P]));
+  announce(T('draw.done'));
+}
+function cancelDraw(quiet = false) {
+  if (!drawPts.length) return;
+  drawPts = [];
+  drawHover = null;
+  if (settings.tool === 'draw') drawOverlay();
+  if (!quiet) announce(T('draw.cancelled'));
+}
+
+// Dragging a selected panel, one of its corners, or a panel's seed.
+let drag = null;
+function startDrag(e, hit) {
+  const i = selIndex();
+  if (sel?.kind === 'panel' && i >= 0) {
+    const B = buildPanel(shape, design.panels[i]);
+    const k = B.corners.findIndex((c) => { const [x, y] = view.toClient(c); return Math.hypot(x - e.clientX, y - e.clientY) < 16; });
+    if (k >= 0) {
+      sel.corner = k;
+      drag = { type: 'corner', base: design, i, k, x: e.clientX, y: e.clientY, moved: false };
+      showSelection();
+      return true;
+    }
+  }
+  if (!hit) return false;
+  const pi = E.panelAt(design, shape, hit.th, hit.t);
+  if (pi >= 0) {
+    const P = design.panels[pi];
+    select({ kind: 'panel', th: P.th, t: P.t });
+    drag = { type: 'panel', base: design, i: pi, off: { th: angleDiff(hit.th, P.th), t: hit.t - P.t }, from: P, x: e.clientX, y: e.clientY, moved: false };
+    return true;
+  }
+  const si = E.seedAt(design, shape, hit.th, hit.t);
+  if (si >= 0) {
+    const q = design.seeds[si];
+    select({ kind: 'seed', th: q.th, t: q.t });
+    drag = { type: 'seed', base: design, i: si, off: { th: angleDiff(hit.th, q.th), t: hit.t - q.t }, from: q, x: e.clientX, y: e.clientY, moved: false };
+    return true;
+  }
+  return false;
+}
+function moveDrag(e) {
+  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
+  drag.moved = true;
+  const hit = view.pickClient(e.clientX, e.clientY);
+  if (!hit) return;
+  const { base, i } = drag;
+  if (drag.type === 'corner') {
+    const P = base.panels[i], B = buildPanel(shape, P);
+    // The corner follows the pointer in the panel's plane.
+    const v = sub(shape.point(hit.th, hit.t), B.c);
+    const poly = P.poly.map((q, j) => (j === drag.k ? [dot(v, B.e1), dot(v, B.e2)] : q));
+    design = E.editPanel(base, shape, i, { poly }, editOpts());
+  } else {
+    const r = drag.type === 'panel' ? Math.max(...base.panels[i].poly.map(([x, y]) => Math.hypot(x, y))) : settings.size / 2;
+    const at = snap({ th: wrapTh(hit.th - drag.off.th), t: clampT(hit.t - drag.off.t) }, r * 2);
+    if (drag.type === 'panel') design = E.editPanel(base, shape, i, at, editOpts());
+    else design = E.moveSeed(base, shape, i, at.th, at.t, editOpts());
+    sel.th = at.th;
+    sel.t = at.t;
+    drag.to = at;
+  }
+  showSelection();
+  requestCompute();
+}
+function endDrag() {
+  const d = drag;
+  drag = null;
+  if (!d.moved) return;
+  const next = withFill(design, [d.from || d.base.panels[d.i], d.to || sel]);
+  design = d.base;
+  commit(next, d.base);
+}
+function cancelDrag() {
+  if (!drag) return;
+  design = drag.base;
+  if (drag.from) { sel.th = drag.from.th; sel.t = drag.from.t; }
+  drag = null;
+  showSelection();
+  requestCompute();
 }
 
 const pointers = new Map();
@@ -595,16 +947,26 @@ canvas.addEventListener('pointerdown', (e) => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size >= 2) {
     cancelStroke();
+    cancelDrag();
     const [a, b] = [...pointers.values()];
     orbit = { pinch: true, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
     return;
   }
-  if (e.button === 1 || e.button === 2 || e.shiftKey || settings.tool === 'turn') {
+  if (e.button === 1 || e.button === 2 || e.shiftKey) {
     orbit = { x: e.clientX, y: e.clientY, moved: 0 };
     return;
   }
   if (e.button !== 0) return;
   const hit = view.pickClient(e.clientX, e.clientY);
+  if (settings.tool === 'select') {
+    if (!startDrag(e, hit)) { select(null, true); orbit = { x: e.clientX, y: e.clientY, moved: 0, clear: true }; }
+    return;
+  }
+  if (settings.tool === 'draw') {
+    if (hit) orbit = { x: e.clientX, y: e.clientY, moved: 0, draw: hit };
+    else orbit = { x: e.clientX, y: e.clientY, moved: 0 };
+    return;
+  }
   if (hit) startStroke(hit);
   else orbit = { x: e.clientX, y: e.clientY, moved: 0 };
 });
@@ -620,52 +982,168 @@ canvas.addEventListener('pointermove', (e) => {
     view.orbit((e.clientX - orbit.x) * 0.008, (e.clientY - orbit.y) * 0.008);
     orbit.moved += Math.abs(e.clientX - orbit.x) + Math.abs(e.clientY - orbit.y);
     orbit.x = e.clientX; orbit.y = e.clientY;
+    if (settings.tool === 'select') showSelection();
+  } else if (drag) {
+    moveDrag(e);
   } else if (stroke) {
     const hit = view.pickClient(e.clientX, e.clientY);
     if (hit) extendStroke(hit);
   } else if (e.pointerType !== 'touch') {
-    view.setOverlays(previewAt(view.pickClient(e.clientX, e.clientY)));
+    if (settings.tool === 'draw') {
+      drawHover = view.pickClient(e.clientX, e.clientY);
+      if (drawPts.length) drawOverlay();
+    } else if (settings.tool !== 'select') view.setOverlays(previewAt(view.pickClient(e.clientX, e.clientY)));
   }
 });
 const pointerEnd = (e) => {
   pointers.delete(e.pointerId);
   if (stroke) endStroke();
-  if (orbit && !orbit.pinch && orbit.moved < 4 && settings.tool === 'turn') selectFace(view.faceAt(e.clientX, e.clientY));
+  if (drag) {
+    const moved = drag.moved;
+    endDrag();
+    if (!moved) selectFace(view.faceAt(e.clientX, e.clientY), true);
+  }
+  if (orbit && !orbit.pinch && orbit.moved < 4) {
+    if (orbit.draw) addDrawPoint(orbit.draw);
+    else if (orbit.clear) selectFace(view.faceAt(e.clientX, e.clientY));
+  }
   if (!pointers.size) orbit = null;
 };
 canvas.addEventListener('pointerup', pointerEnd);
-canvas.addEventListener('pointercancel', (e) => { cancelStroke(); pointerEnd(e); });
-canvas.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch' && !stroke) view.setOverlays([]); });
+canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pointerEnd(e); });
+canvas.addEventListener('pointerleave', (e) => {
+  if (e.pointerType === 'touch' || stroke || drag) return;
+  if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else if (settings.tool !== 'select') view.setOverlays([]);
+});
+canvas.addEventListener('dblclick', () => { if (settings.tool === 'draw') finishDraw(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.zoom(Math.exp(e.deltaY * 0.0015)); }, { passive: false });
 
-canvas.addEventListener('focus', () => { if (!pointers.size) { view.setFocusMark(true); view.setOverlays(previewAt(view.pickCentre())); } });
-canvas.addEventListener('blur', () => { view.setFocusMark(false); view.setOverlays([]); });
-canvas.addEventListener('keydown', (e) => {
-  const turn = { ArrowLeft: [-0.15, 0], ArrowRight: [0.15, 0], ArrowUp: [0, -0.12], ArrowDown: [0, 0.12] }[e.key];
-  if (turn) { e.preventDefault(); view.orbit(...turn); }
-  else if (e.key === '+' || e.key === '=') { e.preventDefault(); view.zoom(0.85); }
-  else if (e.key === '-' || e.key === '_') { e.preventDefault(); view.zoom(1 / 0.85); }
-  else if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    const hit = view.pickCentre();
-    if (settings.tool === 'turn') { selectFace(view.faceAt(...centreClient())); return; }
-    if (hit) { startStroke(hit); endStroke(); }
-  } else return;
-  view.setOverlays(previewAt(view.pickCentre()));
-});
-const centreClient = () => { const r = canvas.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+const centreOverlay = () => {
+  if (settings.tool === 'select') showSelection();
+  else if (settings.tool === 'draw') { drawHover = view.pickCentre(); drawOverlay(); } else view.setOverlays(previewAt(view.pickCentre()));
+};
+canvas.addEventListener('focus', () => { if (!pointers.size) { view.setFocusMark(true); centreOverlay(); } });
+canvas.addEventListener('blur', () => { view.setFocusMark(false); if (settings.tool !== 'select' && settings.tool !== 'draw') view.setOverlays([]); });
 
+// Enter and Space use the tool at the centre mark of the view.
+function useAtCentre(key) {
+  const hit = view.pickCentre();
+  const [cx, cy] = view.centreClient();
+  if (settings.tool === 'select') {
+    if (!hit) return;
+    const pi = E.panelAt(design, shape, hit.th, hit.t);
+    if (pi >= 0) select({ kind: 'panel', th: design.panels[pi].th, t: design.panels[pi].t });
+    else {
+      const si = E.seedAt(design, shape, hit.th, hit.t);
+      if (si >= 0) select({ kind: 'seed', th: design.seeds[si].th, t: design.seeds[si].t });
+    }
+    selectFace(view.faceAt(cx, cy), true);
+    return;
+  }
+  if (settings.tool === 'draw') {
+    if (key === 'Enter' && drawPts.length >= 3) finishDraw();
+    else if (hit) addDrawPoint(hit);
+    return;
+  }
+  if (hit) { startStroke(hit); endStroke(); }
+}
+
+// Every shortcut, wherever the focus is (except in a field or a dialog).
 document.addEventListener('keydown', (e) => {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  if (e.altKey || e.defaultPrevented) return;
   if (e.target.closest?.('input, select, textarea, dialog')) return;
-  const k = e.key.toLowerCase();
-  if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
-  else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); redo(); }
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (e.ctrlKey || e.metaKey) {
+    if (k === 'z' && !e.shiftKey) undo();
+    else if ((k === 'z' && e.shiftKey) || k === 'y') redo();
+    else return;
+    e.preventDefault();
+    return;
+  }
+  const onCanvas = e.target === canvas;
+  // Focus on a control: Enter, Space and arrows belong to it.
+  const onButton = !!e.target.matches?.('button, a, [tabindex]:not(canvas):not(main)');
+  const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  const step = e.shiftKey ? 10 : 2;
+  const selected = settings.tool === 'select' && selIndex() >= 0;
+  if (arrows[e.key] && selected && !onButton) {
+    editSel({ move: [...arrows[e.key], step] });
+  } else if (arrows[e.key] && onCanvas) {
+    const [x, y] = arrows[e.key];
+    view.orbit(x * 0.15, y * 0.12);
+    centreOverlay();
+  } else if ((e.key === 'Enter' || e.key === ' ') && onCanvas) {
+    useAtCentre(e.key);
+  } else if (e.key === 'Escape') {
+    if (settings.tool === 'draw' && drawPts.length) cancelDraw();
+    else if (sel?.corner >= 0) { sel.corner = -1; showSelection(); } else if (sel) { select(null, true); announce(T('sel.none')); } else return;
+  } else if ((e.key === 'Delete' || e.key === 'Backspace') && !onButton) {
+    if (settings.tool === 'draw' && drawPts.length) { drawPts.pop(); drawOverlay(); } else if (selected) deleteSel(); else return;
+  } else if ((e.key === 'PageUp' || e.key === 'PageDown') && selected && !onButton) {
+    editSel({ push: e.key === 'PageUp' ? 1 : -1, fine: e.shiftKey });
+  } else if (onButton && (e.key === 'Enter' || e.key === ' ')) {
+    return;
+  } else if (TOOLS.some((n) => TOOL_KEYS[n] === k) && !e.shiftKey) {
+    setTool(TOOLS.find((n) => TOOL_KEYS[n] === k));
+    announce(T('toolNow', { tool: T(`tool.${settings.tool}`) }));
+  } else if (k === 'f' && !e.shiftKey) {
+    fillAll();
+  } else if (/^[3-9]$/.test(k)) {
+    settings.stamp.sides = +k;
+    if (settings.tool !== 'stamp') setTool('stamp');
+    refreshFields();
+    save();
+    announce(T('sidesNow', { n: k }));
+    centreOverlay();
+  } else if (k === '[' || k === ']') {
+    if (selected && sel.kind === 'panel') editSel({ scale: k === ']' ? 1.1 : 1 / 1.1 });
+    else {
+      settings.stamp.width = Math.min(400, Math.max(8, settings.stamp.width + (k === ']' ? 5 : -5)));
+      refreshFields();
+      save();
+      announce(T('widthNow', { v: settings.stamp.width }));
+      centreOverlay();
+    }
+  } else if (k === 'r') {
+    if (selected && sel.kind === 'panel') editSel({ turn: e.shiftKey ? -1 : 1 });
+    else {
+      settings.stamp.turn = ((settings.stamp.turn + (e.shiftKey ? -15 : 15) + 540) % 360) - 180;
+      refreshFields();
+      save();
+      announce(T('turnNow', { v: settings.stamp.turn }));
+      centreOverlay();
+    }
+  } else if (k === 'c' && selected && sel.kind === 'panel') {
+    const n = design.panels[selIndex()].poly.length;
+    sel.corner = ((sel.corner < 0 ? (e.shiftKey ? 0 : -1) : sel.corner) + (e.shiftKey ? -1 : 1) + n) % n;
+    showSelection();
+    announce(T('sel.corner', { i: sel.corner + 1, n }));
+  } else if (k === 'n' && selected && sel.kind === 'panel') {
+    editSel({ addCorner: true });
+  } else if (k === '+' || k === '=') {
+    view.zoom(0.85);
+  } else if (k === '-' || k === '_') {
+    view.zoom(1 / 0.85);
+  } else if (k === 'g') {
+    settings.solid = !settings.solid;
+    refreshFields(); save(); showMesh();
+  } else if (k === 'l') {
+    settings.labels = !settings.labels;
+    refreshFields(); save(); showLabels();
+  } else if (k === 'm') {
+    settings.sym.mirror = !settings.sym.mirror;
+    refreshFields(); save(); requestCompute();
+    announce(T(settings.sym.mirror ? 'mirrorOn' : 'mirrorOff'));
+  } else if (k === '?' || (k === '/' && e.shiftKey)) {
+    keysDialog.showModal();
+  } else return;
+  e.preventDefault();
 });
 
 // Start ------------------------------------------------------------------
 
+setTool(settings.tool);
 setShape();
 refreshFields();
 requestCompute();

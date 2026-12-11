@@ -182,12 +182,14 @@ test('erase removes nearby panels and seeds in every copy; fill puts seeds back'
   const before = d.seeds.length;
   d = E.erase(d, shape, 0.5, 0.5, 60, opts);
   assert.ok(d.seeds.length < before && (before - d.seeds.length) % 3 === 0);
-  const filled = E.fill(d, shape, opts, E.rng(2));
+  const filled = E.fill(d, shape, opts);
   assert.ok(filled.seeds.length > d.seeds.length);
   const s = E.addSeed(d, shape, 1, 0.5, opts);
   for (const im of E.images(1, opts.sym)) {
-    assert.ok(s.seeds.some((q) => Math.abs(q.th - im.th) < 1e-9 && q.t === 0.5), 'a seed in every copy');
+    assert.ok(s.seeds.some((q) => Math.abs(q.th - im.th) < 1e-9 && q.t === 0.5 && q.fixed), 'a fixed seed in every copy');
   }
+  const near = (q) => dist(shape.point(q.th, q.t), shape.point(1, 0.5));
+  assert.ok(s.seeds.filter((q) => !q.fixed).every((q) => near(q) > SIZE * 0.75), 'filled seeds close by make room');
 });
 
 test('snapping to a mirror line only happens within the tolerance', () => {
@@ -270,4 +272,107 @@ test('each piece carries the frame that puts its outline back on the lamp', () =
       assert.ok(dist(back, real) < 0.6, `vertex off by ${dist(back, real).toFixed(2)} mm`);
     });
   }
+});
+
+const P3 = (shape, q) => shape.point(q.th, q.t);
+// Every seed's symmetric copies are seeds too.
+const symmetricSeeds = (d, shape, s) => d.seeds.every((q) => E.images(q.th, s).every((im) => d.seeds.some((r) => dist(P3(shape, r), shape.point(im.th, q.t)) < 0.01)));
+
+test('fill is repeatable, symmetric, keeps hand-placed panels and puts one panel in the gap between two stamps', () => {
+  const shape = buildShape(PRESETS.dome);
+  const s = sym(6, true), opts = { sym: s, size: SIZE };
+  let d = { shape: PRESETS.dome, panels: [], seeds: [] };
+  // Two octagons with a gap of about half a panel between them.
+  d = E.stamp(d, shape, { th: 0.18, t: 0.55, poly: regularPolygon(8, 50) }, opts);
+  const gap = { th: 0.18, t: 0.55 + 40 / shape.L };
+  d = E.stamp(d, shape, { th: 0.18, t: 0.55 + 80 / shape.L, poly: regularPolygon(8, 50) }, opts);
+  d = E.addSeed(d, shape, 0.5, 0.2, opts);
+  const a = E.fill(d, shape, opts), b = E.fill(d, shape, opts);
+  assert.deepEqual(a.seeds, b.seeds, 'the same every time');
+  assert.ok(symmetricSeeds(a, shape, s));
+  assert.equal(a.seeds.filter((q) => q.fixed).length, d.seeds.filter((q) => q.fixed).length, 'hand-placed seeds stay');
+  for (const q of d.seeds.filter((x) => x.fixed)) assert.ok(a.seeds.some((r) => r.fixed && r.th === q.th && r.t === q.t));
+  const inGap = a.seeds.filter((q) => dist(P3(shape, q), P3(shape, gap)) < SIZE * 0.45);
+  assert.equal(inGap.length, 1, 'one panel fills the gap between the stamps');
+  // The result panelizes into a watertight mesh with no sliver triangles.
+  const r = compute(E.compact(a), { size: SIZE, sym: s, glass: GLASS });
+  assert.ok(r.pattern.totals.pieces > 20);
+  assert.ok(r.pattern.totals.flat < 0.5);
+});
+
+test('filling after a change only moves panels near it', () => {
+  const shape = buildShape(PRESETS.dome);
+  const s = sym(6, true), opts = { sym: s, size: SIZE };
+  let d = E.stamp({ shape: PRESETS.dome, panels: [], seeds: [] }, shape, { th: 0.25, t: 0.45, poly: regularPolygon(8, 70) }, opts);
+  d = E.fill(d, shape, opts);
+  const at = { th: 0.25, t: 0.8 };
+  const around = E.images(at.th, s).map((im) => shape.point(im.th, at.t));
+  const next = E.fill(E.addSeed(d, shape, at.th, at.t, opts), shape, opts, { around });
+  assert.ok(symmetricSeeds(next, shape, s));
+  const far = d.seeds.filter((q) => around.every((c) => dist(c, P3(shape, q)) > SIZE * 3));
+  assert.ok(far.length > 10, `${far.length} far seeds`);
+  for (const q of far) assert.ok(next.seeds.some((r) => dist(P3(shape, r), P3(shape, q)) < 1e-6), 'far panels stay put');
+});
+
+test('a stamped panel can be moved, turned, pushed out and reshaped, copies and all', () => {
+  const shape = buildShape(PRESETS.dome);
+  const s = sym(4, true), opts = { sym: s, size: SIZE };
+  let d = E.stamp({ shape: PRESETS.dome, panels: [], seeds: [] }, shape, { th: 0.3, t: 0.5, poly: regularPolygon(6, 50) }, opts);
+  assert.equal(E.orbitOf(d, 0, s).length, 8);
+  const i = E.panelAt(d, shape, 0.3, 0.5);
+  assert.ok(i >= 0);
+  assert.equal(E.panelAt(d, shape, 0.3, 0.05), -1);
+  // Move
+  let m = E.editPanel(d, shape, i, { th: 0.35, t: 0.52 }, opts);
+  assert.equal(m.panels.length, 8);
+  assert.ok(m.panels.some((p) => Math.abs(p.th - 0.35) < 1e-9 && p.t === 0.52));
+  // Push out: the panel's plane moves out along the normal.
+  m = E.editPanel(d, shape, i, { depth: 4 }, opts);
+  const j = m.panels.findIndex((p) => Math.abs(p.th - 0.3) < 1e-9);
+  const before = buildPanel(shape, d.panels[i]), after = buildPanel(shape, m.panels[j]);
+  assert.ok(Math.abs(dot(sub(after.c, before.c), before.n) - 4) < 1e-6);
+  assert.ok(m.panels.every((p) => p.depth === 4), 'every copy is pushed out');
+  // A corner more, then one less.
+  const poly = d.panels[i].poly.slice();
+  poly.splice(1, 0, [(poly[0][0] + poly[1][0]) / 2 + 3, (poly[0][1] + poly[1][1]) / 2 + 3]);
+  m = E.editPanel(d, shape, i, { poly }, opts);
+  assert.ok(m.panels.every((p) => p.poly.length === 7));
+  // Turning keeps the size.
+  const turned = E.rotatePoly(d.panels[i].poly, 0.3);
+  assert.ok(Math.abs(polyArea(turned) - polyArea(d.panels[i].poly)) < 1e-6);
+  // Removing takes every copy.
+  assert.equal(E.removePanel(d, i, s).panels.length, 0);
+  // Saved and loaded with its depth.
+  const saved = E.cleanDesign(JSON.parse(JSON.stringify(E.compact(E.editPanel(d, shape, i, { depth: -2 }, opts)))), null);
+  assert.ok(saved.panels.every((p) => p.depth === -2));
+});
+
+test('a hand-placed panel can be moved; it stays fixed', () => {
+  const shape = buildShape(PRESETS.dome);
+  const s = sym(3, false), opts = { sym: s, size: SIZE };
+  let d = E.addSeed({ shape: PRESETS.dome, panels: [], seeds: [] }, shape, 1, 0.5, opts);
+  const i = E.seedAt(d, shape, 1.02, 0.5);
+  assert.ok(i >= 0);
+  d = E.moveSeed(d, shape, i, 1.2, 0.55, opts);
+  assert.equal(d.seeds.length, 3);
+  assert.ok(d.seeds.every((q) => q.fixed && q.t === 0.55));
+  assert.ok(E.cleanDesign(E.compact(d), null).seeds.every((q) => q.fixed));
+});
+
+test('a drawn outline becomes a counter-clockwise panel; one that crosses itself becomes its hull', () => {
+  const shape = buildShape(PRESETS.drum);
+  const pts = [[0.2, 0.4], [0.5, 0.4], [0.5, 0.6], [0.2, 0.6]].map(([th, t]) => ({ th, t }));
+  const P = E.drawnPanel(shape, pts);
+  assert.equal(P.poly.length, 4);
+  assert.ok(polyArea(P.poly) > 0);
+  const back = E.drawnPanel(shape, pts.slice().reverse());
+  assert.ok(polyArea(back.poly) > 0, 'drawn either way round');
+  const bow = E.drawnPanel(shape, [pts[0], pts[2], pts[1], pts[3]]);
+  assert.equal(bow.poly.length, 4);
+  assert.ok(polyArea(bow.poly) > 0);
+  assert.equal(E.drawnPanel(shape, pts.slice(0, 2)), null);
+  const r = compute(E.compact(E.fill(E.stamp({ shape: PRESETS.drum, panels: [], seeds: [] }, shape, P, { sym: sym(4, false), size: SIZE }), shape, { sym: sym(4, false), size: SIZE })), { size: SIZE, sym: sym(4, false), glass: GLASS });
+  const drawn = r.faces.filter((f) => f.kind >= 0);
+  assert.equal(drawn.length, 4, 'the drawn panel and its copies');
+  assert.ok(drawn.every((f) => f.v.length >= 4 && f.dev < 0.05), 'flat');
 });

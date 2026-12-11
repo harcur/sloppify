@@ -1,10 +1,10 @@
 /* SPDX-FileCopyrightText: 2026 sloppify contributors
    SPDX-License-Identifier: MIT */
 
-/* Colours of the 3D view. Glass is neutral; stamped panels carry a tint of
+/* Colours of the 3D view (on body, so the options sheet gets them too). Glass is neutral; stamped panels carry a tint of
    the tool accent so they can be told apart (they're also listed as such).
    The gaps between pieces, where the lead or foil goes, are amber. */
-.lp {
+body {
   --lp-bg: var(--surface);
   --lp-glass: #E2E4E6;
   --lp-back: #8E9194;
@@ -15,43 +15,77 @@
   --lp-gap: #C77800;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .lp {
+  :root:not([data-theme="light"]) body {
     --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238;
   }
 }
-:root[data-theme="dark"] .lp {
+:root[data-theme="dark"] body {
   --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238;
 }
 
-.lp-intro { margin: 0 0 16px; max-width: 70ch; color: var(--muted); }
+.lp-intro { margin-top: 16px; }
 
-.lp { display: grid; gap: 20px; }
+/* Editor first: the side panel with the tools, then the view filling the rest. */
+.lp-main [hidden] { display: none !important; }
+.lp { display: grid; gap: 16px; }
+.lp-state { margin: 0 0 8px; font-family: var(--mono); font-size: 14px; min-height: 1.5em; }
 .lp-stage { min-width: 0; }
-.lp-canvas-wrap { position: relative; height: min(62vh, 560px); min-height: 280px; }
+.lp-canvas-wrap { position: relative; height: min(70vh, 640px); min-height: 280px; }
 .lp-canvas {
   display: block; width: 100%; height: 100%;
   border: 1px solid var(--lp-edge);
   touch-action: none; cursor: crosshair;
 }
-.lp-canvas[data-tool="turn"] { cursor: grab; }
+.lp-canvas[data-tool="select"] { cursor: default; }
 .lp-canvas:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .lp-working {
-  position: absolute; left: 8px; top: 8px;
+  position: absolute; right: 8px; bottom: 8px;
   padding: 2px 8px;
   background: var(--surface); border: 1px solid var(--line);
   font-family: var(--mono); font-size: 12px; color: var(--muted);
 }
-.lp-working[hidden] { display: none; }
+.lp-view-help { margin-top: 8px; }
 
-.lp-toolbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 12px; }
-.lp-tools { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; flex: 1 1 280px; border-color: var(--lp-edge); }
-.lp-tools .seg-btn + .seg-btn { border-left-color: var(--lp-edge); }
-.lp-history { display: flex; gap: 8px; }
-.lp-history .btn:disabled { opacity: 0.45; cursor: default; }
-.lp-status { margin: 10px 0 0; font-family: var(--mono); font-size: 14px; min-height: 1.5em; }
+/* Tools: icons with short captions, like a design tool's toolbar. */
+.lp-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--lp-edge); background: var(--surface); }
+.lp-tool {
+  min-width: 0; min-height: 52px; padding: 4px 2px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 0; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; color: var(--text);
+}
+.lp-tool:nth-child(4n) { border-right: 0; }
+.lp-ico { width: 22px; height: 22px; }
+.lp-cap { font-size: 11px; line-height: 1.2; white-space: nowrap; }
+.lp-tool[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+.lp-tool:disabled { color: var(--muted); cursor: default; }
+.lp-tool:focus-visible { outline-offset: -4px; }
+.lp-tool[aria-pressed="true"]:focus-visible { outline-color: var(--surface); }
+.lp-mob { display: none; }
+.lp-tool-opts { padding: 12px 0 4px; border-bottom: 1px solid var(--line); }
+.lp-tool-title { margin: 0 0 4px; }
+.lp-keys-btn { display: inline-flex; align-items: center; gap: 8px; margin-top: 16px; padding: 0 14px; font-size: 14px; }
+.lp-keys-btn .lp-ico { width: 18px; height: 18px; }
+.lp-keys { width: min(560px, calc(100% - 32px)); }
+.lp-keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 16px; font-size: 14px; }
+.lp-keys-list dt { font-family: var(--mono); }
+.lp-keys-list dd { margin: 0; color: var(--muted); }
+
+/* The selected panel's toolbar, over the view. */
+.lp-ctx {
+  position: absolute; left: 8px; top: 8px; right: 8px; z-index: 2;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px; width: max-content; max-width: calc(100% - 16px);
+  padding: 3px; background: var(--surface); border: 1px solid var(--text);
+}
+.lp-ctx-info { padding: 0 8px; font-family: var(--mono); font-size: 13px; }
+.lp-ctx-btn { width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--text); }
+.lp-ctx-btn:hover { background: var(--bg); }
+.lp-ctx-btn:disabled { color: var(--muted); cursor: default; }
+.lp-ctx-btn .lp-ico { width: 20px; height: 20px; }
+.lp-ctx-btn:focus-visible { outline-offset: -3px; }
 
 /* Settings */
 .lp-side { min-width: 0; }
+.lp-settings { margin-top: 8px; }
 .lp-tablist { display: flex; border-bottom: 1px solid var(--line); }
 .lp-tab {
   flex: 1; min-height: 44px; padding: 0 12px;
@@ -85,7 +119,7 @@
 .lp-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 .lp-buttons-label { font-size: 14px; color: var(--muted); margin-right: 4px; }
 .lp-buttons .btn { padding: 0 14px; font-size: 14px; }
-.lp > .lp-side > .lp-tabpanel > div > .lp-check { margin-top: 8px; }
+
 
 .lp-profile-wrap { margin: 8px 0 0; }
 .lp-profile {
@@ -114,10 +148,48 @@
 .lp-sheet svg { display: block; width: 100%; height: auto; }
 .lp-print { display: none; }
 
-@media (min-width: 900px) {
-  .lp { grid-template-columns: minmax(0, 1fr) 360px; gap: 32px; align-items: start; }
+@media (min-width: 720px) {
+  .lp { grid-template-columns: 300px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .lp-side { position: sticky; top: calc(var(--header-h) + 16px); max-height: calc(100vh - var(--header-h) - 32px); overflow: auto; padding-right: 4px; }
   .lp-stage { position: sticky; top: calc(var(--header-h) + 16px); }
-  .lp-canvas-wrap { height: calc(100vh - var(--header-h) - 190px); min-height: 420px; max-height: 760px; }
+  .lp-canvas-wrap { height: calc(100vh - var(--header-h) - 120px); min-height: 420px; }
+}
+@media (min-width: 1100px) {
+  .lp { grid-template-columns: 340px minmax(0, 1fr); }
+}
+
+/* Phones: an app screen. The state on top, the lamp in the middle, one row
+   of tools at the bottom; settings and the pattern are in the options sheet. */
+@media (max-width: 719px) {
+  .lp-main {
+    display: flex; flex-direction: column;
+    height: 100vh; height: 100dvh;
+    padding: env(safe-area-inset-top, 0px) 0 0;
+  }
+  .lp-state {
+    flex: none; margin: 0;
+    min-height: 44px; padding: 12px 56px 10px max(16px, env(safe-area-inset-left, 0px));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    border-bottom: 1px solid var(--line);
+  }
+  .lp { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 0; }
+  .lp-side { display: none; }
+  .lp-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .lp-canvas-wrap { flex: 1 1 auto; height: auto; min-height: 0; }
+  .lp-canvas { border-width: 0; }
+  .lp-view-help { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .lp-main > .lp-tools {
+    flex: none; grid-template-columns: repeat(9, minmax(0, 1fr));
+    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    border: 0; border-top: 1px solid var(--line); background: var(--bg);
+  }
+  .lp-main > .lp-tools .lp-tool { min-height: 52px; border: 0; }
+  .lp-main > .lp-tools .lp-mob { display: flex; }
+  .lp-cap { font-size: 10px; }
+  .lp-ctx { left: 4px; top: 4px; max-width: calc(100% - 8px); padding: 1px; }
+  .lp-ctx-info { display: none; }
+  .lp-ctx-btn { width: 35px; height: 40px; }
+  .sheet .lp-tool-opts { padding-top: 0; }
 }
 
 @media print {

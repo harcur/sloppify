@@ -236,9 +236,19 @@ export function createView(canvas) {
 
   function drawTop() {
     for (const ov of overlays) {
+      if (ov.dot) {
+        // A handle: a square, filled when it's the active one.
+        const [x, y] = project(ov.dot), r = (ov.active ? 7 : 5) * dpr;
+        ctx.fillStyle = ov.active ? colors.sel : colors.bg;
+        ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 2 * dpr;
+        ctx.strokeRect(x - r, y - r, 2 * r, 2 * r);
+        continue;
+      }
       ctx.beginPath();
       ov.pts.map(project).forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.closePath();
+      if (!ov.open) ctx.closePath();
       ctx.setLineDash(ov.dash ? [5 * dpr, 4 * dpr] : []);
       ctx.strokeStyle = colors.sel;
       ctx.lineWidth = 2.5 * dpr;
@@ -292,6 +302,13 @@ export function createView(canvas) {
       return pick((clientX - r.left) * dpr, (clientY - r.top) * dpr);
     },
     pickCentre() { return pick(W / 2, H / 2); },
+    // A 3D point in client coordinates (CSS pixels).
+    toClient(p) {
+      B = basis();
+      const r = canvas.getBoundingClientRect(), [x, y] = project(p);
+      return [r.left + x / dpr, r.top + y / dpr];
+    },
+    centreClient() { const r = canvas.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; },
     // Face index under a client position.
     faceAt(clientX, clientY) {
       if (!mesh) return -1;

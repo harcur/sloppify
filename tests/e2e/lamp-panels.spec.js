@@ -19,6 +19,11 @@ async function ready(page, previous) {
   await expect(canvas(page)).toHaveAttribute('data-ready', previous === undefined ? /\d+/ : new RegExp(`^(?!${previous}$)\\d+$`), { timeout: 20000 });
   return canvas(page).getAttribute('data-ready');
 }
+// Phones keep the settings in the options sheet.
+async function openOptions(page) {
+  const more = page.getByRole('button', { name: 'Options' });
+  if (await more.isVisible()) await more.click();
+}
 const pieces = async (page) => Number((await status(page).textContent()).match(/^(\d+) pieces/)[1]);
 
 test('opens on a panelled dome', async ({ page }) => {
@@ -67,6 +72,7 @@ test('the design is kept across reloads', async ({ page }) => {
 test('changing the shape recomputes the panels', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
+  await openOptions(page);
   await page.getByRole('tab', { name: 'Shape' }).click();
   await expect(page.getByRole('tabpanel', { name: 'Shape' })).toBeVisible();
   await page.getByRole('button', { name: 'Drum' }).click();
@@ -77,6 +83,7 @@ test('changing the shape recomputes the panels', async ({ page }) => {
 test('the pattern tab shows the cutting pattern and downloads it', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);
+  await openOptions(page);
   await page.getByRole('tab', { name: 'Pattern' }).click();
   const sheet = page.getByRole('img', { name: 'Cutting pattern' });
   await expect(sheet).toBeVisible();
@@ -93,6 +100,7 @@ test('the pattern tab shows the cutting pattern and downloads it', async ({ page
 
 test('tabs work with the arrow keys', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
+  await openOptions(page);
   await page.getByRole('tab', { name: 'Panels' }).focus();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: 'Shape' })).toBeFocused();
@@ -102,12 +110,71 @@ test('tabs work with the arrow keys', async ({ page }) => {
 test('the glass thickness view can be switched off and is remembered', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);
+  await openOptions(page);
   const box = page.getByRole('checkbox', { name: 'Show the glass thickness and the gaps' });
   await expect(box).toBeChecked();
   await box.uncheck();
   await page.reload();
   await ready(page);
+  await openOptions(page);
   await expect(page.getByRole('checkbox', { name: 'Show the glass thickness and the gaps' })).not.toBeChecked();
+});
+
+test('keyboard shortcuts pick tools and list themselves', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('v');
+  await expect(page.getByRole('button', { name: 'Select and move (V)' })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('d');
+  await expect(page.getByRole('button', { name: 'Draw a panel (D)' })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('?');
+  const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect(dialog).toBeVisible();
+  await expectAccessible(page, 'lamp panels, shortcuts');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+});
+
+test('a stamped panel can be selected, pushed out and deleted from the keyboard', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  let id = await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('s');
+  await page.keyboard.press('Enter');
+  id = await ready(page, id);
+  const stamped = await status(page).textContent();
+  await page.keyboard.press('v');
+  await page.keyboard.press('Enter');
+  const bar = page.getByRole('toolbar', { name: 'Selected panel' });
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText('0 mm out');
+  await page.keyboard.press('PageUp');
+  id = await ready(page, id);
+  await expect(bar).toContainText('1 mm out');
+  await page.keyboard.press('r');
+  id = await ready(page, id);
+  await page.keyboard.press('ArrowRight');
+  id = await ready(page, id);
+  await expect(bar).toBeVisible();
+  await page.keyboard.press('Delete');
+  await ready(page, id);
+  await expect(bar).toBeHidden();
+  await expect(status(page)).not.toHaveText(stamped);
+});
+
+test('a panel can be drawn corner by corner', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  const first = await ready(page);
+  const before = await status(page).textContent();
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  const box = await canvas(page).boundingBox();
+  const cx = box.width / 2, cy = box.height / 2, r = Math.min(box.width, box.height) * 0.1;
+  for (const [x, y] of [[-r, -r], [r, -r], [r, r], [-r, r]]) await canvas(page).click({ position: { x: cx + x, y: cy + y } });
+  await page.keyboard.press('Enter');
+  await ready(page, first);
+  await expect(status(page)).not.toHaveText(before);
 });
 
 for (const scheme of ['light', 'dark']) {
@@ -115,6 +182,8 @@ for (const scheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto('./tools/lamp-panels/');
     await ready(page);
+    await expectAccessible(page, `lamp panels, ${scheme}, editor`);
+    await openOptions(page);
     await expectAccessible(page, `lamp panels, ${scheme}, panels tab`);
     await page.getByRole('tab', { name: 'Shape' }).click();
     await expectAccessible(page, `lamp panels, ${scheme}, shape tab`);
