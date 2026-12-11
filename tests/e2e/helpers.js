@@ -23,7 +23,15 @@ export async function markNoticeSeen(page) {
   });
 }
 
+// Accessibility checks run in Chromium only (desktop and mobile). What axe
+// checks (contrast, names, roles, structure) comes from the page, not the
+// engine, and it's the slowest part of the suite. Other browsers still run
+// every step around it.
 export async function expectAccessible(page, label) {
+  if (page.context().browser()?.browserType().name() !== 'chromium') return;
+  // Let entrance animations finish first (a sheet fades in on narrow screens),
+  // or axe measures contrast on half-faded text.
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))));
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
