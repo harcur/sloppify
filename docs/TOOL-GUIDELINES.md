@@ -69,7 +69,7 @@ Sizes are uncompressed bytes on disk. `README.md` and `LICENSE` files don't coun
 | Hub (`index.html`, `hub*.js`, `hub.css`, `tools.json`) | 20 KB | about 11 KB |
 | Any single image | 20 KB | none yet |
 
-A tool that genuinely needs more (for example a vendored chess engine) adds an exception to the test with a one-line reason and records it in `docs/DECISIONS.md`.
+A tool that genuinely needs more (for example a vendored chess engine) adds an exception to the test with a one-line reason and records it in `docs/DECISIONS.md`. Current exceptions: `lamp-panels` (200 KB, hand-written 3D geometry).
 
 ### 2.2 Staying inside them
 

@@ -178,6 +178,16 @@ The site itself has no build step and no dependencies. Test tooling is dev-only 
 
 `docs/TOOL-GUIDELINES.md` collects every rule a tool follows, from this file and elsewhere, into one guide with a checklist. Decisions it adds: self-contained with nothing that goes stale (no live data such as exchange rates or weather), a common everyday use, low stakes, no trademarks or one-to-one copies of existing games or apps, and per-page size budgets enforced by `tests/unit/budget.test.js`.
 
+### Lamp panels
+
+`tools/lamp-panels` turns a lamp shade shape into flat glass panels and prints the pieces to cut. Recorded here because it bends two guidelines:
+
+- **Niche use.** It is a hobby tool for stained glass, not an everyday one. Accepted because it is self-contained, low stakes, and something people otherwise do by hand with paper and patience.
+- **Size budget.** It is allowed 200 KB instead of 60 KB (exception in `tests/unit/budget.test.js`, about 135 KB today). The 3D view, the panel solver and the pattern layout are written by hand without libraries; a 3D library alone would be larger than the whole tool. The 3D view uses Canvas 2D, not WebGL.
+- **Name.** The style it helps with is often called after a famous maker, which is a trademark; the tool and its strings use generic words (lamp, shade, glass panels) instead.
+- **Method.** The surface is a profile turned around an axis. A raster labelling of the surface (stamped panels plus nearest seed point) gives panels that always meet edge to edge; a solver then makes every panel flat. Symmetric copies are labelled once and copied, and the solver keeps them exactly congruent, so a pattern with symmetry needs only a few different shapes. Panels that cannot be flat (saddle-shaped areas) are split, or flagged when splitting would leave slivers.
+- **Pattern.** Pieces are cut back from the lead line's centre by half the gap, plus the glass thickness where panels meet at an angle on the side that closes up. Shown full size, seen from outside, with edge lengths and a 50 mm scale bar.
+
 ## Contributions
 
 Open to contributions, with guidelines in `CONTRIBUTING.md`. A new tool must:
