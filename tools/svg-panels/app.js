@@ -53,7 +53,7 @@ const openBtn = h('button', { type: 'button', class: 'btn btn-primary sp-open', 
 const exampleBtn = h('button', { type: 'button', class: 'btn', onclick: () => load(EXAMPLE_SVG, t(k('exampleFile'))) }, t(k('example')));
 const clearBtn = h('button', { type: 'button', class: 'btn btn-link sp-clear', hidden: true, onclick: () => clearDrawing() }, t(k('clear')));
 const status = h('p', { class: 'sp-status', role: 'status' });
-const downloadBtn = h('button', { type: 'button', class: 'btn btn-primary sp-download', disabled: true, onclick: download }, icon('download'), t(k('download')));
+const downloadBtn = h('button', { type: 'button', class: 'btn btn-primary sp-download', disabled: true, onclick: () => download() }, icon('download'), t(k('download')));
 
 function seg(id, options, current, onPick) {
   const label = h('span', { class: 'sp-label', id: `sp-${id}-label` }, t(k(id)));
@@ -178,7 +178,7 @@ const cutPane = h('div', { class: 'sp-pane', 'data-pane': 'cut' },
 
 const empty = h('p', { class: 'sp-empty' }, t(k('drop')));
 const panes = h('div', { class: 'sp-panes', 'data-show': 'cut', hidden: true }, drawingPane, coloursPane, cutPane);
-const viewField = seg('view', ['drawing', 'colours', 'cut'], 'cut', (v) => { panes.dataset.show = v; });
+const viewField = seg('view', ['drawing', 'colours', 'cut'], 'cut', (v) => { panes.dataset.show = v; if (v !== 'colours') flush(); });
 viewField.classList.add('sp-view-toggle');
 viewField.hidden = true;
 const view = h('section', { class: 'sp-view', 'aria-label': t(k('preview')) }, viewField, empty, panes);
@@ -224,6 +224,7 @@ async function loadFile(file) {
 }
 
 function fail(key, file) {
+  downloadWhenDone = false;
   source = null; result = null; groupsOut = [];
   renderCut(); syncSheetFields();
   downloadBtn.disabled = true;
@@ -239,6 +240,7 @@ function keepDrawing(text, file) {
 }
 
 function clearDrawing() {
+  savePaintNow();
   if (saving) store.remove('drawing');
   source = null; result = null; groupsOut = [];
   paint = { groups: [], of: [], selected: 0 };
@@ -252,6 +254,7 @@ function clearDrawing() {
 }
 
 function load(text, file, { restoring = false } = {}) {
+  savePaintNow();
   const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
   const root = doc.documentElement;
   if (doc.getElementsByTagName('parsererror').length || !root || root.localName !== 'svg') { fail('notSvg', file); return; }
@@ -262,6 +265,7 @@ function load(text, file, { restoring = false } = {}) {
   source = { id: ++sourceCount, hash: hashText(text), items, frame, file, doc, root, scale: null, panelBox: null, framed: false };
   paint = { groups: [], of: [], selected: 0 };
   cutIndex = 0;
+  downloadWhenDone = false;
   show(drawingImg, 'drawing', text);
   empty.hidden = true; panes.hidden = false; viewField.hidden = false; clearBtn.hidden = false;
   if (!restoring) keepDrawing(text, file);
@@ -326,9 +330,11 @@ function onResult({ data }) {
   if (!source.framed && data.inkBox) showWholeDrawing(data.inkBox);
   source.panelBox = data.panelBox;
   syncSheetFields();
-  if (data.shapes) setShapes(data.shapes);
+  // Panels only change with the drawing or the gap: the same panels again
+  // (from a restarted worker) leave the colouring as it is.
+  if (data.shapes && shapesKey !== `${source.id}|${settings.gap}`) setShapes(data.shapes);
   if (!data.count) {
-    result = null; groupsOut = []; downloadBtn.disabled = true;
+    result = null; groupsOut = []; downloadBtn.disabled = true; downloadWhenDone = false;
     renderCut();
     setStatus('none', { file });
     return;
@@ -352,6 +358,7 @@ function onResult({ data }) {
   }
   if (colours) status.textContent += ` ${t(k(colours === 1 ? 'status.oneColour' : 'status.colours'), { colours })}`;
   downloadBtn.disabled = false;
+  if (downloadWhenDone) { downloadWhenDone = false; download(); }
 }
 
 // The drawing preview shows everything drawn, also outside the file's own drawing area.
@@ -370,11 +377,13 @@ function showWholeDrawing(box) {
 // paint: { groups: ['#hex', ...] (colour n is groups[n - 1]), of: [colour per panel, 0 for none], selected }
 let paint = { groups: [], of: [], selected: 0 };
 let paths = [];
+let shapesKey = null; // source id and gap the painted panels were made with
 const colourName = (n) => (n ? t(k('colourN'), { n }) : t(k('noColour')));
 const shadeOf = (n) => (n ? paint.groups[n - 1] : NO_COLOUR);
 const paintKey = () => `${source.hash}|${settings.gap}`;
 
 function setShapes({ viewBox, paths: ds }) {
+  shapesKey = `${source.id}|${settings.gap}`;
   paintSvg.setAttribute('viewBox', viewBox);
   paintSvg.replaceChildren();
   paths = ds.map((d, i) => {
@@ -442,27 +451,37 @@ function setPanel(i) {
   paths[i].focus();
 }
 
-const savePaint = (() => {
-  let timer;
-  return () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (!saving || !source) return;
-      const all = store.get('colours', {});
-      all[paintKey()] = { groups: paint.groups, of: paint.of, t: Date.now() };
-      // Keep the ten most recent drawings.
-      const keys = Object.keys(all).sort((a, b) => (all[b].t || 0) - (all[a].t || 0));
-      for (const key of keys.slice(10)) delete all[key];
-      store.set('colours', all);
-    }, 400);
-  };
-})();
+// Saved shortly after colouring, and at once when the colouring is left
+// (another view, another drawing, the page closing).
+let saveTimer = null;
+function savePaint() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(savePaintNow, 400);
+}
+function savePaintNow() {
+  if (saveTimer == null) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!saving || !source) return;
+  const all = store.get('colours', {});
+  all[paintKey()] = { groups: paint.groups, of: paint.of, t: Date.now() };
+  // Keep the ten most recent drawings.
+  const keys = Object.keys(all).sort((a, b) => (all[b].t || 0) - (all[a].t || 0));
+  for (const key of keys.slice(10)) delete all[key];
+  store.set('colours', all);
+}
+addEventListener('pagehide', savePaintNow);
 
+// While colouring, the result waits until the Colours view is left (or the
+// download is asked for), so a recalculation never interrupts the colouring.
+let colouredSinceRun = false;
 function changed() {
   renderPaint();
   savePaint();
-  later(run);
+  if (panes.dataset.show === 'colours') colouredSinceRun = true;
+  else later(run);
 }
+function flush() { savePaintNow(); if (colouredSinceRun) run(); }
 
 paintSvg.addEventListener('click', (e) => { const p = e.target.closest('path'); if (p) setPanel(Number(p.dataset.i)); });
 paintSvg.addEventListener('keydown', (e) => {
@@ -522,6 +541,7 @@ function renderCut() {
 
 function run() {
   if (!source) return;
+  colouredSinceRun = false;
   jobId++;
   downloadBtn.disabled = true;
   main.setAttribute('aria-busy', 'true');
@@ -544,7 +564,9 @@ function saveFile(svg, file) {
   toast(t(k('downloaded'), { file }));
 }
 
+let downloadWhenDone = false;
 function download() {
+  if (colouredSinceRun) { downloadWhenDone = true; run(); return; }
   if (result) saveFile(result.svg, result.file);
 }
 
