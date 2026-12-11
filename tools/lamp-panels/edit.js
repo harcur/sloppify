@@ -5,8 +5,10 @@
 //   shape   the profile (see shape.js)
 //   panels  stamped panels { th, t, poly }: a flat outline (mm) in the tangent
 //           plane at (th, t), counter-clockwise seen from outside
-//   seeds   points { th, t }; the rest of the surface is shared out between
-//           them, each taking the area closest to it
+//           and depth (mm, pushed out along the normal; negative is in)
+//   seeds   points { th, t, fixed }; the rest of the surface is shared out
+//           between them, each taking the area closest to it. Fixed seeds were
+//           placed by hand; the others come from filling and may be redone.
 // Every operation returns a new design and repeats itself for the symmetry
 // settings { n, mirror }. No DOM access, so it runs under Node.
 
@@ -91,8 +93,9 @@ const inside = (B, p, margin = 0) => {
  * so the result stays symmetric.
  */
 export function stamp(design, shape, panel, opts) {
-  const { sym = {}, size = 45, ring = true } = opts;
-  const news = images(panel.th, sym).map((im) => ({ th: im.th, t: panel.t, poly: im.mirror ? mirrorPoly(panel.poly) : panel.poly.map((q) => [...q]) }));
+  const { sym = {}, size = 45, ring = false } = opts;
+  const extra = panel.depth ? { depth: panel.depth } : {};
+  const news = images(panel.th, sym).map((im) => ({ th: im.th, t: panel.t, ...extra, poly: im.mirror ? mirrorPoly(panel.poly) : panel.poly.map((q) => [...q]) }));
   let NB = news.map((p) => buildPanel(shape, p));
   // Copies that overlap each other meet halfway between their centres.
   const trimmed = news.map((p, i) => {
@@ -193,14 +196,21 @@ export function stamp(design, shape, panel, opts) {
   return { shape: design.shape, panels, seeds };
 }
 
-/** Adds a seed (and its copies), replacing seeds close to it. */
+/**
+ * Adds a panel by hand: a fixed seed (and its copies). Filled seeds close to
+ * it make room, so it gets a panel of its own; hand-placed ones close to it
+ * are replaced.
+ */
 export function addSeed(design, shape, th, t, opts) {
   const { sym = {}, size = 45 } = opts;
   const d = copy(design);
   const built = d.panels.map((P) => buildPanel(shape, P));
   const ims = images(th, sym).map((im) => ({ th: im.th, t, p: shape.point(im.th, t) })).filter((im) => !built.some((B) => inside(B, im.p)));
-  d.seeds = d.seeds.filter((s) => { const p = shape.point(s.th, s.t); return ims.every((im) => dist(im.p, p) > size * 0.55); });
-  d.seeds.push(...ims.map(({ th: a, t: b }) => ({ th: a, t: b })));
+  d.seeds = d.seeds.filter((s) => {
+    const p = shape.point(s.th, s.t);
+    return ims.every((im) => dist(im.p, p) > size * (s.fixed ? 0.55 : 0.75));
+  });
+  d.seeds.push(...ims.map(({ th: a, t: b }) => ({ th: a, t: b, fixed: true })));
   return d;
 }
 
@@ -216,40 +226,176 @@ export function erase(design, shape, th, t, radius, opts) {
   return d;
 }
 
+// Points spread evenly over the surface, about h mm apart, each standing for
+// the area around it. Every row has a multiple of n points, offset by half a
+// step, so the set repeats exactly under the symmetry.
+function samples(shape, h, n) {
+  const rows = Math.max(4, Math.ceil(shape.L / h)), out = [];
+  for (let j = 0; j < rows; j++) {
+    const t = (j + 0.5) / rows, r = shape.rAt(t);
+    const m = Math.max(2, Math.ceil((TAU * r) / h / n)) * n;
+    for (let i = 0; i < m; i++) {
+      const th = ((i + 0.5) * TAU) / m;
+      const f = shape.frame(th, t);
+      out.push({ th, t, p: f.p, n: f.n, w: ((TAU * r) / m) * (shape.L / rows) });
+    }
+  }
+  return out;
+}
+
 /**
- * Adds seeds wherever there's room for a panel of about `size` mm, keeping
- * clear of stamped panels and existing seeds, symmetric by sym.
+ * Fills everything not stamped or placed by hand with panels of about `size`
+ * mm, deterministically:
+ *   1. pockets between stamped panels (and between them and the rim) each
+ *      get a panel at their centre, biggest first;
+ *   2. open areas get panels about `size` apart, farthest from everything first;
+ *   3. a few rounds of moving each new point to the middle of its area
+ *      (Lloyd's method) even the panels out, so they come out round-ish
+ *      instead of long and pointed.
+ * Without opts.around every filled seed is redone. With around (points that
+ * changed), filled seeds stay where they are unless they're now in the way,
+ * and only those near the change move: the rest of the lamp keeps its panels.
  */
-export function fill(design, shape, opts, random = rng(1)) {
+export function fill(design, shape, opts, { around = null } = {}) {
   const { sym = {}, size = 45 } = opts;
-  const r = size * 0.85;
+  const n = Math.max(1, sym.n | 0);
   const d = copy(design);
   const built = d.panels.map((P) => buildPanel(shape, P));
-  const grid = new Map();
-  const key = (p) => `${Math.floor(p[0] / r)},${Math.floor(p[1] / r)},${Math.floor(p[2] / r)}`;
-  const put = (p) => { const k = key(p); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(p); };
-  const near = (p) => {
-    const [x, y, z] = key(p).split(',').map(Number);
-    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
-      for (const q of grid.get(`${x + a},${y + b},${z + c}`) || []) if (dist(p, q) < r) return true;
+  const h = Math.max(4, size / 5);
+  const all = samples(shape, h, n);
+  // Distance to stamped panels and to an open rim.
+  const rimTop = shape.rAt(0) > size * 0.3, rimBottom = shape.rAt(1) > size * 0.3;
+  const free = [];
+  for (const s of all) {
+    let dS = Infinity, covered = false;
+    for (const B of built) {
+      const v = sub(s.p, B.c);
+      if (dot(s.n, B.n) < 0.3 || Math.hypot(...v) > B.r + size * 3) continue;
+      const off = dot(v, B.n), x = dot(v, B.e1), y = dot(v, B.e2);
+      if (Math.abs(off) < B.r && inPolygon(B.poly, x, y)) { covered = true; break; }
+      dS = Math.min(dS, Math.hypot(polyEdgeDistance(B.poly, x, y), off));
     }
-    return false;
-  };
-  for (const s of d.seeds) put(shape.point(s.th, s.t));
-  const n = Math.max(1, sym.n | 0), span = (sym.mirror ? Math.PI : TAU) / n;
-  let rmax = 0;
-  for (let i = 0; i <= 32; i++) rmax = Math.max(rmax, shape.rAt(i / 32));
-  const tries = Math.ceil(((shapeArea(shape) * span) / TAU / (r * r)) * 30);
-  for (let k = 0; k < tries; k++) {
-    const t = random();
-    if (random() * rmax > shape.rAt(t)) continue;
-    let th = random() * span;
-    if (sym.mirror && random() < 0.2) th = random() < 0.5 ? 0 : span;
-    const ims = images(th, sym).map((im) => ({ ...im, p: shape.point(im.th, t) }));
-    if (ims.some((im, i) => ims.slice(0, i).some((o) => dist(o.p, im.p) < r))) continue;
-    if (ims.some((im) => near(im.p) || built.some((B) => inside(B, im.p, r * 0.5)))) continue;
-    for (const im of ims) { put(im.p); d.seeds.push({ th: im.th, t }); }
+    if (covered) continue;
+    s.dS = dS;
+    s.dO = Math.min(dS, rimTop ? s.t * shape.L : Infinity, rimBottom ? (1 - s.t) * shape.L : Infinity);
+    free.push(s);
   }
+  const span = (sym.mirror ? Math.PI : TAU) / n;
+  const sector = free.filter((s) => s.th <= span + 1e-9);
+
+  const fixed = d.seeds.filter((s) => s.fixed);
+  let kept = [];
+  if (around) {
+    kept = d.seeds.filter((s) => {
+      if (s.fixed) return false;
+      const p = shape.point(s.th, s.t);
+      if (built.some((B) => inside(B, p, size * 0.3))) return false;
+      return fixed.every((f) => dist(shape.point(f.th, f.t), p) > size * 0.55);
+    });
+  }
+  // Every seed is one point; new ones come with all their copies, and since
+  // the samples are symmetric too, moving them keeps the copies alike.
+  const point = (th, t, move, pinned = false) => ({ th, t, move, pinned, p: shape.point(th, t), n: shape.frame(th, t).n });
+  const gens = [...fixed.map((s) => point(s.th, s.t, false, true)), ...kept.map((s) => point(s.th, s.t, false))];
+  const near = around ? around.map((q) => (Array.isArray(q) ? q : shape.point(q.th, q.t))) : null;
+  for (const g of gens) if (!g.pinned && (!near || near.some((c) => dist(c, g.p) < size * 2))) g.move = true;
+
+  const dGen = (s) => {
+    let m = Infinity;
+    for (const g of gens) if (dot(g.n, s.n) > 0.2) m = Math.min(m, dist(g.p, s.p));
+    return m;
+  };
+  for (const s of sector) s.dG = dGen(s);
+  const place = (s) => {
+    for (const im of images(s.th, sym)) {
+      const g = point(im.th, s.t, true);
+      gens.push(g);
+      for (const o of sector) if (dot(g.n, o.n) > 0.2) o.dG = Math.min(o.dG, dist(g.p, o.p));
+    }
+  };
+  const score = (s) => Math.min(2 * s.dO, s.dG);
+
+  // 1. Pockets: points farther from the stamped panels than anything around them.
+  const pc = h * 1.6, pgrid = new Map();
+  const pk = (p) => [Math.floor(p[0] / pc), Math.floor(p[1] / pc), Math.floor(p[2] / pc)];
+  for (const s of free) { const key = pk(s.p).join(); if (!pgrid.has(key)) pgrid.set(key, []); pgrid.get(key).push(s); }
+  const isPeak = (s) => {
+    const [x, y, z] = pk(s.p);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+      for (const o of pgrid.get(`${x + a},${y + b},${z + c}`) || []) if (o.dO > s.dO && dist(o.p, s.p) < pc) return false;
+    }
+    return true;
+  };
+  const pockets = sector.filter((s) => s.dS < size * 0.9 && 2 * s.dO <= size * 1.7 && isPeak(s));
+  pockets.sort((a, b) => b.dO - a.dO || a.th - b.th || a.t - b.t);
+  for (const s of pockets) if (score(s) >= size * 0.45) place(s);
+  // 2. Open areas, farthest first.
+  for (let guard = 0; guard < 4000; guard++) {
+    let best = null, bs = size * 0.7;
+    for (const s of sector) { const v = score(s); if (v > bs) { bs = v; best = s; } }
+    if (!best) break;
+    place(best);
+  }
+  // 3. Even them out. Seeds that are copies of each other move as one:
+  // the first of each set leads and the others follow as its images.
+  const movers = gens.filter((g) => g.move);
+  const sets = [], taken = new Set();
+  for (const g of movers) {
+    if (taken.has(g)) continue;
+    const ims = images(g.th, sym);
+    const set = ims.map((im) => { const q = shape.point(im.th, g.t); return movers.find((o) => !taken.has(o) && dist(o.p, q) < 1e-3); });
+    if (set.every(Boolean) && new Set(set).size === set.length) { set.forEach((o) => taken.add(o)); sets.push(set); } else taken.add(g);
+  }
+  for (let it = 0; it < 8 && movers.length; it++) {
+    const acc = new Map(movers.map((g) => [g, { p: [0, 0, 0], w: 0 }]));
+    // Points of every seed, bucketed so the nearest is found quickly.
+    const cell = size, grid = new Map();
+    const kk = (p) => [Math.floor(p[0] / cell), Math.floor(p[1] / cell), Math.floor(p[2] / cell)];
+    for (const g of gens) {
+      const key = kk(g.p).join();
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push(g);
+    }
+    for (const s of free) {
+      // Samples exactly between two seeds (on a mirror line) are shared, so
+      // mirror images move alike.
+      let ties = [], bd = Infinity;
+      const [x, y, z] = kk(s.p);
+      const look = (list) => {
+        for (const g of list) {
+          if (dot(g.n, s.n) < 0.2) continue;
+          const dd = dist(g.p, s.p);
+          if (dd < bd - 1e-7) { bd = dd; ties = [g]; } else if (dd < bd + 1e-7) ties.push(g);
+        }
+      };
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) look(grid.get(`${x + a},${y + b},${z + c}`) || []);
+      if (bd > cell) { bd = Infinity; ties = []; for (const list of grid.values()) look(list); }
+      for (const g of ties) {
+        const a = acc.get(g);
+        if (a) { a.p = add(a.p, mul(s.p, s.w / ties.length)); a.w += s.w / ties.length; }
+      }
+    }
+    for (const g of movers) {
+      const a = acc.get(g);
+      if (!a.w) continue;
+      const loc = shape.locate(mul(a.p, 1 / a.w), g.th, g.t);
+      if (!loc) continue;
+      const p = shape.point(loc.th, loc.t);
+      if (built.some((B) => inside(B, p))) continue;
+      Object.assign(g, point(loc.th, loc.t, true));
+    }
+    for (const set of sets) {
+      let th = set[0].th;
+      if (images(th, sym).length !== set.length) th = snapToMirror(th, sym, Math.PI);
+      const ims = images(th, sym);
+      if (ims.length !== set.length) continue;
+      const t = set[0].t;
+      set.forEach((g, k) => Object.assign(g, point(ims[k].th, t, true)));
+    }
+  }
+  const out = [];
+  for (const g of gens) if (!g.pinned) out.push({ th: g.th, t: g.t });
+  d.seeds = [...fixed, ...out];
   return d;
 }
 
@@ -257,14 +403,14 @@ export function fill(design, shape, opts, random = rng(1)) {
  * Replaces the seeds with a layout of panels about `size` mm across:
  *   rows     rings of panels, every other ring shifted by half a panel
  *   columns  the same number of panels in every ring, lined up
- *   organic  scattered at random
- * Stamped panels stay; seeds under them are left out.
+ *   organic  filled evenly (see fill)
+ * Stamped panels and panels added by hand stay; seeds under them are left out.
  */
-export function layout(design, shape, kind, opts, random = rng(1)) {
+export function layout(design, shape, kind, opts) {
   const { sym = {}, size = 45 } = opts;
   const n = Math.max(1, sym.n | 0);
-  const d = { shape: design.shape, panels: design.panels.slice(), seeds: [] };
-  if (kind === 'organic') return fill(d, shape, opts, random);
+  const d = { shape: design.shape, panels: design.panels.slice(), seeds: design.seeds.filter((s) => s.fixed) };
+  if (kind === 'organic') return fill(d, shape, opts);
   const rows = Math.max(1, Math.round(shape.L / size));
   let rAvg = 0;
   for (let i = 0; i < rows; i++) rAvg += shape.rAt((i + 0.5) / rows) / rows;
@@ -276,11 +422,131 @@ export function layout(design, shape, kind, opts, random = rng(1)) {
     const shift = kind === 'columns' ? 0.5 : (i % 2) * 0.5;
     for (let k = 0; k < m; k++) {
       const th = ((k + shift) * TAU) / m;
-      if (built.some((B) => inside(B, shape.point(th, t), size * 0.25))) continue;
+      const p = shape.point(th, t);
+      if (built.some((B) => inside(B, p, size * 0.25))) continue;
+      if (d.seeds.some((s) => s.fixed && dist(shape.point(s.th, s.t), p) < size * 0.55)) continue;
       d.seeds.push({ th, t });
     }
   }
   return d;
+}
+
+// Editing a stamped panel -------------------------------------------------
+
+// Indices of panel i and its symmetric copies: same t, at one of its images.
+export function orbitOf(design, i, sym) {
+  const P = design.panels[i];
+  if (!P) return [];
+  const ims = images(P.th, sym);
+  return design.panels.map((Q, j) => j).filter((j) => {
+    const Q = design.panels[j];
+    return Math.abs(Q.t - P.t) < 1e-6 && Q.poly.length === P.poly.length && ims.some((im) => Math.abs(Math.sin((im.th - Q.th) / 2)) < 1e-6);
+  });
+}
+
+/** The stamped panel under a surface point, or -1. */
+export function panelAt(design, shape, th, t) {
+  const p = shape.point(th, t);
+  let best = -1, bd = Infinity;
+  design.panels.forEach((P, i) => {
+    const B = buildPanel(shape, P);
+    if (!inside(B, p, 2)) return;
+    const d = dist(B.c, p);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+
+/** The seed whose panel a surface point most likely belongs to (the nearest), or -1. */
+export function seedAt(design, shape, th, t) {
+  const p = shape.point(th, t), n = shape.frame(th, t).n;
+  let best = -1, bd = Infinity;
+  design.seeds.forEach((s, i) => {
+    const f = shape.frame(s.th, s.t);
+    if (dot(f.n, n) < 0.2) return;
+    const d = dist(f.p, p);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+
+/**
+ * Changes stamped panel i (and its copies): change is { th, t, poly, depth },
+ * any of them, in the terms of panel i. It's taken out and stamped again, so
+ * it cuts back whatever it now overlaps.
+ */
+export function editPanel(design, shape, i, change, opts) {
+  const P = design.panels[i];
+  if (!P) return design;
+  const drop = new Set(orbitOf(design, i, opts.sym));
+  const rest = { shape: design.shape, panels: design.panels.filter((_, j) => !drop.has(j)), seeds: design.seeds };
+  const next = { th: P.th, t: P.t, poly: P.poly, depth: P.depth || 0, ...change };
+  next.t = Math.min(0.999, Math.max(0.001, next.t));
+  next.th = wrap(next.th);
+  if (!next.depth) delete next.depth;
+  return stamp(rest, shape, next, { ...opts, ring: false });
+}
+
+/** Removes stamped panel i and its copies. */
+export function removePanel(design, i, sym) {
+  const drop = new Set(orbitOf(design, i, sym));
+  return { shape: design.shape, panels: design.panels.filter((_, j) => !drop.has(j)), seeds: design.seeds };
+}
+
+/** Moves seed i (and its copies) to (th, t); it becomes a panel placed by hand. */
+export function moveSeed(design, shape, i, th, t, opts) {
+  const s = design.seeds[i];
+  if (!s) return design;
+  const ims = images(s.th, opts.sym);
+  const d = copy(design);
+  d.seeds = d.seeds.filter((q) => !(Math.abs(q.t - s.t) < 1e-9 && ims.some((im) => Math.abs(Math.sin((im.th - q.th) / 2)) < 1e-7)));
+  return addSeed(d, shape, wrap(th), Math.min(0.999, Math.max(0.001, t)), opts);
+}
+
+// Polygon helpers for reshaping.
+export const rotatePoly = (poly, a) => poly.map(([x, y]) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)]);
+export const scalePoly = (poly, f) => poly.map(([x, y]) => [x * f, y * f]);
+
+/** The convex hull of points, counter-clockwise. */
+export function hull(pts) {
+  const p = pts.map((q) => [...q]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (const q of p.slice().reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+
+/**
+ * A panel drawn as corners on the surface ({th, t} points): the outline in
+ * the tangent plane at their middle, counter-clockwise, or null if it's too
+ * small or folds over itself.
+ */
+export function drawnPanel(shape, pts) {
+  if (pts.length < 3) return null;
+  const P = pts.map((q) => shape.point(q.th, q.t));
+  const c = P.reduce((a, p) => add(a, mul(p, 1 / P.length)), [0, 0, 0]);
+  const loc = shape.locate(c, pts[0].th, pts.reduce((a, q) => a + q.t, 0) / pts.length);
+  if (!loc) return null;
+  const f = shape.frame(loc.th, loc.t);
+  let poly = P.map((p) => { const v = sub(p, f.p); return [dot(v, f.e1), dot(v, f.e2)]; });
+  // An outline that crosses itself becomes its hull.
+  const cross2 = (p1, p2, p3, p4) => {
+    const d = (a1, b1, c1) => (b1[0] - a1[0]) * (c1[1] - a1[1]) - (b1[1] - a1[1]) * (c1[0] - a1[0]);
+    return d(p1, p2, p3) * d(p1, p2, p4) < 0 && d(p3, p4, p1) * d(p3, p4, p2) < 0;
+  };
+  const m = poly.length;
+  let crossed = false;
+  for (let i = 0; i < m && !crossed; i++) for (let j = i + 2; j < m; j++) {
+    if (i === 0 && j === m - 1) continue;
+    if (cross2(poly[i], poly[(i + 1) % m], poly[j], poly[(j + 1) % m])) { crossed = true; break; }
+  }
+  if (crossed) poly = hull(poly);
+  const a = polyArea(poly);
+  if (poly.length < 3 || Math.abs(a) < 20) return null;
+  if (a < 0) poly = poly.reverse();
+  return { th: loc.th, t: loc.t, poly };
 }
 
 // Rounds a design for saving: angles to 1e-6, millimetres to 0.01.
@@ -288,8 +554,8 @@ export function compact(design) {
   const r6 = (v) => Math.round(v * 1e6) / 1e6, r2 = (v) => Math.round(v * 100) / 100;
   return {
     shape: design.shape,
-    panels: design.panels.map((p) => ({ th: r6(p.th), t: r6(p.t), poly: p.poly.map(([x, y]) => [r2(x), r2(y)]) })),
-    seeds: design.seeds.map((s) => ({ th: r6(s.th), t: r6(s.t) })),
+    panels: design.panels.map((p) => ({ th: r6(p.th), t: r6(p.t), ...(p.depth ? { depth: r2(p.depth) } : {}), poly: p.poly.map(([x, y]) => [r2(x), r2(y)]) })),
+    seeds: design.seeds.map((s) => ({ th: r6(s.th), t: r6(s.t), ...(s.fixed ? { fixed: true } : {}) })),
   };
 }
 
@@ -298,7 +564,9 @@ export function cleanDesign(src, fallbackShape) {
   const num = (v) => typeof v === 'number' && Number.isFinite(v);
   const ok = src && typeof src === 'object';
   const panels = ok && Array.isArray(src.panels) ? src.panels.filter((p) => p && num(p.th) && num(p.t) && p.t >= 0 && p.t <= 1
-    && Array.isArray(p.poly) && p.poly.length >= 3 && p.poly.length <= 64 && p.poly.every((q) => Array.isArray(q) && num(q[0]) && num(q[1]))) : [];
-  const seeds = ok && Array.isArray(src.seeds) ? src.seeds.filter((s) => s && num(s.th) && num(s.t) && s.t >= 0 && s.t <= 1) : [];
+    && Array.isArray(p.poly) && p.poly.length >= 3 && p.poly.length <= 64 && p.poly.every((q) => Array.isArray(q) && num(q[0]) && num(q[1])))
+    .map((p) => ({ th: p.th, t: p.t, poly: p.poly, ...(num(p.depth) && p.depth ? { depth: Math.max(-50, Math.min(50, p.depth)) } : {}) })) : [];
+  const seeds = ok && Array.isArray(src.seeds) ? src.seeds.filter((s) => s && num(s.th) && num(s.t) && s.t >= 0 && s.t <= 1)
+    .map((s) => ({ th: s.th, t: s.t, ...(s.fixed === true ? { fixed: true } : {}) })) : [];
   return { shape: ok && src.shape && typeof src.shape === 'object' ? src.shape : fallbackShape, panels, seeds };
 }

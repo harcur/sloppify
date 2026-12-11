@@ -5,13 +5,22 @@ Shape a lamp shade, cover it with flat glass panels that meet edge to edge, and 
 ## Files
 
 - `shape.js`: the base shape, a surface of revolution from a profile curve (optionally lobed), and stamped panels on it.
-- `edit.js`: editing a design: stamp, add panel, erase, fill gaps, layouts, symmetry.
+- `edit.js`: editing a design: stamp, draw, add panel, erase, move and reshape panels, fill gaps, layouts, symmetry.
 - `panelize.js`: turns stamped panels and seed points into a polygon mesh of flat panels with shared edges.
 - `pattern.js`: lays each panel flat, cuts it back for the gap and the glass thickness, groups identical pieces, and draws the SVG pattern.
 - `compute.js`, `worker.js`: one full update, run in a Web Worker.
 - `view.js`: the 3D view (2D canvas, no WebGL). By default every piece is drawn as glass of its real thickness, cut back for the gap, with the gaps between pieces in amber; a setting switches to the bare panels.
 - `profile.js`: the profile editor.
 - `app.js`, `strings.js`, `style.css`, `index.html`: the page.
+
+## Editing
+
+The page is an editor: tools on the left (on phones in a bar at the bottom), the lamp filling the rest. Every tool and action has a key; `?` lists them.
+
+- **Stamp** (S) places a regular polygon, **Draw** (D) a panel clicked corner by corner (an outline that crosses itself becomes its hull). Both are fixed panels: exactly flat, kept as they are.
+- **Select** (V) picks a fixed panel to move (drag or arrow keys), turn (R), resize ([ and ]), push out or in along the surface normal (Page Up, Page Down), and reshape: drag a corner, C picks a corner, N adds one, Delete removes it. The panel and its symmetric copies are taken out and stamped again, so it cuts back whatever it now overlaps.
+- **Add panel** (A) places a seed by hand. Hand-placed seeds are fixed: filling never moves them, and dragging any other panel with Select turns its seed into a fixed one.
+- **Fill** (F) redoes every other seed. It's deterministic: first one seed in the middle of each pocket between fixed panels (and the rim), biggest first; then open areas, farthest from everything first, about one panel size apart; then a few rounds of Lloyd's method (each seed moves to the middle of its area), which evens the panels out so they come out round-ish rather than long and pointed. With "Fill gaps after every change", the same runs after each edit but only moves seeds within two panel sizes of the change, so the rest of the lamp keeps its panels.
 
 ## How panels are worked out
 
