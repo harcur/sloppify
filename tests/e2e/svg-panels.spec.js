@@ -90,9 +90,10 @@ test('colours: paint panels, step through each colour, download one colour', asy
   await paintPanel(5);
   await expect(page.getByRole('button', { name: 'Panel 5: No colour' })).toBeVisible();
   await paintPanel(5);
-  await expect(status(page)).toHaveText('9 panels found in grid.svg. In 2 colours.');
-
+  // The result waits until colouring is done: leaving the Colours view.
+  await expect(status(page)).toHaveText('9 panels found in grid.svg.');
   await page.getByRole('button', { name: 'cutting', exact: true }).click();
+  await expect(status(page)).toHaveText('9 panels found in grid.svg. In 2 colours.');
   // All colours together first, then one at a time.
   await expect(page.locator('.sp-step-label')).toHaveText('All colours: 9 panels (1 of 4)');
   await expect(page.getByRole('button', { name: 'Previous colour' })).toBeDisabled();
@@ -115,6 +116,29 @@ test('colours: paint panels, step through each colour, download one colour', asy
   await page.reload();
   await page.locator('input.sp-file').setInputFiles({ name: 'grid.svg', mimeType: 'image/svg+xml', buffer: grid });
   await expect(status(page)).toHaveText('9 panels found in grid.svg. In 2 colours.');
+});
+
+test('colouring is never interrupted: the chosen colour stays while panels are painted', async ({ page }) => {
+  const mmGrid = Buffer.from(grid.toString().replace('viewBox="0 0 90 90"', 'viewBox="0 0 90 90" width="90mm" height="90mm"'));
+  await page.locator('input.sp-file').setInputFiles({ name: 'grid.svg', mimeType: 'image/svg+xml', buffer: mmGrid });
+  await page.getByRole('button', { name: 'sheets', exact: true }).click();
+  await expect(status(page)).toHaveText(/sheet/, { timeout: 15000 });
+  await page.getByRole('button', { name: 'colours', exact: true }).click();
+  await page.getByRole('button', { name: /^Panel 1: / }).click();
+  await page.getByRole('button', { name: '+ colour' }).click();
+  for (const n of [2, 3, 4]) {
+    await page.getByRole('button', { name: new RegExp(`^Panel ${n}: `) }).click();
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('button', { name: /^Colour 2 · / })).toHaveAttribute('aria-pressed', 'true');
+  }
+  // Long enough for a sheet layout to have finished, had one been started.
+  await page.waitForTimeout(3000);
+  await expect(page.getByRole('button', { name: /^Colour 2 · / })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Panel 4: Colour 2' })).toBeFocused();
+  // A download while colouring uses the latest colours.
+  const { text } = await downloadSvg(page);
+  expect(text).toContain('<g id="sheet-1-colour-2">');
+  await expect(page.getByRole('button', { name: 'Panel 1: Colour 1' })).toBeVisible();
 });
 
 test('sheets with colours: each colour gets sheets of its own', async ({ page }) => {
