@@ -115,7 +115,7 @@ export function stamp(design, shape, panel, opts) {
   });
   news.splice(0, news.length, ...trimmed);
   NB = news.map((p) => buildPanel(shape, p));
-  const panels = [];
+  const panels = [], newCuts = NB.map(() => []);
   for (const P of design.panels) {
     const E = buildPanel(shape, P);
     const areaE = Math.abs(polyArea(E.poly));
@@ -134,11 +134,32 @@ export function stamp(design, shape, panel, opts) {
         const s = dot(m, sub(ce, a));
         if (s > score) { score = s; best = { a, m }; }
       });
-      poly = clipPoly(poly, (x, y) => dot(best.m, sub(add(E.c, add(mul(E.e1, x), mul(E.e2, y))), best.a)));
+      // Two flat panels can only share an edge on the line where their planes
+      // meet, so both are cut along a plane through that line, close to B's edge.
+      const u = cross(E.n, B.n), ul = Math.hypot(...u);
+      let cut = best;
+      if (ul > 0.02) {
+        const uh = mul(u, 1 / ul);
+        let p0 = add(best.a, mul(sub(B.corners[(B.corners.indexOf(best.a) + 1) % B.corners.length], best.a), 0.5));
+        for (let r = 0; r < 30; r++) for (const Q of [E, B]) p0 = sub(p0, mul(Q.n, dot(sub(p0, Q.c), Q.n)));
+        cut = { a: p0, m: norm(sub(best.m, mul(uh, dot(best.m, uh)))) };
+      }
+      poly = clipPoly(poly, (x, y) => dot(cut.m, sub(add(E.c, add(mul(E.e1, x), mul(E.e2, y))), cut.a)));
+      if (cut !== best) {
+        const j = NB.indexOf(B);
+        newCuts[j].push((x, y) => -dot(cut.m, sub(add(B.c, add(mul(B.e1, x), mul(B.e2, y))), cut.a)));
+      }
     }
     if (poly !== P.poly) poly = tidyPoly(poly, size * 0.15);
     if (!gone && poly.length > 2 && Math.abs(polyArea(poly)) > 0.35 * areaE) panels.push(poly === P.poly ? P : { ...P, poly });
   }
+  news.forEach((p, j) => {
+    if (!newCuts[j].length) return;
+    let poly = p.poly;
+    for (const f of newCuts[j]) poly = clipPoly(poly, f);
+    poly = tidyPoly(poly, size * 0.15);
+    if (poly.length > 2) { news[j] = { ...p, poly }; NB[j] = buildPanel(shape, news[j]); }
+  });
   panels.push(...news);
   let seeds = design.seeds.filter((s) => { const p = shape.point(s.th, s.t); return !NB.some((B) => inside(B, p, size * 0.25)); });
   if (ring) {

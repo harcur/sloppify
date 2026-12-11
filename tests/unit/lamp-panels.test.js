@@ -241,3 +241,33 @@ test('a lobed shape only repeats as often as its lobes allow', () => {
   assert.ok(sizes.every((n) => n % 2 === 0));
   assert.ok(Math.abs(dot(sub(shape.point(0, 0.5), shape.point(TAU / 6, 0.5)), [0, 1, 0])) < 1e-9);
 });
+
+test('stamped panels stay exactly flat when stamped next to each other', () => {
+  const { m } = mesh('dome', sym(6, true), (d, shape, opts) => {
+    let last = { th: 1.0, t: 0.6 };
+    for (let k = 0; k < 4; k++) {
+      const nx = { th: last.th + 0.25, t: 0.6 };
+      const dir = sub(shape.point(nx.th, nx.t), shape.point(last.th, last.t)), f = shape.frame(last.th, last.t);
+      d = E.stamp(d, shape, { th: last.th, t: last.t, poly: regularPolygon(6, 60, Math.atan2(dot(dir, f.e2), dot(dir, f.e1))) }, opts);
+      last = nx;
+    }
+    return d;
+  });
+  checkWatertight(m);
+  for (const f of m.faces) if (f.kind >= 0) assert.ok(f.dev < 0.05, `stamped panel out of flat by ${f.dev.toFixed(3)} mm`);
+  assert.ok(m.maxDev < 0.5);
+});
+
+test('each piece carries the frame that puts its outline back on the lamp', () => {
+  const { m } = mesh('bell', sym(6, true), stampOne);
+  const pattern = buildPattern(m, GLASS);
+  for (const p of pattern.pieces.slice(0, 40)) {
+    const { c, e1, e2, n } = p.frame;
+    assert.ok(Math.abs(dot(e1, n)) < 1e-9 && Math.abs(dot(e2, n)) < 1e-9);
+    m.faces[p.face].v.forEach((v, i) => {
+      const back = [0, 1, 2].map((k) => c[k] + e1[k] * p.ref[i][0] + e2[k] * p.ref[i][1]);
+      const real = [m.verts[v * 3], m.verts[v * 3 + 1], m.verts[v * 3 + 2]];
+      assert.ok(dist(back, real) < 0.6, `vertex off by ${dist(back, real).toFixed(2)} mm`);
+    });
+  }
+});

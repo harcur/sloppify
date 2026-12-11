@@ -787,6 +787,26 @@ export function panelize(shape, panels, seeds, opts = {}) {
     }
     return m;
   };
+  // Stamped panels are flat by definition: every vertex of one lies in its
+  // plane, and a vertex shared by several lies where their planes meet
+  // (alternating projections converge to that line or point).
+  const stampPlanes = () => {
+    const at = Array.from({ length: nv }, () => []);
+    for (const f of outFaces) if (f.kind >= 0) for (const i of f.v) if (!at[i].includes(f.kind)) at[i].push(f.kind);
+    return at;
+  };
+  let onStamps = stampPlanes();
+  const projectStamps = () => {
+    for (let i = 0; i < nv; i++) {
+      const ks = onStamps[i];
+      if (!ks.length) continue;
+      let p = vx(i);
+      for (let r = 0; r < (ks.length > 1 ? 12 : 1); r++) {
+        for (const k of ks) { const B = panels[k]; p = sub(p, mul(B.n, dot(sub(p, B.c), B.n))); }
+      }
+      X[i * 3] = p[0]; X[i * 3 + 1] = p[1]; X[i * 3 + 2] = p[2];
+    }
+  };
   const backup = X.slice();
   const solve = () => {
     let omega = opts.omega ?? 1.7, last = Infinity, bestFl = Infinity;
@@ -815,6 +835,7 @@ export function panelize(shape, panels, seeds, opts = {}) {
       }
       const om = it < 150 || (it >= phase && it < phase + 25) ? 1 : omega;
       for (let i = 0; i < nv * 3; i++) X[i] += om * (acc[i] / wsum[(i / 3) | 0] - X[i]);
+      projectStamps();
       symmetrizeX();
       if (it % 25 === 24) {
         const fl = flatness();
@@ -826,6 +847,7 @@ export function panelize(shape, panels, seeds, opts = {}) {
     }
     // Sliding along without getting flatter only drifts off the shape: keep the flattest state.
     if (bestFl < Infinity) X.set(best);
+    projectStamps();
   };
 
   solve();
@@ -837,11 +859,29 @@ export function panelize(shape, panels, seeds, opts = {}) {
     return Math.max(...ids.map((i) => Math.abs(dot(sub(vx(i), c), n))));
   };
   const splitTol = opts.splitTol ?? 0.5;
+  // How many separate stamped edges a chain of vertices runs along: a panel
+  // along two of them can't be flat unless it lies in the stamp's plane.
+  const stampEdge = new Set();
+  const ekey = (a, b) => (a < b ? `${a},${b}` : `${b},${a}`);
+  const contactsOf = (ids, closed) => {
+    let n = 0, prev = null;
+    const m = closed ? ids.length : ids.length - 1;
+    for (let i = 0; i < m; i++) {
+      const a = ids[i], b = ids[(i + 1) % ids.length];
+      if (!stampEdge.has(ekey(a, b))) { prev = null; continue; }
+      const d = norm(sub(vx(b), vx(a)));
+      if (!prev || dot(prev, d) < 0.996) n++;
+      prev = d;
+    }
+    return n;
+  };
   for (let round = 0; round < (opts.splits ?? 2); round++) {
+    stampEdge.clear();
+    for (const f of outFaces) if (f.kind >= 0) f.v.forEach((a, i) => stampEdge.add(ekey(a, f.v[(i + 1) % f.v.length])));
     let any = false;
     for (const f of [...outFaces]) {
       if (f.kind >= 0 || f.v.length < 4 || planeDev(f.v) < splitTol) continue;
-      const k = f.v.length, whole = newell(X, f.v);
+      const k = f.v.length, whole = newell(X, f.v), wraps = contactsOf(f.v, true) > 1;
       // A panel that is its own mirror image may only be cut along a line that is too.
       const own = new Set(f.v);
       const stab = orbit ? orbit.maps.filter((m) => f.v.every((v) => own.has(m[v]))) : [];
@@ -853,25 +893,33 @@ export function panelize(shape, panels, seeds, opts = {}) {
         const A = f.v.slice(i, j + 1), Bv = [...f.v.slice(j), ...f.v.slice(0, i + 1)];
         // Both halves must stay real panels facing the same way.
         // and stay cuttable: no slivers, no needle points.
+        // A cut that frees a panel from a second stamped edge may leave a
+        // smaller piece than other cuts are allowed to.
+        const sepCut = wraps && contactsOf(A, true) <= 1 && contactsOf(Bv, true) <= 1;
+        const minA = minArea * (sepCut ? 0.15 : 0.5), minAng = sepCut ? 12 : 20;
         const ok = [A, Bv].every((h) => {
           const q = newell(X, h);
-          if (q.area < minArea * 0.5 || dot(q.n, whole.n) < 0.7) return false;
+          if (q.area < minA || dot(q.n, whole.n) < 0.7) return false;
           return h.every((v, i) => {
             const p = vx(v), a = norm(sub(vx(h[(i + h.length - 1) % h.length]), p)), b = norm(sub(vx(h[(i + 1) % h.length]), p));
-            return dot(a, b) < Math.cos((20 * Math.PI) / 180);
+            return dot(a, b) < Math.cos((minAng * Math.PI) / 180);
           });
         });
         if (!ok) continue;
-        const score = Math.max(planeDev(A), planeDev(Bv)) + 0.02 * Math.abs(A.length - Bv.length);
-        if (!best || score < best.score) best = { score, A, Bv };
+        // Cuts that leave each half along at most one stamped edge come first:
+        // those halves can always be made flat.
+        const sep = sepCut;
+        const score = Math.max(planeDev(A), planeDev(Bv)) + 0.02 * Math.abs(A.length - Bv.length) - (sep ? 1e3 : 0);
+        if (!best || score < best.score) best = { score, A, Bv, sep };
       }
-      if (!best || best.score > planeDev(f.v) * 0.5) continue;
+      if (!best || (!best.sep && best.score > planeDev(f.v) * 0.5)) continue;
       f.v = best.A;
       outFaces.push({ ...f, v: best.Bv, split: true });
       f.split = true;
       any = true;
     }
     if (!any) break;
+    onStamps = stampPlanes();
     flatFaces = outFaces.filter((f) => f.kind < 0 && f.v.length > 3);
     vfaces.forEach((l) => (l.length = 0));
     outFaces.forEach((f, fi) => f.v.forEach((i) => vfaces[i].push(fi)));

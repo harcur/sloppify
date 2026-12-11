@@ -19,7 +19,7 @@ export function createView(canvas) {
     const v = (n) => cs.getPropertyValue(n).trim();
     colors = {
       glass: v('--lp-glass'), back: v('--lp-back'), stamp: v('--lp-stamp'), lead: v('--lp-lead'),
-      warn: v('--danger'), sel: v('--tool'), line: v('--lp-wire'), text: v('--text'), bg: v('--lp-bg'),
+      warn: v('--danger'), sel: v('--tool'), line: v('--lp-wire'), text: v('--text'), bg: v('--lp-bg'), gap: v('--lp-gap'),
     };
   };
 
@@ -70,8 +70,72 @@ export function createView(canvas) {
     return { th: ((best.th % TAU) + TAU) % TAU, t: Math.min(1, Math.max(0, best.t)) };
   }
 
+  // Each piece as a slab of glass: its cut outline on both faces of the glass
+  // and the walls between them, over the full lead-line outline (the gap).
+  function solidPolys() {
+    const out = [], V = mesh.verts, { solids } = mesh;
+    mesh.faces.forEach((f, i) => {
+      const s = solids[i];
+      const n = f.n, pts = f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]);
+      // The panel surface itself is watertight, so the lead behind the gaps sits there.
+      const group = { i, face: f, c: pts.reduce((a, p) => add(a, mul(p, 1 / pts.length)), [0, 0, 0]) };
+      out.push({ ...group, part: 'gap', order: 0, pts, n });
+      if (!s) return;
+      const k = s.lo.length;
+      for (let e = 0; e < k; e++) {
+        const a = s.lo[e], b = s.lo[(e + 1) % k];
+        const wn = norm(cross(sub(b, a), n));
+        out.push({ ...group, part: 'side', order: 1, pts: [a, b, s.hi[(e + 1) % k], s.hi[e]], n: wn });
+      }
+      out.push({ ...group, part: 'cap', order: 2, pts: s.hi, n });
+      out.push({ ...group, part: 'cap', order: 2, pts: s.lo.slice().reverse(), n: mul(n, -1) });
+    });
+    return out;
+  }
+
+  function drawSolid(list, light) {
+    // Pieces back to front; within a piece the gap, then the walls and the
+    // face of the glass turned towards the camera.
+    const faceZ = new Map();
+    for (const o of list) if (o.part === 'gap') faceZ.set(o.i, o.z);
+    list = list.filter((o) => o.part === 'gap' || o.front);
+    list.sort((a, b) => faceZ.get(b.i) - faceZ.get(a.i) || a.i - b.i || a.order - b.order);
+    for (const o of list) {
+      ctx.beginPath();
+      o.sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      if (o.part === 'gap') {
+        ctx.fillStyle = colors.gap;
+        ctx.fill();
+        continue;
+      }
+      const outside = dot(o.n, o.face.n) > 0.5, inside = dot(o.n, o.face.n) < -0.5;
+      ctx.fillStyle = inside ? colors.back : o.face.kind >= 0 ? colors.stamp : colors.glass;
+      ctx.fill();
+      ctx.fillStyle = '#000';
+      ctx.globalAlpha = o.part === 'side' ? 0.35 : 0.28 * (1 - o.lit);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = colors.line;
+      ctx.lineWidth = 0.6 * dpr;
+      ctx.stroke();
+      const warn = mesh.warn?.[o.i];
+      if (outside && (warn || o.i === selected)) {
+        ctx.save();
+        ctx.clip();
+        ctx.strokeStyle = o.i === selected ? colors.sel : colors.warn;
+        ctx.lineWidth = (o.i === selected ? 6 : 3) * dpr;
+        if (o.i !== selected) ctx.setLineDash([4 * dpr, 3 * dpr]);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    return list;
+  }
+
   function polys() {
     const out = [];
+    if (mesh?.solids) return solidPolys();
     if (mesh) {
       const V = mesh.verts;
       mesh.faces.forEach((f, i) => out.push({ pts: f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]), face: f, i }));
@@ -101,12 +165,18 @@ export function createView(canvas) {
     const list = polys().map((o) => {
       const sp = o.pts.map(project);
       const c = o.pts.reduce((a, p) => add(a, mul(p, 1 / o.pts.length)), [0, 0, 0]);
-      const n = o.face ? o.face.n : norm(cross(sub(o.pts[1], o.pts[0]), sub(o.pts[2], o.pts[0])));
-      const front = dot(n, sub(B.eye, c)) > 0;
-      return { ...o, sp, z: sp.reduce((a, q) => a + q[2], 0) / sp.length, front, lit: Math.abs(dot(n, light)), c };
+      const n = o.n || (o.face ? o.face.n : norm(cross(sub(o.pts[1], o.pts[0]), sub(o.pts[2], o.pts[0]))));
+      const front = dot(n, sub(B.eye, o.part ? o.pts[0] : c)) > 0;
+      return { ...o, sp, z: sp.reduce((a, q) => a + q[2], 0) / sp.length, front, lit: Math.abs(dot(n, light)), c: o.c || c };
     }).filter((o) => o.sp.every((q) => q[2] > 1));
-    list.sort((a, b) => b.z - a.z);
     ctx.lineJoin = 'round';
+    if (mesh?.solids) drawLabels(drawSolid(list, light).filter((o) => o.part === 'cap' && dot(o.n, o.face.n) > 0));
+    else drawFlat(list);
+    drawTop();
+  }
+
+  function drawFlat(list) {
+    list.sort((a, b) => b.z - a.z);
     for (const o of list) {
       ctx.beginPath();
       o.sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
@@ -144,12 +214,16 @@ export function createView(canvas) {
         ctx.stroke();
       }
     }
+    drawLabels(list.filter((o) => o.front && o.face));
+  }
+
+  function drawLabels(list) {
     if (labels && mesh) {
       ctx.font = `${11 * dpr}px ui-monospace, Menlo, Consolas, monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const o of list) {
-        if (!o.front || !labels[o.i]) continue;
+        if (!labels[o.i]) continue;
         const [x, y] = project(o.c);
         ctx.fillStyle = colors.glass;
         const tw = ctx.measureText(labels[o.i]).width + 4 * dpr;
@@ -158,6 +232,9 @@ export function createView(canvas) {
         ctx.fillText(labels[o.i], x, y);
       }
     }
+  }
+
+  function drawTop() {
     for (const ov of overlays) {
       ctx.beginPath();
       ov.pts.map(project).forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
