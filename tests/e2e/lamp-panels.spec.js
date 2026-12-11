@@ -99,6 +99,17 @@ test('tabs work with the arrow keys', async ({ page }) => {
   await expect(page.getByRole('tab', { name: 'Shape' })).toHaveAttribute('aria-selected', 'true');
 });
 
+test('the glass thickness view can be switched off and is remembered', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  const box = page.getByRole('checkbox', { name: 'Show the glass thickness and the gaps' });
+  await expect(box).toBeChecked();
+  await box.uncheck();
+  await page.reload();
+  await ready(page);
+  await expect(page.getByRole('checkbox', { name: 'Show the glass thickness and the gaps' })).not.toBeChecked();
+});
+
 for (const scheme of ['light', 'dark']) {
   test(`no accessibility violations (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });

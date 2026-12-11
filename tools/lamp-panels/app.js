@@ -27,7 +27,7 @@ const saving = await guardStore(store, name);
 // Settings ------------------------------------------------------------
 
 const DEFAULTS = {
-  tool: 'stamp', size: 45, autoFill: true, labels: false,
+  tool: 'stamp', size: 45, autoFill: true, labels: false, solid: true,
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true, ring: true },
   glass: { thickness: 3, gap: 1, ref: 'inner' },
@@ -41,6 +41,7 @@ function cleanSettings(s) {
     size: num(o.size, 10, 300, DEFAULTS.size),
     autoFill: typeof o.autoFill === 'boolean' ? o.autoFill : DEFAULTS.autoFill,
     labels: o.labels === true,
+    solid: typeof o.solid === 'boolean' ? o.solid : DEFAULTS.solid,
     sym: { n: Math.round(num(sy.n, 1, 24, DEFAULTS.sym.n)), mirror: typeof sy.mirror === 'boolean' ? sy.mirror : DEFAULTS.sym.mirror },
     stamp: {
       sides: Math.round(num(st.sides, 3, 12, DEFAULTS.stamp.sides)),
@@ -75,14 +76,19 @@ const past = [], future = [];
 let result = null, selected = -1;
 
 let saveTimer = 0;
+function writeNow() {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  if (!saving) return;
+  store.set('design', E.compact(design));
+  store.set('settings', settings);
+}
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    if (!saving) return;
-    store.set('design', E.compact(design));
-    store.set('settings', settings);
-  }, 300);
+  saveTimer = setTimeout(writeNow, 300);
 }
+// Leaving the page (or reloading) right after a change still keeps it.
+addEventListener('pagehide', () => { if (saveTimer) writeNow(); });
 
 // Elements ------------------------------------------------------------
 
@@ -177,6 +183,7 @@ const panelsTab = h('div', {},
     h('div', { class: 'lp-row' },
       keep(numberField(T('repeat'), () => settings.sym.n, (v) => { settings.sym.n = Math.round(v); recomputeSetting(); }, { min: 1, max: 24 }))),
     keep(checkField(T('mirror'), () => settings.sym.mirror, (v) => { settings.sym.mirror = v; recomputeSetting(); }))),
+  keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
   keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); })),
   h('div', { class: 'lp-buttons' },
     btn(T('clearStamps'), () => commit(withFill({ ...design, panels: [] }))),
@@ -384,7 +391,7 @@ function onResult(r) {
   result = r;
   selected = -1;
   view.setSelected(-1);
-  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0) });
+  showMesh();
   showLabels();
   const tot = r.pattern.totals;
   const text = tot.pieces ? T('status', { pieces: tot.pieces, shapes: tot.shapes, warnings: tot.warnings }) : T('statusNone');
@@ -392,6 +399,25 @@ function onResult(r) {
   renderTotals();
   if (tabs[currentTab][0] === 'pattern') renderSheet();
   if (!busy) canvas.dataset.ready = String(r.id);
+}
+
+// The 3D view shows either the bare panels or every piece as glass of its
+// real thickness, cut back for the gap, over the lead lines.
+function showMesh() {
+  if (!result) return;
+  const r = result;
+  let solids = null;
+  if (settings.solid) {
+    const { thickness: t, ref } = settings.glass;
+    const [lo, hi] = ref === 'outer' ? [-t, 0] : ref === 'middle' ? [-t / 2, t / 2] : [0, t];
+    solids = r.pattern.pieces.map((p) => {
+      if (!p.cut) return null;
+      const { c, e1, e2, n } = p.frame;
+      const at = (o) => p.cut.map(([x, y]) => [0, 1, 2].map((k) => c[k] + e1[k] * x + e2[k] * y + n[k] * o));
+      return { lo: at(lo), hi: at(hi) };
+    });
+  }
+  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids });
 }
 
 function showLabels() {

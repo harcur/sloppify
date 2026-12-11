@@ -2,7 +2,8 @@
    SPDX-License-Identifier: MIT */
 
 /* Colours of the 3D view. Glass is neutral; stamped panels carry a tint of
-   the tool accent so they can be told apart (they're also listed as such). */
+   the tool accent so they can be told apart (they're also listed as such).
+   The gaps between pieces, where the lead or foil goes, are amber. */
 .lp {
   --lp-bg: var(--surface);
   --lp-glass: #E2E4E6;
@@ -11,14 +12,15 @@
   --lp-lead: #202020;
   --lp-wire: #9A9A96;
   --lp-edge: #767676;
+  --lp-gap: #C77800;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .lp {
-    --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C;
+    --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238;
   }
 }
 :root[data-theme="dark"] .lp {
-  --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C;
+  --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238;
 }
 
 .lp-intro { margin: 0 0 16px; max-width: 70ch; color: var(--muted); }

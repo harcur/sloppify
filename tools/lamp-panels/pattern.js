@@ -143,7 +143,7 @@ export function buildPattern(mesh, glass) {
     let lead = 0;
     pts.forEach((p, i) => { if (nb[fi][i] >= 0) lead += len(sub(pts[(i + 1) % pts.length], p)); });
     const cy = c[1], th = Math.atan2(c[2], c[0]);
-    return { face: fi, ref, cut, area, warn, lead: lead / 2, drawn: f.kind >= 0, y: cy, th, sig: signature(cut || ref) };
+    return { face: fi, ref, cut, area, warn, lead: lead / 2, drawn: f.kind >= 0, y: cy, th, frame: { c, e1, e2, n }, sig: signature(cut || ref) };
   });
 
   // Identical pieces (same edge lengths and angles in the same order) are cut from one template.

@@ -44,6 +44,7 @@ export const strings = {
     'lamp-panels.symmetry': 'Symmetry',
     'lamp-panels.repeat': 'Repeat around',
     'lamp-panels.mirror': 'Mirror',
+    'lamp-panels.solid': 'Show the glass thickness and the gaps',
     'lamp-panels.labels': 'Show piece labels',
     'lamp-panels.clearStamps': 'Remove stamped panels',
     'lamp-panels.startOver': 'Start over',
