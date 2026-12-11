@@ -225,6 +225,16 @@ The site itself has no build step and no dependencies. Test tooling is dev-only 
 
 `docs/TOOL-GUIDELINES.md` collects every rule a tool follows, from this file and elsewhere, into one guide with a checklist. Decisions it adds: self-contained with nothing that goes stale (no live data such as exchange rates or weather), a common everyday use, low stakes, no trademarks or one-to-one copies of existing games or apps, and per-page size budgets enforced by `tests/unit/budget.test.js`. The per-tool budget started at 60 KB and was raised to 100 KB once tools grew richer (pick a person, a party tool with five modes, is about 75 KB): games and party tools carry their own art and animation, and 100 KB is still small for a page that loads once and is then cached. It was then raised to 1 MB, so tools that genuinely need real code (a PDF reader, an engine) don't each need an exception. The 1 MB is a ceiling, not a target: tools still shouldn't waste bytes, most should stay well under 100 KB, and heavy parts should load only when used (`docs/TOOL-GUIDELINES.md` 2.1).
 
+### Lamp panels
+
+`tools/lamp-panels` turns a lamp shade shape into flat glass panels and prints the pieces to cut. Recorded here because it is unusual:
+
+- **Niche use.** It is a hobby tool for stained glass, not an everyday one. Accepted because it is self-contained, low stakes, and something people otherwise do by hand with paper and patience.
+- **Size.** About 135 KB, well over the usual size for a tool but inside the 1 MB ceiling, so no exception is needed. The 3D view, the panel solver and the pattern layout are written by hand without libraries; a 3D library alone would be larger than the whole tool. The 3D view uses Canvas 2D, not WebGL, and the solver runs in a Web Worker.
+- **Name.** The style it helps with is often called after a famous maker, which is a trademark; the tool and its strings use generic words (lamp, shade, glass panels) instead.
+- **Method.** The surface is a profile turned around an axis. A raster labelling of the surface (stamped panels plus nearest seed point) gives panels that always meet edge to edge; a solver then makes every panel flat. Symmetric copies are labelled once and copied, and the solver keeps them exactly congruent, so a pattern with symmetry needs only a few different shapes. Panels that cannot be flat (saddle-shaped areas) are split, or flagged when splitting would leave slivers.
+- **Pattern.** Pieces are cut back from the lead line's centre by half the gap, plus the glass thickness where panels meet at an angle on the side that closes up. Shown full size, seen from outside, with edge lengths and a 50 mm scale bar.
+
 ## Contributions
 
 Open to contributions, with guidelines in `CONTRIBUTING.md`. A new tool must:
