@@ -91,6 +91,8 @@ body {
 .lp-ctx-btn:disabled { color: var(--muted); cursor: default; }
 .lp-ctx-btn .lp-ico { width: 20px; height: 20px; }
 .lp-ctx-btn:focus-visible { outline-offset: -3px; }
+.lp-ctx-btn[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+.lp-ctx-btn[aria-pressed="true"]:focus-visible { outline-color: var(--surface); }
 
 /* Settings */
 .lp-side { min-width: 0; }

@@ -513,3 +513,55 @@ test('inside corners are cut round and the piece in the notch gives way', () => 
   // Sharp on request, and then flagged.
   assert.ok(buildPattern(mesh, { ...glass, round: 0 }).pieces[0].warn.includes('corner'));
 });
+
+test('a hole leaves no glass, keeps its shape, and panels meet round it', () => {
+  const shape = buildShape(PRESETS.drum);
+  const settings = { size: SIZE, sym: sym(8, true), glass: GLASS };
+  let d = { shape: PRESETS.drum, panels: [], seeds: [] };
+  d = E.stamp(d, shape, { th: Math.PI / 8, t: 0.6, poly: regularPolygon(10, 40), hole: true }, settings);
+  d = E.fill(d, shape, settings);
+  const kept = E.cleanDesign(E.compact(d), PRESETS.drum);
+  assert.equal(kept.panels.filter((p) => p.hole).length, 8, 'holes are saved');
+  const out = compute(kept, settings);
+  assert.ok(out.faces.every((f) => f.kind < 0 || !kept.panels[f.kind].hole), 'no face for a hole');
+  // Each hole corner is a corner of the mesh, out or in along the shape at most.
+  const B = buildPanel(shape, kept.panels.find((p) => p.hole));
+  const V = out.verts;
+  for (const C of B.corners) {
+    let m = Infinity;
+    for (let k = 0; k < V.length; k += 3) m = Math.min(m, Math.hypot(V[k] - C[0], V[k + 1] - C[1], V[k + 2] - C[2]));
+    assert.ok(m < 3, `hole corner ${m.toFixed(1)} mm from the nearest panel corner`);
+  }
+  assert.equal(out.pattern.totals.warnings, 0);
+  // Edges along a hole are open, like the rim: not cut back.
+  assert.ok(out.pattern.pieces.some((p) => p.cut && p.cut.length));
+});
+
+test('freezing a filled panel leaves the panels round it as they were', () => {
+  for (const name of ['dome', 'bell', 'drum']) {
+    const shape = buildShape(PRESETS[name]);
+    const settings = { size: SIZE, sym: sym(6, true), glass: GLASS };
+    const d0 = E.fill({ shape: PRESETS[name], panels: [], seeds: [] }, shape, settings);
+    const a = compute(d0, settings);
+    const fi = a.faces.findIndex((f) => f.seed === 10);
+    const V = a.verts, outline = a.faces[fi].v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]);
+    const d1 = E.freezeSeed(d0, shape, 10, outline, settings);
+    assert.ok(d1.panels.length > 0 && d1.panels.every((p) => p.frozen));
+    const b = compute(d1, settings);
+    assert.equal(b.faces.length, a.faces.length, name);
+    for (const f of a.faces) {
+      const m = Math.min(...b.faces.map((g) => Math.hypot(g.c[0] - f.c[0], g.c[1] - f.c[1], g.c[2] - f.c[2])));
+      assert.ok(m < 1, `${name}: a panel moved ${m.toFixed(1)} mm`);
+    }
+  }
+});
+
+test('deleting an orb takes its copies too, even after saving rounds them', () => {
+  const shape = buildShape(PRESETS.dome);
+  const settings = { size: SIZE, sym: sym(6, true), glass: GLASS };
+  const d = E.cleanDesign(E.compact(E.fill({ shape: PRESETS.dome, panels: [], seeds: [] }, shape, settings)), PRESETS.dome);
+  const i = 20, q = d.seeds[i];
+  const n = E.images(q.th, settings.sym).length;
+  const next = E.removeSeed(d, shape, i, settings.sym, SIZE);
+  assert.equal(d.seeds.length - next.seeds.length, n);
+});

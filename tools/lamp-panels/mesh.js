@@ -47,11 +47,15 @@ export const insideStamp = (B, p, n) => {
 export function edgeOrbs(shape, built, size) {
   const out = [];
   built.forEach((B, k) => {
+    // A frozen panel (a filled panel made fixed) keeps the panels it had round it.
+    if (B.frozen) return;
     const m = B.corners.length;
     for (let i = 0; i < m; i++) {
       const a = B.corners[i], b = B.corners[(i + 1) % m];
       const l = dist(a, b);
-      if (l < size * 0.2) continue;
+      // A hole's short sides (a round hole, a scalloped edge) take no orb
+      // of their own: the panels round it meet along them, at its corners.
+      if (l < size * (B.hole ? 0.6 : 0.2)) continue;
       const mid = mul(add(a, b), 0.5);
       if (built.some((O, j) => j !== k && outlineDist(O, mid) < Math.max(0.5, size * 0.03))) continue;
       const o = norm(cross(sub(b, a), B.n));
@@ -192,6 +196,8 @@ export function sampleGrid(shape, res) {
 export function resolution(shape, size, built) {
   let small = size;
   for (const B of built) {
+    // A frozen panel was traced on the grid already, so it needs no finer one.
+    if (B.frozen) continue;
     B.corners.forEach((a, i) => { small = Math.min(small, Math.max(size * 0.3, dist(a, B.corners[(i + 1) % B.corners.length]))); });
   }
   let res = Math.max(2, Math.min(8, small / 5));
@@ -204,7 +210,9 @@ export function resolution(shape, size, built) {
  * [{th, t, depth}]. opts: { size }.
  * Returns { verts (flat xyz), faces: [{ v, n, c, dev, kind, seed, edge }], edgeOrbs, labels }.
  * kind is the stamped panel's index (or -1), seed the orb's index (or -1),
- * edge the edge orb's index (or -1).
+ * edge the edge orb's index (or -1). A stamped panel with hole set is
+ * worked out like any other (its edges are exact, and edge orbs keep to
+ * them) but leaves no face: there is no glass there.
  */
 export function buildMesh(shape, built, orbs, opts = {}) {
   const size = opts.size || 45;
@@ -458,16 +466,63 @@ export function buildMesh(shape, built, orbs, opts = {}) {
   const pid = (i, j) => j * W + (((i % W) + W) % W);
   const around = (i, j) => [...new Set([at(i - 1, j - 1), at(i, j - 1), at(i - 1, j), at(i, j)])];
   const corner = new Map(); // point id -> corner index
-  const cls = [], cq = [];
+  const cls = [], cq = [], pinned = [], pinNs = [];
+  // A hole's corners are corners of the panels round it, exactly where they
+  // are, so the hole keeps its shape even where no three panels meet: each
+  // goes to the nearest grid point on the hole's border. (Placed from the
+  // planes instead, a panel nearly parallel to the hole would drag it off.)
+  const pins = new Map(), pinNormal = new Map(); // point id -> position, shape normal there
+  built.forEach((B, k) => {
+    if (!B.hole) return;
+    for (const C of B.corners) {
+      const loc = shape.locate(C, B.th, B.t);
+      if (!loc || loc.t <= 0.5 / H || loc.t >= 1 - 0.5 / H) continue;
+      const i0 = Math.round((loc.th * W) / TAU), j0 = Math.round(loc.t * H);
+      // Where three panels (or a rim) already meet nearby, that is its corner.
+      let best = -1, bd = Infinity, met = false;
+      for (let dj = -3; dj <= 3; dj++) for (let di = -3; di <= 3; di++) {
+        const i = i0 + di, j = j0 + dj;
+        if (j < 0 || j > H) continue;
+        const ls = around(i, j);
+        if (!ls.includes(k) || ls.length < 2 || ls.includes(-1)) continue;
+        const d = dist(shape.point((i * TAU) / W, Math.min(1, Math.max(0, j / H))), C);
+        if (ls.length >= 3 && d < res * 0.8) met = true;
+        if (j < 1 || j > H - 1) continue;
+        if (d < bd) { bd = d; best = pid(i, j); }
+      }
+      if (!met && best >= 0 && !pins.has(best)) { pins.set(best, C); pinNormal.set(best, shape.frame(loc.th, loc.t).n); }
+    }
+  });
+  // Any other corner on a hole's border (away from the rims) goes onto the
+  // hole's outline too, at its nearest point (or the hole's corner, if near).
+  const onOutline = (B, p) => {
+    let best = null, bd = Infinity;
+    for (const C of B.corners) { const d = dist(C, p); if (d < res * 0.8 && d < bd) { bd = d; best = C; } }
+    if (best) return best;
+    B.corners.forEach((a, i) => {
+      const b = B.corners[(i + 1) % B.corners.length], u = sub(b, a), l2 = dot(u, u) || 1;
+      const q = add(a, mul(u, Math.max(0, Math.min(1, dot(sub(p, a), u) / l2))));
+      const d = dist(q, p);
+      if (d < bd) { bd = d; best = q; }
+    });
+    return best;
+  };
   const cornerAt = (i, j) => {
     const k = pid(i, j);
     if (corner.has(k)) return corner.get(k);
     const ls = around(i, j);
     let idx = -1;
-    if (ls.length >= 3 && !ls.includes(-1)) {
+    if ((ls.length >= 3 || (ls.length === 2 && pins.has(k))) && !ls.includes(-1)) {
       idx = cls.length;
       cls.push(ls);
-      cq.push(shape.point((i * TAU) / W, Math.min(1, Math.max(0, j / H))));
+      const th = (i * TAU) / W, t = Math.min(1, Math.max(0, j / H)), at0 = shape.point(th, t);
+      const h = ls.find((l) => l >= 0 && l < nd && built[l].hole);
+      if (pins.has(k)) {
+        cq.push(pins.get(k)); pinned.push(idx); pinNs.push(pinNormal.get(k));
+      } else if (h !== undefined && !ls.includes(-2) && !ls.includes(-3)) {
+        const q = onOutline(built[h], at0);
+        cq.push(q); pinned.push(idx); pinNs.push(shape.frame(th, t).n);
+      } else cq.push(at0);
     }
     corner.set(k, idx);
     return idx;
@@ -528,9 +583,32 @@ export function buildMesh(shape, built, orbs, opts = {}) {
   const Q = new Float64Array(nc * 3);
   cq.forEach((q, k) => Q.set(q, k * 3));
   const lamC = 0.002, reach = size * 1.0, TAU_REL = 0.002, TB = 0.01;
+  const isPinned = new Uint8Array(nc);
+  for (const k of pinned) { isPinned[k] = 1; X[k * 3] = cq[k][0]; X[k * 3 + 1] = cq[k][1]; X[k * 3 + 2] = cq[k][2]; }
+  // A hole has no glass, so its corners may move in or out (along the
+  // shape's normal) to suit the panels round them; never across.
+  const pinN = pinNs;
+  const holeL = (l) => l < nd && built[l].hole;
+  const placePinned = () => {
+    pinned.forEach((k, pi) => {
+      const m = pinN[pi];
+      let sum = 0, cnt = 0;
+      for (let q = CO[k]; q < CO[k + 1]; q++) {
+        const l = CL[q];
+        if (l >= nl || holeL(l)) continue;
+        const den = PN[l * 3] * m[0] + PN[l * 3 + 1] * m[1] + PN[l * 3 + 2] * m[2];
+        if (Math.abs(den) < 0.3) continue;
+        sum += (PD[l] - (PN[l * 3] * cq[k][0] + PN[l * 3 + 1] * cq[k][1] + PN[l * 3 + 2] * cq[k][2])) / den; cnt++;
+      }
+      const f = cnt ? Math.max(-size * 0.2, Math.min(size * 0.2, sum / cnt)) : 0;
+      for (let x = 0; x < 3; x++) X[k * 3 + x] = cq[k][x] + m[x] * f;
+    });
+  };
   const placeCorners = () => {
     let moved = 0;
+    placePinned();
     for (let k = 0; k < nc; k++) {
+      if (isPinned[k]) continue;
       const qx = Q[k * 3], qy = Q[k * 3 + 1], qz = Q[k * 3 + 2];
       let a00 = lamC, a01 = 0, a02 = 0, a11 = lamC, a12 = 0, a22 = lamC;
       let b0 = lamC * qx, b1 = lamC * qy, b2 = lamC * qz, wmin = Infinity;
@@ -629,7 +707,7 @@ export function buildMesh(shape, built, orbs, opts = {}) {
   for (const { l, v: v0 } of loops) {
     let v = v0.map((k) => target[k]);
     v = v.filter((x, i) => x !== v[(i + 1) % v.length]);
-    if (v.length < 3) continue;
+    if (v.length < 3 || (l < nd && built[l].hole)) continue;
     const pl = plane(l), src = l >= nl0 ? parts[l - nl0].from : l;
     const pts = v.map((k) => [X[k * 3], X[k * 3 + 1], X[k * 3 + 2]]);
     let nw = [0, 0, 0];

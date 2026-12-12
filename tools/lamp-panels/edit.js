@@ -97,7 +97,7 @@ const inside = (B, p, margin = 0) => {
  */
 export function stamp(design, shape, panel, opts) {
   const { sym = {}, size = 45, ring = false } = opts;
-  const extra = panel.depth ? { depth: panel.depth } : {};
+  const extra = { ...(panel.depth ? { depth: panel.depth } : {}), ...(panel.hole ? { hole: true } : {}), ...(panel.frozen ? { frozen: true } : {}) };
   const news = images(panel.th, sym).map((im) => ({ th: im.th, t: panel.t, ...extra, poly: im.mirror ? mirrorPoly(panel.poly) : panel.poly.map((q) => [...q]) }));
   let NB = news.map((p) => buildPanel(shape, p));
   // Copies that overlap each other meet halfway between their centres.
@@ -486,11 +486,34 @@ export function editPanel(design, shape, i, change, opts) {
   if (!P) return design;
   const drop = new Set(orbitOf(design, i, opts.sym));
   const rest = { shape: design.shape, panels: design.panels.filter((_, j) => !drop.has(j)), seeds: design.seeds };
-  const next = { th: P.th, t: P.t, poly: P.poly, depth: P.depth || 0, ...change };
+  // A frozen panel that is changed becomes an ordinary stamped one.
+  const next = { th: P.th, t: P.t, poly: P.poly, depth: P.depth || 0, ...(P.hole ? { hole: true } : {}), ...change };
   next.t = Math.min(0.999, Math.max(0.001, next.t));
   next.th = wrap(next.th);
   if (!next.depth) delete next.depth;
   return stamp(rest, shape, next, { ...opts, ring: false });
+}
+
+// Moves the corners of a counter-clockwise polygon that sit on the rim
+// outwards by m: along their other side where one side runs along the rim,
+// straight out where both do.
+function reachPastRim(poly, onRim, m) {
+  const n = poly.length;
+  if (!onRim.some(Boolean)) return poly;
+  const rimSide = (i) => onRim[i] && onRim[(i + 1) % n];
+  const out2 = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [dy / l, -dx / l]; };
+  return poly.map((p, i) => {
+    const before = rimSide((i + n - 1) % n), after = rimSide(i);
+    if (!before && !after) return p;
+    const prev = poly[(i + n - 1) % n], next = poly[(i + 1) % n];
+    if (before && after) {
+      const a = out2(prev, p), b = out2(p, next), l = Math.hypot(a[0] + b[0], a[1] + b[1]) || 1;
+      return [p[0] + ((a[0] + b[0]) / l) * m, p[1] + ((a[1] + b[1]) / l) * m];
+    }
+    // Carry on along the side that isn't on the rim.
+    const from = after ? prev : next, dx = p[0] - from[0], dy = p[1] - from[1], l = Math.hypot(dx, dy) || 1;
+    return [p[0] + (dx / l) * m, p[1] + (dy / l) * m];
+  });
 }
 
 /**
@@ -501,23 +524,63 @@ export function editPanel(design, shape, i, change, opts) {
 export function freezeSeed(design, shape, i, outline, opts) {
   const q = design.seeds[i];
   if (!q || outline.length < 3) return design;
-  const f = shape.frame(q.th, q.t);
+  // The panel keeps its plane: a stamped panel lies square to the shape at
+  // its middle, so the middle goes where the shape faces the same way, and
+  // its depth sets the plane's place.
+  let nw = [0, 0, 0];
+  outline.forEach((p, k) => { nw = add(nw, cross(p, outline[(k + 1) % outline.length])); });
+  let n = norm(nw);
+  if (dot(n, shape.frame(q.th, q.t).n) < 0) n = mul(n, -1);
+  let th = q.th, t = q.t, best = 1 - dot(shape.frame(th, t).n, n);
+  for (let step = 0.05; step > 1e-5; step /= 2) {
+    let better = true;
+    while (better) {
+      better = false;
+      for (const [a, b] of [[step, 0], [-step, 0], [0, step], [0, -step]]) {
+        const t2 = Math.min(0.999, Math.max(0.001, t + b)), e = 1 - dot(shape.frame(th + a, t2).n, n);
+        if (e < best - 1e-12) { best = e; th += a; t = t2; better = true; }
+      }
+    }
+  }
+  th = wrap(th);
+  const f = shape.frame(th, t);
   let poly = outline.map((p) => { const v = sub(p, f.p); return [dot(v, f.e1), dot(v, f.e2)]; });
-  if (polyArea(poly) < 0) poly = poly.reverse();
+  const flip = polyArea(poly) < 0;
+  if (flip) poly = poly.reverse();
   if (Math.abs(polyArea(poly)) < 20) return design;
   const reach = (opts.size || 45) * 0.3;
   const spots = images(q.th, opts.sym).map((im) => shape.point(im.th, q.t));
   const seeds = design.seeds.filter((s, j) => j !== i && !spots.some((p) => dist(shape.point(s.th, s.t), p) < reach));
-  const panel = { th: q.th, t: q.t, poly, ...(q.depth ? { depth: q.depth } : {}) };
-  const d = stamp({ shape: design.shape, panels: design.panels, seeds }, shape, panel, { ...opts, ring: false });
-  // Each edge of the new panel gets its own orb just outside (see mesh.js),
-  // about where the neighbour across it already is: that neighbour gives
-  // way to it, so the panels round it stay as they were.
-  const size = opts.size || 45;
-  const near = edgeOrbs(shape, d.panels.map((P) => buildPanel(shape, P)), size)
-    .filter((e) => spots.some((p) => dist(e.p, p) < size * 1.5));
-  d.seeds = d.seeds.filter((s) => s.fixed || !near.some((e) => dist(e.p, shape.point(s.th, s.t)) < size * 0.5));
-  return d;
+  // Frozen: no edge orbs of its own (see mesh.js), so the orbs round it
+  // keep their panels exactly as they were.
+  // Sides along the top or bottom rim reach past it, so the rim still cuts
+  // them where it did (a side is a chord; the rim between its ends curves).
+  const onRim = outline.map((p) => Math.abs(p[1] - shape.yAt(0)) < 0.3 || Math.abs(p[1] - shape.yAt(1)) < 0.3);
+  if (flip) onRim.reverse();
+  poly = reachPastRim(poly, onRim, (opts.size || 45) * 0.4);
+  const c = outline.reduce((acc, p) => add(acc, mul(p, 1 / outline.length)), [0, 0, 0]);
+  const depth = Math.max(-50, Math.min(50, dot(f.n, sub(c, buildPanel(shape, { th, t, poly }).c))));
+  const extra = { frozen: true, ...(Math.abs(depth) > 0.005 ? { depth } : {}) };
+  // Added as they are: nothing else is cut back, tidied or taken away.
+  const news = images(th, opts.sym).map((im) => ({ th: im.th, t, ...extra, poly: im.mirror ? mirrorPoly(poly) : poly.map((p) => [...p]) }));
+  return { shape: design.shape, panels: [...design.panels, ...news], seeds };
+}
+
+/**
+ * Removes seed i and its copies: the seed nearest each of its images (saved
+ * designs round angles, so copies match by place, not exactly).
+ */
+export function removeSeed(design, shape, i, sym, size = 45) {
+  const q = design.seeds[i];
+  if (!q) return design;
+  const drop = new Set([i]);
+  for (const im of images(q.th, sym)) {
+    const p = shape.point(im.th, q.t);
+    let best = -1, bd = size * 0.2;
+    design.seeds.forEach((s, j) => { const d = dist(shape.point(s.th, s.t), p); if (d < bd) { bd = d; best = j; } });
+    if (best >= 0) drop.add(best);
+  }
+  return { shape: design.shape, panels: design.panels, seeds: design.seeds.filter((_, j) => !drop.has(j)) };
 }
 
 /** Removes stamped panel i and its copies. */
@@ -656,7 +719,7 @@ export function compact(design) {
   const sh = design.shape;
   return {
     shape: sh && sh.sculpt ? { ...sh, sculpt: { ...sh.sculpt, d: sh.sculpt.d.map((v) => Math.round(v * 10) / 10) } } : sh,
-    panels: design.panels.map((p) => ({ th: r6(p.th), t: r6(p.t), ...(p.depth ? { depth: r2(p.depth) } : {}), poly: p.poly.map(([x, y]) => [r2(x), r2(y)]) })),
+    panels: design.panels.map((p) => ({ th: r6(p.th), t: r6(p.t), ...(p.depth ? { depth: r2(p.depth) } : {}), ...(p.hole ? { hole: true } : {}), ...(p.frozen ? { frozen: true } : {}), poly: p.poly.map(([x, y]) => [r2(x), r2(y)]) })),
     seeds: design.seeds.map((s) => ({ th: r6(s.th), t: r6(s.t), ...(s.fixed ? { fixed: true } : {}), ...(s.depth ? { depth: r2(s.depth) } : {}) })),
   };
 }
@@ -667,7 +730,7 @@ export function cleanDesign(src, fallbackShape) {
   const ok = src && typeof src === 'object';
   const panels = ok && Array.isArray(src.panels) ? src.panels.filter((p) => p && num(p.th) && num(p.t) && p.t >= 0 && p.t <= 1
     && Array.isArray(p.poly) && p.poly.length >= 3 && p.poly.length <= 64 && p.poly.every((q) => Array.isArray(q) && num(q[0]) && num(q[1])))
-    .map((p) => ({ th: p.th, t: p.t, poly: p.poly, ...(num(p.depth) && p.depth ? { depth: Math.max(-50, Math.min(50, p.depth)) } : {}) })) : [];
+    .map((p) => ({ th: p.th, t: p.t, poly: p.poly, ...(num(p.depth) && p.depth ? { depth: Math.max(-50, Math.min(50, p.depth)) } : {}), ...(p.hole === true ? { hole: true } : {}), ...(p.frozen === true ? { frozen: true } : {}) })) : [];
   const seeds = ok && Array.isArray(src.seeds) ? src.seeds.filter((s) => s && num(s.th) && num(s.t) && s.t >= 0 && s.t <= 1)
     .map((s) => ({ th: s.th, t: s.t, ...(s.fixed === true ? { fixed: true } : {}), ...(num(s.depth) && s.depth ? { depth: Math.max(-50, Math.min(50, s.depth)) } : {}) })) : [];
   return { shape: ok && src.shape && typeof src.shape === 'object' ? src.shape : fallbackShape, panels, seeds };
