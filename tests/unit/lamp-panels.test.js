@@ -478,3 +478,38 @@ test('the mesh is the same every time, and a small move makes a small change', (
   for (let k = 0; k < a.verts.length; k++) most = Math.max(most, Math.abs(a.verts[k] - c.verts[k]));
   assert.ok(most < 0.5, `moved ${most.toFixed(3)} mm`);
 });
+
+test('inside corners are cut round and the piece in the notch gives way', () => {
+  // An L-shaped piece with a square in its notch, flat on the table.
+  const P = [[0, 0], [20, 0], [20, 10], [10, 10], [10, 20], [0, 20], [20, 20]];
+  const verts = P.flatMap(([x, y]) => [x, y, 0]);
+  const face = (v) => {
+    const c = [0, 1, 2].map((k) => v.reduce((a, i) => a + verts[i * 3 + k], 0) / v.length);
+    return { v, n: [0, 0, 1], c, dev: 0, kind: -1, seed: 0, edge: -1 };
+  };
+  const mesh = { verts, faces: [face([0, 1, 2, 3, 4, 5]), face([3, 2, 6, 4])] };
+  const at = (piece, q) => {
+    const { c, e1, e2 } = piece.frame;
+    return [c[0] + e1[0] * q[0] + e2[0] * q[1], c[1] + e1[1] * q[0] + e2[1] * q[1]];
+  };
+  const segDist = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const s = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(p[0] - a[0] - dx * s, p[1] - a[1] - dy * s);
+  };
+  const glass = { thickness: 3, gap: 1, ref: 'inner', round: 4 };
+  const { pieces } = buildPattern(mesh, glass);
+  const [L, S] = pieces;
+  assert.ok(L.cut.length > 6, 'the inside corner became a curve');
+  assert.ok(S.cut.length > 4, 'the square point in the notch was rounded');
+  assert.deepEqual(L.warn, []);
+  assert.ok(Math.max(...angles(L.cut)) < 190, 'no sharp inside corner left');
+  // The gap stays even: every point of the square is about one gap from the L.
+  const Lw = L.cut.map((q) => at(L, q)), Sw = S.cut.map((q) => at(S, q));
+  const gapAt = (p) => Math.min(...Lw.map((a, i) => segDist(p, a, Lw[(i + 1) % Lw.length])));
+  const near = Sw.filter(([x, y]) => x < 14 && y < 14).map(gapAt);
+  assert.ok(near.length > 2);
+  for (const g of near) assert.ok(g > 0.9 && g < 1.3, `gap ${g.toFixed(2)} mm in the corner`);
+  // Sharp on request, and then flagged.
+  assert.ok(buildPattern(mesh, { ...glass, round: 0 }).pieces[0].warn.includes('corner'));
+});
