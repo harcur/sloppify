@@ -1,17 +1,15 @@
 // SPDX-FileCopyrightText: 2026 sloppify contributors
 // SPDX-License-Identifier: MIT
 
-// One full update: design and settings in, panel mesh and cutting pattern
-// out. The mesh is quick enough to redo on every pointer move; the pattern
-// can wait until editing pauses.
+// One full update: design and settings in, glass pieces and cutting pattern
+// out. Quick enough to redo on every pointer move.
 
-import { buildShape, buildPanel, dist } from './shape.js';
-import { buildMesh } from './mesh.js';
+import { buildShape, dist } from './shape.js';
+import { solveNet } from './solve.js';
 import { buildPattern } from './pattern.js';
 
 export function computeMesh(design, settings, shape = buildShape(design.shape)) {
-  const built = design.panels.map((p) => buildPanel(shape, p));
-  return buildMesh(shape, built, design.seeds, { size: settings.size });
+  return solveNet(design.net, shape);
 }
 
 // How far the panels stray from the shape: largest corner distance.
@@ -34,5 +32,5 @@ export function compute(design, settings) {
   const mesh = computeMesh(design, settings, shape);
   const pattern = buildPattern(mesh, settings.glass);
   pattern.totals.drift = drift(shape, mesh);
-  return { verts: mesh.verts, faces: mesh.faces, edgeOrbs: mesh.edgeOrbs, pattern };
+  return { verts: mesh.verts, faces: mesh.faces, pattern };
 }

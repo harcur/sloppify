@@ -14,7 +14,7 @@
 // settings { n, mirror }. No DOM access, so it runs under Node.
 
 import {
-  TAU, buildPanel, dot, sub, cross, norm, dist, add, mul, inPolygon, polyEdgeDistance, polyArea, clipPoly, shapeArea, wrap,
+  TAU, buildPanel, dot, sub, cross, norm, dist, add, mul, inPolygon, polyEdgeDistance, polyArea, clipPoly, wrap,
   SCULPT,
 } from './shape.js';
 import { edgeOrbs } from './mesh.js';
@@ -41,14 +41,6 @@ export function images(th, sym = {}) {
     if (sym.mirror) out.push({ th: wrap(-th + (TAU * k) / n), mirror: true });
   }
   return out.filter((a, i) => !out.slice(0, i).some((b) => Math.abs(Math.sin((a.th - b.th) / 2)) < 1e-7));
-}
-
-// Snaps th onto a mirror line when it's within tol (radians) of one.
-export function snapToMirror(th, sym, tol) {
-  if (!sym.mirror) return th;
-  const step = Math.PI / Math.max(1, sym.n | 0);
-  const k = Math.round(th / step);
-  return Math.abs(th - k * step) < tol ? wrap(k * step) : th;
 }
 
 // Cutting a panel back can leave a stub of an edge; a corner that close to
@@ -214,18 +206,6 @@ export function addSeed(design, shape, th, t, opts) {
     return ims.every((im) => dist(im.p, p) > size * (s.fixed ? 0.55 : 0.75));
   });
   d.seeds.push(...ims.map(({ th: a, t: b }) => ({ th: a, t: b, fixed: true })));
-  return d;
-}
-
-/** Removes stamped panels and seeds within radius of a point (and its copies). */
-export function erase(design, shape, th, t, radius, opts) {
-  const { sym = {} } = opts;
-  const d = copy(design);
-  for (const im of images(th, sym)) {
-    const p = shape.point(im.th, t);
-    d.panels = d.panels.filter((P) => { const B = buildPanel(shape, P); return !inside(B, p) && dist(B.c, p) > radius; });
-    d.seeds = d.seeds.filter((s) => dist(shape.point(s.th, s.t), p) > radius);
-  }
   return d;
 }
 
@@ -439,196 +419,6 @@ export function layout(design, shape, kind, opts) {
 
 // Editing a stamped panel -------------------------------------------------
 
-// Indices of panel i and its symmetric copies: same t, at one of its images.
-export function orbitOf(design, i, sym) {
-  const P = design.panels[i];
-  if (!P) return [];
-  const ims = images(P.th, sym);
-  return design.panels.map((Q, j) => j).filter((j) => {
-    const Q = design.panels[j];
-    return Math.abs(Q.t - P.t) < 1e-6 && Q.poly.length === P.poly.length && ims.some((im) => Math.abs(Math.sin((im.th - Q.th) / 2)) < 1e-6);
-  });
-}
-
-/** The stamped panel under a surface point, or -1. */
-export function panelAt(design, shape, th, t) {
-  const p = shape.point(th, t);
-  let best = -1, bd = Infinity;
-  design.panels.forEach((P, i) => {
-    const B = buildPanel(shape, P);
-    if (!inside(B, p, 2)) return;
-    const d = dist(B.c, p);
-    if (d < bd) { bd = d; best = i; }
-  });
-  return best;
-}
-
-/** The seed whose panel a surface point most likely belongs to (the nearest), or -1. */
-export function seedAt(design, shape, th, t) {
-  const p = shape.point(th, t), n = shape.frame(th, t).n;
-  let best = -1, bd = Infinity;
-  design.seeds.forEach((s, i) => {
-    const f = shape.frame(s.th, s.t);
-    if (dot(f.n, n) < 0.2) return;
-    const d = dist(f.p, p);
-    if (d < bd) { bd = d; best = i; }
-  });
-  return best;
-}
-
-/**
- * Changes stamped panel i (and its copies): change is { th, t, poly, depth },
- * any of them, in the terms of panel i. It's taken out and stamped again, so
- * it cuts back whatever it now overlaps.
- */
-export function editPanel(design, shape, i, change, opts) {
-  const P = design.panels[i];
-  if (!P) return design;
-  const drop = new Set(orbitOf(design, i, opts.sym));
-  const rest = { shape: design.shape, panels: design.panels.filter((_, j) => !drop.has(j)), seeds: design.seeds };
-  // A frozen panel that is changed becomes an ordinary stamped one.
-  const next = { th: P.th, t: P.t, poly: P.poly, depth: P.depth || 0, ...(P.hole ? { hole: true } : {}), ...change };
-  next.t = Math.min(0.999, Math.max(0.001, next.t));
-  next.th = wrap(next.th);
-  if (!next.depth) delete next.depth;
-  return stamp(rest, shape, next, { ...opts, ring: false });
-}
-
-// Moves the corners of a counter-clockwise polygon that sit on the rim
-// outwards by m: along their other side where one side runs along the rim,
-// straight out where both do.
-function reachPastRim(poly, onRim, m) {
-  const n = poly.length;
-  if (!onRim.some(Boolean)) return poly;
-  const rimSide = (i) => onRim[i] && onRim[(i + 1) % n];
-  const out2 = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [dy / l, -dx / l]; };
-  return poly.map((p, i) => {
-    const before = rimSide((i + n - 1) % n), after = rimSide(i);
-    if (!before && !after) return p;
-    const prev = poly[(i + n - 1) % n], next = poly[(i + 1) % n];
-    if (before && after) {
-      const a = out2(prev, p), b = out2(p, next), l = Math.hypot(a[0] + b[0], a[1] + b[1]) || 1;
-      return [p[0] + ((a[0] + b[0]) / l) * m, p[1] + ((a[1] + b[1]) / l) * m];
-    }
-    // Carry on along the side that isn't on the rim.
-    const from = after ? prev : next, dx = p[0] - from[0], dy = p[1] - from[1], l = Math.hypot(dx, dy) || 1;
-    return [p[0] + (dx / l) * m, p[1] + (dy / l) * m];
-  });
-}
-
-/**
- * Freezes seed i: its panel as it is now (outline, 3D points, from the last
- * panelizing) becomes a stamped panel, with its symmetric copies, so filling
- * never moves it again. The seed and its copies go.
- */
-export function freezeSeed(design, shape, i, outline, opts) {
-  const q = design.seeds[i];
-  if (!q || outline.length < 3) return design;
-  // The panel keeps its plane: a stamped panel lies square to the shape at
-  // its middle, so the middle goes where the shape faces the same way, and
-  // its depth sets the plane's place.
-  let nw = [0, 0, 0];
-  outline.forEach((p, k) => { nw = add(nw, cross(p, outline[(k + 1) % outline.length])); });
-  let n = norm(nw);
-  if (dot(n, shape.frame(q.th, q.t).n) < 0) n = mul(n, -1);
-  let th = q.th, t = q.t, best = 1 - dot(shape.frame(th, t).n, n);
-  for (let step = 0.05; step > 1e-5; step /= 2) {
-    let better = true;
-    while (better) {
-      better = false;
-      for (const [a, b] of [[step, 0], [-step, 0], [0, step], [0, -step]]) {
-        const t2 = Math.min(0.999, Math.max(0.001, t + b)), e = 1 - dot(shape.frame(th + a, t2).n, n);
-        if (e < best - 1e-12) { best = e; th += a; t = t2; better = true; }
-      }
-    }
-  }
-  th = wrap(th);
-  const f = shape.frame(th, t);
-  let poly = outline.map((p) => { const v = sub(p, f.p); return [dot(v, f.e1), dot(v, f.e2)]; });
-  const flip = polyArea(poly) < 0;
-  if (flip) poly = poly.reverse();
-  if (Math.abs(polyArea(poly)) < 20) return design;
-  const reach = (opts.size || 45) * 0.3;
-  const spots = images(q.th, opts.sym).map((im) => shape.point(im.th, q.t));
-  const seeds = design.seeds.filter((s, j) => j !== i && !spots.some((p) => dist(shape.point(s.th, s.t), p) < reach));
-  // Frozen: no edge orbs of its own (see mesh.js), so the orbs round it
-  // keep their panels exactly as they were.
-  // Sides along the top or bottom rim reach past it, so the rim still cuts
-  // them where it did (a side is a chord; the rim between its ends curves).
-  const onRim = outline.map((p) => Math.abs(p[1] - shape.yAt(0)) < 0.3 || Math.abs(p[1] - shape.yAt(1)) < 0.3);
-  if (flip) onRim.reverse();
-  poly = reachPastRim(poly, onRim, (opts.size || 45) * 0.4);
-  const c = outline.reduce((acc, p) => add(acc, mul(p, 1 / outline.length)), [0, 0, 0]);
-  const depth = Math.max(-50, Math.min(50, dot(f.n, sub(c, buildPanel(shape, { th, t, poly }).c))));
-  const extra = { frozen: true, ...(Math.abs(depth) > 0.005 ? { depth } : {}) };
-  // Added as they are: nothing else is cut back, tidied or taken away.
-  const news = images(th, opts.sym).map((im) => ({ th: im.th, t, ...extra, poly: im.mirror ? mirrorPoly(poly) : poly.map((p) => [...p]) }));
-  return { shape: design.shape, panels: [...design.panels, ...news], seeds };
-}
-
-/**
- * Removes seed i and its copies: the seed nearest each of its images (saved
- * designs round angles, so copies match by place, not exactly).
- */
-export function removeSeed(design, shape, i, sym, size = 45) {
-  const q = design.seeds[i];
-  if (!q) return design;
-  const drop = new Set([i]);
-  for (const im of images(q.th, sym)) {
-    const p = shape.point(im.th, q.t);
-    let best = -1, bd = size * 0.2;
-    design.seeds.forEach((s, j) => { const d = dist(shape.point(s.th, s.t), p); if (d < bd) { bd = d; best = j; } });
-    if (best >= 0) drop.add(best);
-  }
-  return { shape: design.shape, panels: design.panels, seeds: design.seeds.filter((_, j) => !drop.has(j)) };
-}
-
-/** Removes stamped panel i and its copies. */
-export function removePanel(design, i, sym) {
-  const drop = new Set(orbitOf(design, i, sym));
-  return { shape: design.shape, panels: design.panels.filter((_, j) => !drop.has(j)), seeds: design.seeds };
-}
-
-/** Moves seed i (and its copies) to (th, t); it becomes a panel placed by hand. */
-export function moveSeed(design, shape, i, th, t, opts) {
-  const s = design.seeds[i];
-  if (!s) return design;
-  const ims = images(s.th, opts.sym);
-  const d = copy(design);
-  d.seeds = d.seeds.filter((q) => !(Math.abs(q.t - s.t) < 1e-9 && ims.some((im) => Math.abs(Math.sin((im.th - q.th) / 2)) < 1e-7)));
-  return addSeed(d, shape, wrap(th), Math.min(0.999, Math.max(0.001, t)), opts);
-}
-
-/**
- * Moves or pushes an orb and its symmetric copies: change { th, t } and/or
- * { depth } (mm, out along the normal; negative is in). Unlike addSeed it
- * leaves the other orbs alone, so dragging past them is harmless. The orb
- * becomes fixed: filling won't move it again.
- */
-export function editSeed(design, i, change, opts) {
-  const s = design.seeds[i];
-  if (!s) return design;
-  const { sym = {} } = opts;
-  const old = images(s.th, sym);
-  const same = (q, im) => Math.abs(q.t - s.t) < 1e-9 && Math.abs(Math.sin((im.th - q.th) / 2)) < 1e-7;
-  const th = wrap(change.th ?? s.th), t = Math.min(0.999, Math.max(0.001, change.t ?? s.t));
-  const depth = Math.max(-50, Math.min(50, change.depth ?? s.depth ?? 0));
-  const next = images(th, sym);
-  const extra = depth ? { depth } : {};
-  const d = copy(design);
-  if (next.length === old.length) {
-    // Each copy moves to the matching copy of the new place.
-    d.seeds = d.seeds.map((q) => {
-      const k = old.findIndex((im) => same(q, im));
-      return k < 0 ? q : { th: next[k].th, t, fixed: true, ...extra };
-    });
-  } else {
-    d.seeds = d.seeds.filter((q) => !old.some((im) => same(q, im)));
-    d.seeds.push(...next.map((im) => ({ th: im.th, t, fixed: true, ...extra })));
-  }
-  return d;
-}
-
 /**
  * One dab of the sculpting brush at (th, t) and its symmetric copies: returns
  * the profile with its sculpt grid changed. brush: { radius (mm), strength
@@ -665,69 +455,6 @@ export function sculptDab(profile, shape, th, t, brush, sym) {
   const out = { ...profile, sculpt: { w, h, d } };
   if (!d.some((v) => v !== 0)) delete out.sculpt;
   return out;
-}
-
-// Polygon helpers for reshaping.
-export const rotatePoly = (poly, a) => poly.map(([x, y]) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)]);
-export const scalePoly = (poly, f) => poly.map(([x, y]) => [x * f, y * f]);
-
-/** The convex hull of points, counter-clockwise. */
-export function hull(pts) {
-  const p = pts.map((q) => [...q]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  if (p.length < 3) return p;
-  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lo = [], up = [];
-  for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
-  for (const q of p.slice().reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
-  return lo.slice(0, -1).concat(up.slice(0, -1));
-}
-
-// A smooth closed curve through the corners of a polygon (centripetal-free
-// Catmull-Rom), as short straight pieces about `step` long.
-export function smoothPoly(poly, step) {
-  const n = poly.length, out = [];
-  for (let i = 0; i < n; i++) {
-    const p0 = poly[(i + n - 1) % n], p1 = poly[i], p2 = poly[(i + 1) % n], p3 = poly[(i + 2) % n];
-    const k = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / step));
-    for (let s = 0; s < k; s++) {
-      const u = s / k, u2 = u * u, u3 = u2 * u;
-      const f = (a, b, c, d) => 0.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u2 + (3 * b - a - 3 * c + d) * u3);
-      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
-    }
-  }
-  return out;
-}
-
-/**
- * A panel drawn as corners on the surface ({th, t} points): the outline in
- * the tangent plane at their middle, counter-clockwise, or null if it's too
- * small or folds over itself. With smooth, a curve through the corners.
- */
-export function drawnPanel(shape, pts, smooth = false, step = 7.2) {
-  if (pts.length < 3) return null;
-  const P = pts.map((q) => shape.point(q.th, q.t));
-  const c = P.reduce((a, p) => add(a, mul(p, 1 / P.length)), [0, 0, 0]);
-  const loc = shape.locate(c, pts[0].th, pts.reduce((a, q) => a + q.t, 0) / pts.length);
-  if (!loc) return null;
-  const f = shape.frame(loc.th, loc.t);
-  let poly = P.map((p) => { const v = sub(p, f.p); return [dot(v, f.e1), dot(v, f.e2)]; });
-  // An outline that crosses itself becomes its hull.
-  const cross2 = (p1, p2, p3, p4) => {
-    const d = (a1, b1, c1) => (b1[0] - a1[0]) * (c1[1] - a1[1]) - (b1[1] - a1[1]) * (c1[0] - a1[0]);
-    return d(p1, p2, p3) * d(p1, p2, p4) < 0 && d(p3, p4, p1) * d(p3, p4, p2) < 0;
-  };
-  const m = poly.length;
-  let crossed = false;
-  for (let i = 0; i < m && !crossed; i++) for (let j = i + 2; j < m; j++) {
-    if (i === 0 && j === m - 1) continue;
-    if (cross2(poly[i], poly[(i + 1) % m], poly[j], poly[(j + 1) % m])) { crossed = true; break; }
-  }
-  if (crossed) poly = hull(poly);
-  if (smooth && poly.length >= 3) poly = smoothPoly(poly, step);
-  const a = polyArea(poly);
-  if (poly.length < 3 || Math.abs(a) < 20) return null;
-  if (a < 0) poly = poly.reverse();
-  return { th: loc.th, t: loc.t, poly };
 }
 
 // Rounds a design for saving: angles to 1e-6, millimetres to 0.01.

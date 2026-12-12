@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: 2026 sloppify contributors
+// SPDX-License-Identifier: MIT
+
+// Lead lines: the network of nodes and lines the pieces are cut from.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PRESETS, buildShape, cleanProfile, regularPolygon, wrap } from '../../tools/lamp-panels/shape.js';
+import * as N from '../../tools/lamp-panels/net.js';
+import { solveNet } from '../../tools/lamp-panels/solve.js';
+import { layoutNet, netFromDesign } from '../../tools/lamp-panels/convert.js';
+import { compute } from '../../tools/lamp-panels/compute.js';
+import * as E from '../../tools/lamp-panels/edit.js';
+
+const SIZE = 45;
+const SYM = { n: 6, mirror: true };
+const opts = { sym: SYM, size: SIZE };
+const GLASS = { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 };
+
+const cache = new Map();
+function start(preset = 'dome', kind = 'rows') {
+  const k = `${preset}/${kind}`;
+  if (!cache.has(k)) {
+    const profile = cleanProfile(PRESETS[preset]), shape = cache.get(preset)?.shape || buildShape(profile);
+    const net = layoutNet(shape, profile, kind, opts);
+    if (!cache.has(preset)) {
+      shape.band = N.faces(net, shape).reduce((x, f) => x + f.area, 0);
+      cache.set(preset, { shape });
+    }
+    cache.set(k, { profile, shape, net });
+  }
+  return cache.get(k);
+}
+
+// Lines that cross each other (not at a shared node).
+function crossings(net, shape) {
+  const o = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  let n = 0;
+  net.edges.forEach((e, k) => {
+    const m = N.metric(shape, net.nodes[e.a]), [P, Q] = m.seg(net.nodes[e.a], net.nodes[e.b]);
+    net.edges.forEach((f, j) => {
+      if (j <= k || f.a === e.a || f.a === e.b || f.b === e.a || f.b === e.b) return;
+      const [a, b] = m.seg(net.nodes[f.a], net.nodes[f.b]);
+      if (o(P, Q, a) * o(P, Q, b) < -1e-9 && o(a, b, P) * o(a, b, Q) < -1e-9) n++;
+    });
+  });
+  return n;
+}
+// A sound network: no crossings, no loose ends, no repeated lines, and the
+// pieces cover the shade between the rims exactly once.
+function checkSound(net, shape, label = '') {
+  assert.equal(crossings(net, shape), 0, `${label}: lines cross`);
+  const deg = net.nodes.map(() => 0), seen = new Set();
+  for (const e of net.edges) {
+    deg[e.a]++; deg[e.b]++;
+    const k = e.a < e.b ? `${e.a},${e.b}` : `${e.b},${e.a}`;
+    assert.ok(!seen.has(k), `${label}: a line twice`);
+    seen.add(k);
+  }
+  net.nodes.forEach((q, i) => { if (q.rim < 0) assert.ok(deg[i] >= 2, `${label}: a loose end`); });
+  const F = N.faces(net, shape), area = F.reduce((a, f) => a + f.area, 0);
+  // The same area as the plain layout on this shade (holes included).
+  const band = bandArea(shape);
+  assert.ok(Math.abs(area - band) / band < 0.015, `${label}: pieces cover ${area.toFixed(0)} of ${band.toFixed(0)} mm²`);
+  for (const f of F) assert.equal(new Set(f.v).size, f.v.length, `${label}: a piece runs through a node twice`);
+}
+// What a layout of the same shade covers.
+const bandArea = (shape) => shape.band;
+// Every node's copies are nodes too.
+function checkSymmetric(net, label) {
+  for (const q of net.nodes) for (const g of N.transforms(SYM)) assert.ok(N.nodeAt(net, g.f(q), 1e-6) >= 0, `${label}: copies differ`);
+}
+const pieces = (net, shape) => N.faces(net, shape).length;
+
+test('every layout on every preset gives sound lines and nearly flat pieces', () => {
+  for (const preset of Object.keys(PRESETS)) {
+    for (const kind of ['rows', 'organic']) {
+      const { shape, net } = start(preset, kind);
+      checkSound(net, shape, `${preset} ${kind}`);
+      assert.ok(pieces(net, shape) > 20);
+      const m = solveNet(net, shape);
+      assert.ok(m.maxDev < 3, `${preset} ${kind}: ${m.maxDev.toFixed(2)} mm out of flat`);
+    }
+  }
+  assert.ok(solveNet(start().net, start().shape).maxDev < 0.5, 'a dome in rows is flat');
+});
+
+test('the 3D result is the same every time, and a small move gives a small change', () => {
+  const { shape, net } = start();
+  const a = solveNet(net, shape), b = solveNet(net, shape);
+  assert.deepEqual([...a.verts], [...b.verts]);
+  const i = net.nodes.findIndex((q) => q.rim < 0 && q.t > 0.4);
+  const moved = N.moveNodes(net, shape, [[i, { th: net.nodes[i].th + 0.002, t: net.nodes[i].t }]]);
+  assert.equal(moved.f, 1);
+  const c = solveNet(moved.net, shape);
+  let most = 0;
+  for (let k = 0; k < a.verts.length; k++) most = Math.max(most, Math.abs(a.verts[k] - c.verts[k]));
+  assert.ok(most < 2, `moved ${most.toFixed(2)} mm`);
+});
+
+// The drag benchmark: random drags, near and far, of nodes, lines and
+// pieces with their copies, never change which pieces there are and never
+// leave lines crossing or pieces with needle corners.
+test('dragging never changes the pieces or makes bad ones', () => {
+  for (const preset of ['dome', 'drum', 'bell']) {
+    const { shape } = start(preset, 'organic');
+    let net = start(preset, 'organic').net;
+    const before = pieces(net, shape);
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let step = 0; step < 40; step++) {
+      const i = Math.floor(rnd() * net.nodes.length), q = net.nodes[i];
+      const far = step % 4 === 0 ? 0.3 : 0.05;
+      const target = { th: wrap(q.th + (rnd() - 0.5) * far), t: q.t + (rnd() - 0.5) * far };
+      const moves = new Map();
+      for (const [j, p] of N.dragTargets(net, i, target, SYM)) moves.set(j, p);
+      net = N.moveNodes(net, shape, [...moves]).net;
+      assert.equal(pieces(net, shape), before, `${preset}: pieces changed at step ${step}`);
+    }
+    checkSound(net, shape, `${preset} after dragging`);
+    const m = solveNet(net, shape);
+    assert.equal(m.faces.length, before);
+    // No needle points or tight inside corners where there were none.
+    const bad = (n) => compute({ shape: PRESETS[preset], net: n }, { glass: GLASS }).pattern.pieces.filter((p) => p.warn.some((w) => w === 'sharp' || w === 'corner')).length;
+    assert.ok(bad(net) <= bad(start(preset, 'organic').net), `${preset}: ${bad(net)} pieces with bad corners`);
+  }
+});
+
+test('a move stops short where lines would cross', () => {
+  const { shape, net } = start();
+  const i = net.nodes.findIndex((q) => q.rim < 0 && q.t > 0.4 && q.t < 0.6);
+  // Far across the lamp: through many lines.
+  const r = N.moveNodes(net, shape, [[i, { th: net.nodes[i].th + 1.2, t: net.nodes[i].t }]]);
+  assert.ok(r.f < 0.5, `got ${r.f} of the way`);
+  assert.equal(crossings(r.net, shape), 0);
+  assert.equal(pieces(r.net, shape), pieces(net, shape));
+});
+
+test('a line drawn across pieces splits them, copies and all; a loose one is dropped', () => {
+  const { shape, net } = start();
+  const n0 = pieces(net, shape);
+  const across = N.addLines(net, shape, [{ th: 0.15, t: 0.05 }, { th: 0.2, t: 0.95 }], { sym: SYM });
+  checkSound(across, shape, 'line');
+  checkSymmetric(across, 'line');
+  assert.ok(pieces(across, shape) >= n0 + 24, `${pieces(across, shape)} from ${n0}`);
+  // Starts and ends inside one piece: nothing changes.
+  const F = N.faces(net, shape), c = N.insidePoint(net, shape, 10);
+  const loose = N.addLines(net, shape, [c, { th: c.th + 0.001, t: c.t + 0.001 }], { sym: SYM });
+  assert.equal(pieces(loose, shape), n0);
+  assert.equal(loose.edges.length, net.edges.length);
+  assert.ok(F.length);
+});
+
+test('a stamp becomes a piece of its own in every copy, and can be a hole', () => {
+  const { shape, net } = start();
+  const at = { th: 0.3, t: 0.5 }, R = shape.radius(at.th, at.t);
+  const outline = regularPolygon(6, 50).map(([x, y]) => ({ th: wrap(at.th + x / R), t: at.t + y / shape.L }));
+  const st = N.stampOutline(net, shape, outline, { sym: SYM, minArea: 0.06 * SIZE * SIZE });
+  checkSound(st, shape, 'stamp');
+  checkSymmetric(st, 'stamp');
+  const f = N.faceAt(st, shape, at);
+  assert.ok(f >= 0);
+  assert.equal(N.faces(st, shape)[f].v.length >= 6, true);
+  const hole = N.stampOutline(net, shape, outline, { sym: SYM, hole: true });
+  assert.equal(N.holeFaces(hole, shape).size, 12, 'six turns, mirrored');
+  assert.equal(solveNet(hole, shape).faces.length, pieces(hole, shape) - 12, 'holes have no glass');
+  // And back to glass.
+  const glass = N.setHole(hole, shape, N.faceAt(hole, shape, at), false, SYM);
+  assert.equal(N.holeFaces(glass, shape).size, 0);
+});
+
+test('filling a piece cuts it into smaller ones, the same every time, in every copy', () => {
+  const { shape, net } = start();
+  const at = { th: 0.3, t: 0.5 }, R = shape.radius(at.th, at.t);
+  const big = N.stampOutline(net, shape, regularPolygon(6, 120).map(([x, y]) => ({ th: wrap(at.th + x / R), t: at.t + y / shape.L })), { sym: SYM });
+  const fi = N.faceAt(big, shape, at), n0 = pieces(big, shape);
+  const a = N.fillFace(big, shape, fi, 30, SYM), b = N.fillFace(big, shape, fi, 30, SYM);
+  assert.deepEqual(N.compactNet(a), N.compactNet(b));
+  checkSound(a, shape, 'fill');
+  checkSymmetric(a, 'fill');
+  // A piece on a mirror line fills mirror-alike.
+  const across = N.eraseAt(net, shape, { th: 0, t: 0.5 }, 35, SYM);
+  const mid = N.fillFace(across, shape, N.faceAt(across, shape, { th: 0, t: 0.5 }), 20, SYM);
+  checkSound(mid, shape, 'fill on the mirror line');
+  checkSymmetric(mid, 'fill on the mirror line');
+  const added = pieces(a, shape) - n0;
+  assert.ok(added >= 24 && added % 6 === 0, `${added} pieces added`);
+  assert.equal(N.fillFace(big, shape, fi, 400, SYM), big, 'too big a size changes nothing');
+});
+
+test('lines and nodes can be taken away; the rims stay', () => {
+  const { shape, net } = start();
+  const n0 = pieces(net, shape);
+  const inner = net.edges.findIndex((e) => net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0);
+  const less = N.removeLines(net, shape, [inner], SYM);
+  checkSound(less, shape, 'remove line');
+  assert.ok(pieces(less, shape) < n0);
+  const node = net.nodes.findIndex((q) => q.rim < 0 && q.t > 0.5);
+  const fewer = N.removeNodes(net, shape, [node], SYM);
+  checkSound(fewer, shape, 'remove node');
+  const rim = net.edges.findIndex((e) => net.nodes[e.a].rim === 0 && net.nodes[e.b].rim === 0);
+  assert.equal(N.removeLines(net, shape, [rim], SYM).edges.length, net.edges.length, 'a rim line stays');
+  const erased = N.eraseAt(net, shape, { th: 0.3, t: 0.5 }, 20, SYM);
+  checkSound(erased, shape, 'erase');
+  checkSymmetric(erased, 'erase');
+  assert.ok(pieces(erased, shape) < n0);
+});
+
+test('a line can be split and curved, copies and all, and evened out', () => {
+  const { shape, net } = start();
+  const k = net.edges.findIndex((e) => net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0 && net.nodes[e.a].t > 0.4);
+  const split = N.splitLines(net, shape, [k], SYM);
+  assert.ok(split.nodes.length >= net.nodes.length + 6);
+  checkSound(split, shape, 'split');
+  const curved = N.curveLines(net, shape, [k], SYM, 0.15);
+  assert.ok(curved.nodes.length > net.nodes.length);
+  assert.equal(pieces(curved, shape), pieces(net, shape), 'curving keeps the pieces');
+  checkSound(curved, shape, 'curve');
+  const relaxed = N.relax(curved, shape, null, SYM);
+  checkSound(relaxed, shape, 'relax');
+  assert.equal(pieces(relaxed, shape), pieces(curved, shape));
+});
+
+test('a smooth path passes through its points', () => {
+  const { shape } = start();
+  const pts = [{ th: 0.1, t: 0.2 }, { th: 0.3, t: 0.4 }, { th: 0.2, t: 0.7 }];
+  const P = N.smoothPath(shape, pts, false, 4);
+  assert.ok(P.length > 10);
+  assert.deepEqual(P[0], pts[0]);
+  assert.deepEqual(P[P.length - 1], pts[2]);
+  assert.ok(P.some((q) => Math.abs(q.th - 0.3) < 0.01 && Math.abs(q.t - 0.4) < 0.01), 'through the middle point');
+});
+
+test('saved lines are rounded, checked, and come back the same', () => {
+  const { shape, net } = start();
+  const pushed = { ...net, nodes: net.nodes.map((q, i) => (i === 5 ? { ...q, d: 2.5 } : q)) };
+  const back = N.cleanNet(JSON.parse(JSON.stringify(N.compactNet(pushed))));
+  assert.equal(back.nodes.length, net.nodes.length);
+  assert.equal(back.edges.length, net.edges.length);
+  assert.equal(back.nodes[5].d, 2.5);
+  assert.equal(pieces(back, shape), pieces(net, shape));
+  assert.equal(N.cleanNet(null), null);
+  assert.equal(N.cleanNet({ nodes: [[0, 2, -1]], edges: [] }), null, 'a node off the shade');
+  assert.equal(N.cleanNet({ nodes: [[0, 0.5, -1], [1, 0.5, -1]], edges: [[0, 7]] }).edges.length, 0, 'a line to nowhere goes');
+});
+
+test('designs saved before lead lines turn into sound lines', () => {
+  const { shape } = start();
+  let d = { shape: PRESETS.dome, panels: [], seeds: [] };
+  d = E.stamp(d, shape, { th: 0.18, t: 0.55, poly: regularPolygon(8, 50) }, opts);
+  d = E.stamp(d, shape, { th: 0.25, t: 0.75, poly: regularPolygon(5, 40), hole: true }, opts);
+  d = E.fill(d, shape, opts);
+  const net = netFromDesign(E.compact(d), shape, opts);
+  checkSound(net, shape, 'converted');
+  assert.equal(N.holeFaces(net, shape).size, 12, 'the holes come along');
+  const out = compute({ shape: PRESETS.dome, net }, { size: SIZE, sym: SYM, glass: GLASS });
+  assert.ok(out.pattern.totals.flat < 2, `${out.pattern.totals.flat.toFixed(2)} mm out of flat`);
+});
