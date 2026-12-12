@@ -1,0 +1,228 @@
+/* SPDX-FileCopyrightText: 2026 sloppify contributors
+   SPDX-License-Identifier: MIT */
+
+/* Colours of the 3D view (on body, so the options sheet gets them too). Glass is neutral; stamped panels carry a tint of
+   the tool accent so they can be told apart (they're also listed as such).
+   The gaps between pieces, where the lead or foil goes, are amber. */
+body {
+  --lp-bg: var(--surface);
+  --lp-glass: #E2E4E6;
+  --lp-back: #8E9194;
+  --lp-stamp: #BDD2E8;
+  --lp-lead: #202020;
+  --lp-wire: #9A9A96;
+  --lp-edge: #767676;
+  --lp-gap: #C77800;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) body {
+    --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238;
+  }
+}
+:root[data-theme="dark"] body {
+  --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238;
+}
+
+.lp-intro { margin-top: 16px; }
+
+/* Editor first: the side panel with the tools, then the view filling the rest. */
+.lp-main [hidden] { display: none !important; }
+.lp { display: grid; gap: 16px; }
+.lp-state { margin: 0 0 8px; font-family: var(--mono); font-size: 14px; min-height: 1.5em; }
+.lp-stage { min-width: 0; }
+.lp-canvas-wrap { position: relative; height: min(70vh, 640px); min-height: 280px; }
+.lp-canvas {
+  display: block; width: 100%; height: 100%;
+  border: 1px solid var(--lp-edge);
+  touch-action: none; cursor: crosshair;
+}
+.lp-canvas[data-tool="select"] { cursor: default; }
+.lp-canvas:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.lp-view-help { margin-top: 8px; }
+
+/* Tools: icons with short captions, like a design tool's toolbar. */
+.lp-tools { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--lp-edge); background: var(--surface); }
+.lp-tool {
+  min-width: 0; min-height: 52px; padding: 4px 2px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 0; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; color: var(--text);
+}
+.lp-tool:nth-child(5n) { border-right: 0; }
+.lp-ico { width: 22px; height: 22px; }
+.lp-cap { font-size: 11px; line-height: 1.2; white-space: nowrap; }
+.lp-tool[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+.lp-tool:disabled { color: var(--muted); cursor: default; }
+.lp-tool:focus-visible { outline-offset: -4px; }
+.lp-tool[aria-pressed="true"]:focus-visible { outline-color: var(--surface); }
+.lp-mob { display: none; }
+.lp-tool { -webkit-touch-callout: none; user-select: none; touch-action: manipulation; }
+.lp-pop {
+  position: fixed; z-index: 20;
+  left: max(8px, env(safe-area-inset-left, 0px)); right: max(8px, env(safe-area-inset-right, 0px));
+  bottom: calc(61px + env(safe-area-inset-bottom, 0px));
+  max-height: 60vh; max-height: 60dvh; overflow: auto;
+  padding: 4px 12px 8px; background: var(--surface); border: 1px solid var(--text);
+}
+.lp-pop:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.lp-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lp-pop-title { margin: 0; font-size: 15px; }
+.lp-pop-close { width: 44px; height: 44px; margin-right: -10px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--text); }
+.lp-pop .lp-help { display: none; }
+.lp-pop.lp-pop-plain .lp-help { display: block; }
+.lp-pop .lp-buttons { margin: 6px 0 2px; }
+.lp-tool-opts { padding: 12px 0 4px; border-bottom: 1px solid var(--line); }
+.lp-tool-title { margin: 0 0 4px; }
+.lp-keys-btn { display: inline-flex; align-items: center; gap: 8px; margin-top: 16px; padding: 0 14px; font-size: 14px; }
+.lp-keys-btn .lp-ico { width: 18px; height: 18px; }
+.lp-keys { width: min(560px, calc(100% - 32px)); }
+.lp-keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 16px; font-size: 14px; }
+.lp-keys-list dt { font-family: var(--mono); }
+.lp-keys-list dd { margin: 0; color: var(--muted); }
+
+/* The selected panel's toolbar, over the view. */
+.lp-ctx {
+  position: absolute; left: 8px; top: 8px; right: 8px; z-index: 2;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px; width: max-content; max-width: calc(100% - 16px);
+  padding: 3px; background: var(--surface); border: 1px solid var(--text);
+}
+.lp-ctx-info { padding: 0 8px; font-family: var(--mono); font-size: 13px; }
+.lp-ctx-btn { width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--text); }
+.lp-ctx-btn:hover { background: var(--bg); }
+.lp-ctx-btn:disabled { color: var(--muted); cursor: default; }
+.lp-ctx-btn .lp-ico { width: 20px; height: 20px; }
+.lp-ctx-btn:focus-visible { outline-offset: -3px; }
+.lp-ctx-btn[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+.lp-ctx-btn[aria-pressed="true"]:focus-visible { outline-color: var(--surface); }
+
+/* Settings */
+.lp-side { min-width: 0; }
+.lp-settings { margin-top: 8px; }
+.lp-tablist { display: flex; border-bottom: 1px solid var(--line); }
+.lp-tab {
+  flex: 1; min-height: 44px; padding: 0 12px;
+  border: 0; border-bottom: 2px solid transparent; background: transparent;
+  font-family: var(--mono); font-size: 15px; color: var(--muted);
+}
+.lp-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--text); }
+.lp-tab:focus-visible { outline-offset: -4px; }
+.lp-tabpanel { padding-top: 8px; }
+.lp-tabpanel:focus-visible { outline-offset: 4px; }
+
+.lp-group { margin: 0; padding: 12px 0 16px; border: 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.lp-group legend, .lp-radios legend { padding: 0; font-family: var(--mono); font-size: 15px; }
+.lp-group legend { float: left; width: 100%; margin-bottom: 4px; }
+.lp-group legend + * { clear: both; }
+.lp-radios { margin: 8px 0 0; padding: 0; border: 0; min-width: 0; }
+.lp-radios legend { font-size: 14px; font-family: var(--sans); margin-bottom: 4px; }
+.lp-help { margin: 4px 0 8px; font-size: 13px; color: var(--muted); max-width: 60ch; }
+.lp-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0 12px; }
+.lp-field { margin: 6px 0; min-width: 0; }
+.lp-field label { display: block; font-size: 14px; margin-bottom: 2px; }
+.lp-field input, .lp-field select {
+  width: 100%; min-height: 44px; padding: 0 10px;
+  border: 1px solid var(--lp-edge); border-radius: 0; background: var(--surface); color: var(--text);
+  font: inherit;
+}
+.lp-field .lp-help { margin-top: 4px; }
+.lp-check { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+.lp-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--text); flex: none; }
+.lp-check label { font-size: 15px; }
+.lp-slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.lp-slider-head label { margin: 0; }
+.lp-slider-value { font-family: var(--mono); font-size: 13px; color: var(--muted); white-space: nowrap; }
+.lp-field input[type="range"] { min-height: 36px; padding: 0; border: 0; background: transparent; accent-color: var(--text); }
+.lp-seg { margin: 8px 0 4px; padding: 0; border: 0; min-width: 0; }
+.lp-seg legend { padding: 0; margin-bottom: 4px; font-size: 14px; }
+.lp-seg-row { display: flex; border: 1px solid var(--lp-edge); }
+.lp-seg-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.lp-seg-label {
+  flex: 1 1 0; min-width: 0; min-height: 40px; display: flex; align-items: center; justify-content: center;
+  padding: 0 4px; font-size: 14px; border-right: 1px solid var(--line); cursor: pointer; user-select: none;
+}
+.lp-seg-label:last-child { border-right: 0; }
+.lp-seg-input:checked + .lp-seg-label { background: var(--text); color: var(--surface); }
+.lp-seg-input:focus-visible + .lp-seg-label { outline: 2px solid var(--text); outline-offset: -4px; }
+.lp-seg-input:checked:focus-visible + .lp-seg-label { outline-color: var(--surface); }
+.lp-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.lp-buttons-label { font-size: 14px; color: var(--muted); margin-right: 4px; }
+.lp-buttons .btn { padding: 0 14px; font-size: 14px; }
+
+
+.lp-profile-wrap { margin: 8px 0 0; }
+.lp-profile {
+  display: block; width: 100%; max-width: 340px; aspect-ratio: 1;
+  background: var(--surface); border: 1px solid var(--lp-edge); touch-action: none;
+}
+.lp-profile-axis { stroke: var(--lp-edge); stroke-width: 1; stroke-dasharray: 4 4; }
+.lp-profile-line { fill: none; stroke: var(--text); stroke-width: 2; }
+.lp-profile-ghost { fill: none; stroke: var(--lp-edge); stroke-width: 1; stroke-dasharray: 3 3; }
+.lp-profile-dot { fill: var(--surface); stroke: var(--text); stroke-width: 2; cursor: grab; }
+.lp-profile-dot.is-selected { fill: var(--tool); }
+.lp-profile-dot:focus { outline: none; }
+.lp-profile-dot:focus-visible { stroke: var(--tool); stroke-width: 4; }
+
+.lp-h2 { margin: 20px 0 8px; font-family: var(--mono); font-size: 16px; font-weight: 400; }
+.lp-totals { display: grid; grid-template-columns: auto auto; gap: 4px 16px; margin: 0; font-size: 15px; }
+.lp-totals dt { color: var(--muted); }
+.lp-totals dd { margin: 0; font-family: var(--mono); text-align: right; }
+.lp-checks { margin: 0; padding: 0; list-style: none; max-height: 240px; overflow: auto; }
+.lp-link {
+  min-height: 32px; padding: 4px 0;
+  border: 0; background: transparent; text-align: left;
+  text-decoration: underline; text-underline-offset: 3px; font-size: 14px;
+}
+.lp-sheet { margin-top: 12px; overflow: auto; border: 1px solid var(--lp-edge); background: #fff; }
+.lp-sheet svg { display: block; width: 100%; height: auto; }
+.lp-print { display: none; }
+
+@media (min-width: 720px) {
+  .lp { grid-template-columns: 300px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .lp-side { position: sticky; top: calc(var(--header-h) + 16px); max-height: calc(100vh - var(--header-h) - 32px); overflow: auto; padding-right: 4px; }
+  .lp-stage { position: sticky; top: calc(var(--header-h) + 16px); }
+  .lp-canvas-wrap { height: calc(100vh - var(--header-h) - 120px); min-height: 420px; }
+}
+@media (min-width: 1100px) {
+  .lp { grid-template-columns: 340px minmax(0, 1fr); }
+}
+
+/* Phones: an app screen. The state on top, the lamp in the middle, one row
+   of tools at the bottom; settings and the pattern are in the options sheet. */
+@media (max-width: 719px) {
+  .lp-main {
+    display: flex; flex-direction: column;
+    height: 100vh; height: 100dvh;
+    padding: env(safe-area-inset-top, 0px) 0 0;
+  }
+  .lp-state {
+    flex: none; margin: 0;
+    min-height: 44px; padding: 12px 56px 10px max(16px, env(safe-area-inset-left, 0px));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    border-bottom: 1px solid var(--line);
+  }
+  .lp { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 0; }
+  .lp-side { display: none; }
+  .lp-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .lp-canvas-wrap { flex: 1 1 auto; height: auto; min-height: 0; }
+  .lp-canvas { border-width: 0; }
+  .lp-view-help { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .lp-main > .lp-tools {
+    flex: none; grid-template-columns: repeat(10, minmax(0, 1fr));
+    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    border: 0; border-top: 1px solid var(--line); background: var(--bg);
+  }
+  .lp-main > .lp-tools .lp-tool { min-height: 52px; border: 0; }
+  .lp-main > .lp-tools .lp-mob { display: flex; }
+  .lp-cap { font-size: 10px; }
+  .lp-ctx { left: 4px; top: 4px; max-width: calc(100% - 8px); padding: 1px; }
+  .lp-ctx-info { display: none; }
+  .lp-ctx-btn { width: 35px; height: 40px; }
+  .sheet .lp-tool-opts { padding-top: 0; }
+}
+
+@media print {
+  .site-header, .site-footer, .toast, main > :not(.lp-print) { display: none !important; }
+  .tool-main { padding: 0; }
+  .lp-print { display: block; }
+  .lp-page { break-after: page; }
+  .lp-page:last-child { break-after: auto; }
+}

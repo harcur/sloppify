@@ -1,0 +1,21 @@
+{
+  "name": {
+    "en": "lamp panels"
+  },
+  "description": {
+    "en": "Cover a lamp shade shape with flat glass panels and print the pieces to cut"
+  },
+  "category": "tool",
+  "tags": [
+    "stained glass",
+    "lamp",
+    "shade",
+    "glass",
+    "3d",
+    "panels",
+    "pattern",
+    "lead",
+    "copper foil"
+  ],
+  "license": "MIT"
+}
