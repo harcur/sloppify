@@ -1,0 +1,1110 @@
+// SPDX-FileCopyrightText: 2026 sloppify contributors
+// SPDX-License-Identifier: MIT
+
+/**
+ * The design as lead lines: a network of nodes and straight lines drawn on
+ * the shade, in shape coordinates (th around, t from the top opening at 0 to
+ * the bottom rim at 1). The pieces of glass are the areas between the lines.
+ *
+ *   nodes  { th, t, rim, d }  rim: 0 on the top opening, 1 on the bottom
+ *          rim, -1 elsewhere; d: pushed out (mm, along the shape's normal)
+ *   edges  { a, b }           a line between two nodes, straight in (th, t)
+ *   holes  { th, t }          a point in each piece that has no glass
+ *
+ * Pieces only appear or go when lines are added or taken away. Moving nodes
+ * never changes which pieces there are: a move stops where a line would
+ * cross another, or a corner or line would get too small.
+ *
+ * Every function here returns a new network and leaves its input alone.
+ */
+
+import { TAU, wrap, MIN_RADIUS } from './shape.js';
+
+export const MIN_ANGLE = 30; // degrees between two lines at a node
+export const MAX_CORNER = 200; // degrees, widest inside corner a move may make
+export const MIN_LEN = 3; // mm, shortest line
+export const MIN_GAP = 1.5; // mm, closest a node may come to a line it isn't on
+const EPS = 1e-9;
+
+// Angle difference into (-π, π].
+export const wpi = (a) => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
+
+// Local millimetre coordinates round a reference point: across (th scaled
+// by the radius there) and down the profile (t scaled by its length).
+export function metric(shape, ref) {
+  const R = Math.max(MIN_RADIUS, shape.radius(ref.th, ref.t)), L = shape.L;
+  const m = (q) => [wpi(q.th - ref.th) * R, (q.t - ref.t) * L];
+  // A line from A to B: its far end measured from its near one, so a line
+  // across the far side of the lamp doesn't wrap round.
+  m.seg = (A, B) => { const a = m(A); return [a, [a[0] + wpi(B.th - A.th) * R, a[1] + (B.t - A.t) * L]]; };
+  return m;
+}
+
+const copyNet = (net) => ({ nodes: net.nodes.map((n) => ({ ...n })), edges: net.edges.map((e) => ({ ...e })), holes: net.holes.map((h) => ({ ...h })) });
+export const emptyNet = () => ({ nodes: [], edges: [], holes: [] });
+
+// Segment helpers in a 2D frame.
+const orient = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+function crossAt(p, q, a, b) {
+  const r = [q[0] - p[0], q[1] - p[1]], s = [b[0] - a[0], b[1] - a[1]];
+  const den = r[0] * s[1] - r[1] * s[0];
+  if (Math.abs(den) < 1e-12) return null;
+  const u = ((a[0] - p[0]) * s[1] - (a[1] - p[1]) * s[0]) / den, v = ((a[0] - p[0]) * r[1] - (a[1] - p[1]) * r[0]) / den;
+  return u > 1e-9 && u < 1 - 1e-9 && v > 1e-9 && v < 1 - 1e-9 ? { u, v } : null;
+}
+function segDist(p, a, b) {
+  const ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy;
+  const s = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / l2)) : 0;
+  return { d: Math.hypot(p[0] - a[0] - ux * s, p[1] - a[1] - uy * s), s };
+}
+
+// Incident edges of every node.
+const ADJ = new WeakMap();
+export function adjacency(net) {
+  let A = ADJ.get(net);
+  if (A) return A;
+  A = net.nodes.map(() => []);
+  net.edges.forEach((e, k) => { A[e.a].push(k); A[e.b].push(k); });
+  ADJ.set(net, A);
+  return A;
+}
+const other = (e, i) => (e.a === i ? e.b : e.a);
+
+// Edges around a node, counter-clockwise (seen from outside), with angles.
+function around(net, shape, i) {
+  const A = adjacency(net)[i], n = net.nodes[i], m = metric(shape, n);
+  return A.map((k) => { const [x, y] = m(net.nodes[other(net.edges[k], i)]); return { k, a: Math.atan2(y, x), len: Math.hypot(x, y) }; })
+    .sort((p, q) => p.a - q.a);
+}
+
+/**
+ * The pieces: each a loop of nodes, counter-clockwise seen from outside.
+ * The two loops round the openings (and the outsides of lines that don't
+ * reach anything) are left out.
+ */
+const FACES = new WeakMap();
+export function faces(net, shape) {
+  let F = FACES.get(net);
+  if (F) return F;
+  const rot = net.nodes.map((_, i) => around(net, shape, i));
+  // Half-edge k*2 runs a→b, k*2+1 runs b→a.
+  const from = (h) => (h & 1 ? net.edges[h >> 1].b : net.edges[h >> 1].a);
+  const to = (h) => (h & 1 ? net.edges[h >> 1].a : net.edges[h >> 1].b);
+  const seen = new Uint8Array(net.edges.length * 2);
+  F = [];
+  for (let h0 = 0; h0 < seen.length; h0++) {
+    if (seen[h0]) continue;
+    const loop = [];
+    let h = h0, guard = 0;
+    while (!seen[h] && guard++ < seen.length) {
+      seen[h] = 1;
+      loop.push(h);
+      const v = to(h), R = rot[v], back = h >> 1;
+      const at = R.findIndex((r) => r.k === back);
+      const nx = R[(at - 1 + R.length) % R.length].k;
+      const e = net.edges[nx];
+      h = e.a === v ? nx * 2 : nx * 2 + 1;
+    }
+    const v = loop.map(from);
+    // Unwrapped round the loop: its winding (2π round an opening) and area.
+    let th = net.nodes[v[0]].th, wind = 0, area = 0;
+    const L = shape.L;
+    const pts = [[th, net.nodes[v[0]].t]];
+    for (let k = 1; k <= v.length; k++) {
+      const q = net.nodes[v[k % v.length]], d = wpi(q.th - net.nodes[v[k - 1]].th);
+      wind += d;
+      th += d;
+      if (k < v.length) pts.push([th, q.t]);
+    }
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[k], q = pts[(k + 1) % pts.length];
+      const r = Math.max(MIN_RADIUS, shape.rAt((p[1] + q[1]) / 2));
+      area += (p[0] * q[1] - q[0] * p[1]) * r * L / 2;
+    }
+    if (Math.abs(wind) > Math.PI || area <= 0 || v.length < 3) continue;
+    F.push({ v, he: loop, pts, area });
+  }
+  FACES.set(net, F);
+  return F;
+}
+
+// Whether (th, t) is inside a face's loop.
+function inFace(f, q) {
+  const th0 = f.pts[0][0], x = th0 + wpi(q.th - th0), y = q.t;
+  let inside = false;
+  const P = f.pts;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    if ((P[i][1] > y) !== (P[j][1] > y) && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) inside = !inside;
+  }
+  return inside;
+}
+export function faceAt(net, shape, q) {
+  const F = faces(net, shape);
+  for (let i = 0; i < F.length; i++) if (inFace(F[i], q)) return i;
+  return -1;
+}
+
+// A point well inside a face: its middle if that's inside, else the grid
+// point farthest from its outline.
+export function insidePoint(net, shape, fi) {
+  const f = faces(net, shape)[fi];
+  const P = f.pts, n = P.length;
+  let cx = 0, cy = 0, a = 0;
+  for (let i = 0; i < n; i++) {
+    const p = P[i], q = P[(i + 1) % n], w = p[0] * q[1] - q[0] * p[1];
+    a += w; cx += (p[0] + q[0]) * w; cy += (p[1] + q[1]) * w;
+  }
+  const c = Math.abs(a) > 1e-12 ? { th: wrap(cx / (3 * a)), t: cy / (3 * a) } : { th: wrap(P[0][0]), t: P[0][1] };
+  const m = metric(shape, c);
+  const clear = (q) => {
+    const xy = m(q);
+    let d = Infinity;
+    for (let i = 0; i < n; i++) d = Math.min(d, segDist(xy, m({ th: P[i][0], t: P[i][1] }), m({ th: P[(i + 1) % n][0], t: P[(i + 1) % n][1] })).d);
+    return d;
+  };
+  if (inFace(f, c) && clear(c) > 2) return c;
+  let best = c, bd = -1;
+  const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  for (let i = 1; i < 12; i++) for (let j = 1; j < 12; j++) {
+    const q = { th: wrap(x0 + ((x1 - x0) * i) / 12), t: y0 + ((y1 - y0) * j) / 12 };
+    if (!inFace(f, q)) continue;
+    const d = clear(q);
+    if (d > bd) { bd = d; best = q; }
+  }
+  return best;
+}
+
+// Symmetry ------------------------------------------------------------------
+
+// The maps a design repeats under: turns, and with mirror, reflections.
+export function transforms(sym = {}) {
+  const n = Math.max(1, sym.n | 0), out = [];
+  for (let k = 0; k < n; k++) {
+    const a = (TAU * k) / n;
+    out.push({ k, mirror: false, f: (q) => ({ ...q, th: wrap(q.th + a) }) });
+    if (sym.mirror) out.push({ k, mirror: true, f: (q) => ({ ...q, th: wrap(a - q.th) }) });
+  }
+  return out;
+}
+const near = (p, q, tol = 1e-5) => Math.abs(wpi(p.th - q.th)) < tol && Math.abs(p.t - q.t) < tol;
+export function nodeAt(net, q, tol = 1e-5) { return net.nodes.findIndex((n) => near(n, q, tol)); }
+
+// Whether a point lies on a mirror line (where its copies meet).
+export function onMirror(q, sym) {
+  if (!sym.mirror) return false;
+  const step = Math.PI / Math.max(1, sym.n | 0);
+  return Math.abs(wpi(q.th - Math.round(q.th / step) * step)) < 1e-6;
+}
+export function snapMirror(th, sym, tol) {
+  if (!sym.mirror) return th;
+  const step = Math.PI / Math.max(1, sym.n | 0), k = Math.round(th / step);
+  return Math.abs(th - k * step) < tol ? wrap(k * step) : th;
+}
+
+// Node i and its copies: [index, map] pairs, one per copy.
+export function orbit(net, i, sym) {
+  const p = net.nodes[i], out = [];
+  for (const g of transforms(sym)) {
+    const j = nodeAt(net, g.f(p));
+    if (j >= 0 && !out.some(([k]) => k === j)) out.push([j, g]);
+  }
+  return out;
+}
+
+// Building blocks (on a working copy) -------------------------------------------
+
+function work(net) {
+  const w = copyNet(net);
+  w.dead = new Set();
+  return w;
+}
+function finish(w) {
+  if (!w.dead.size && !w.edges.some((e) => e.dead)) { delete w.dead; return w; }
+  const map = new Int32Array(w.nodes.length).fill(-1), nodes = [];
+  w.nodes.forEach((n, i) => { if (!w.dead.has(i)) { map[i] = nodes.length; nodes.push(n); } });
+  const seen = new Set(), edges = [];
+  for (const e of w.edges) {
+    if (e.dead || map[e.a] < 0 || map[e.b] < 0 || e.a === e.b) continue;
+    const a = map[e.a], b = map[e.b], key = a < b ? `${a},${b}` : `${b},${a}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    edges.push(e.fresh ? { a, b, fresh: true } : { a, b });
+  }
+  return { nodes, edges, holes: w.holes };
+}
+const live = (w) => w.edges.filter((e) => !e.dead);
+const hasEdge = (w, a, b) => w.edges.some((e) => !e.dead && ((e.a === a && e.b === b) || (e.a === b && e.b === a)));
+function addEdge(w, a, b) {
+  if (a === b || hasEdge(w, a, b)) return;
+  w.edges.push({ a, b, fresh: true });
+}
+function addNode(w, q) {
+  w.nodes.push({ th: wrap(q.th), t: q.rim === 0 ? 0 : q.rim === 1 ? 1 : q.t, rim: q.rim ?? -1, ...(q.d ? { d: q.d } : {}) });
+  return w.nodes.length - 1;
+}
+const isRimEdge = (w, e) => w.nodes[e.a].rim >= 0 && w.nodes[e.a].rim === w.nodes[e.b].rim;
+// A point along edge e (s from a to b), in shape coordinates.
+function along(w, e, s) {
+  const A = w.nodes[e.a], B = w.nodes[e.b];
+  const rim = A.rim >= 0 && A.rim === B.rim ? A.rim : -1;
+  return { th: wrap(A.th + wpi(B.th - A.th) * s), t: rim >= 0 ? rim : A.t + (B.t - A.t) * s, rim };
+}
+function splitEdge(w, k, s) {
+  const e = w.edges[k], i = addNode(w, along(w, e, s));
+  e.dead = true;
+  w.edges.push({ a: e.a, b: i, fresh: e.fresh }, { a: i, b: e.b, fresh: e.fresh });
+  return i;
+}
+
+// The node at q: an existing one within snap mm, a new one on a line or the
+// rim within snap mm, or a new free node.
+function nodeFor(w, shape, q, snap) {
+  const m = metric(shape, q);
+  let best = -1, bd = snap;
+  w.nodes.forEach((n, i) => {
+    if (w.dead.has(i)) return;
+    const [x, y] = m(n), d = Math.hypot(x, y);
+    if (d < bd) { bd = d; best = i; }
+  });
+  if (best >= 0) return best;
+  // Onto the rim.
+  for (const rim of [0, 1]) {
+    if (Math.abs(q.t - rim) * shape.L > snap) continue;
+    const at = { th: q.th, t: rim };
+    for (const [k, e] of w.edges.entries()) {
+      if (e.dead || !isRimEdge(w, e) || w.nodes[e.a].rim !== rim) continue;
+      const A = w.nodes[e.a], d = wpi(w.nodes[e.b].th - A.th), x = wpi(at.th - A.th);
+      if (d * x >= 0 && Math.abs(x) <= Math.abs(d)) return splitEdge(w, k, x / d);
+    }
+    return addNode(w, { th: q.th, rim });
+  }
+  let ek = -1, es = 0;
+  bd = snap;
+  w.edges.forEach((e, k) => {
+    if (e.dead) return;
+    const r = segDist([0, 0], ...m.seg(w.nodes[e.a], w.nodes[e.b]));
+    if (r.d < bd && r.s > 1e-6 && r.s < 1 - 1e-6) { bd = r.d; ek = k; es = r.s; }
+  });
+  if (ek >= 0) return splitEdge(w, ek, es);
+  return addNode(w, { th: q.th, t: Math.min(1, Math.max(0, q.t)) });
+}
+
+/**
+ * A straight line from node a to node b, split wherever it crosses a line
+ * (or passes through a node). Returns the nodes along it, a to b.
+ */
+function lineBetween(w, shape, a, b, snap) {
+  const path = [a];
+  let cur = a;
+  for (let guard = 0; guard < 400 && cur !== b; guard++) {
+    const A = w.nodes[cur], m = metric(shape, A), P = [0, 0], Q = m(w.nodes[b]);
+    const len = Math.hypot(Q[0], Q[1]);
+    if (len < 1e-9) break;
+    // The first thing on the way: a node it passes close to, or a crossing.
+    let first = null;
+    w.nodes.forEach((n, i) => {
+      if (i === cur || i === b || w.dead.has(i)) return;
+      const r = segDist(m(n), P, Q);
+      if (r.d < Math.min(snap, 2) && r.s > 0 && r.s < 1 && (!first || r.s < first.s)) first = { s: r.s, node: i };
+    });
+    w.edges.forEach((e, k) => {
+      if (e.dead || e.a === cur || e.b === cur || e.a === b || e.b === b) return;
+      const x = crossAt(P, Q, ...m.seg(w.nodes[e.a], w.nodes[e.b]));
+      if (x && (!first || x.u < first.s - 1e-9)) first = { s: x.u, edge: k, v: x.v };
+    });
+    if (!first) { addEdge(w, cur, b); path.push(b); break; }
+    let next = first.node;
+    if (next === undefined) {
+      const e = w.edges[first.edge], m2 = metric(shape, along(w, e, first.v));
+      // Right by an end of the line it crosses: through that node instead.
+      const da = Math.hypot(...m2(w.nodes[e.a])), db = Math.hypot(...m2(w.nodes[e.b]));
+      next = da < Math.min(snap, 2) ? e.a : db < Math.min(snap, 2) ? e.b : splitEdge(w, first.edge, first.v);
+    }
+    addEdge(w, cur, next);
+    path.push(next);
+    cur = next;
+  }
+  return path;
+}
+
+// Takes away free nodes left at the end of a line (and their lines), over
+// and over, so every line is part of a piece's outline.
+function prune(w) {
+  const deg = () => {
+    const d = new Int32Array(w.nodes.length);
+    for (const e of w.edges) if (!e.dead) { d[e.a]++; d[e.b]++; }
+    return d;
+  };
+  for (let guard = 0; guard < 1000; guard++) {
+    const d = deg();
+    let any = false;
+    w.nodes.forEach((n, i) => {
+      if (w.dead.has(i) || n.rim >= 0 || d[i] >= 2) return;
+      w.dead.add(i);
+      for (const e of w.edges) if (!e.dead && (e.a === i || e.b === i)) e.dead = true;
+      any = true;
+    });
+    if (!any) break;
+  }
+}
+
+// Joins every group of lines that touches nothing else to the nearest node
+// outside it (a piece can't have another piece floating inside it).
+function bridge(w, shape) {
+  for (let guard = 0; guard < 50; guard++) {
+    const n = w.nodes.length, comp = new Int32Array(n).fill(-1), A = Array.from({ length: n }, () => []);
+    for (const e of w.edges) if (!e.dead) { A[e.a].push(e.b); A[e.b].push(e.a); }
+    let c = 0;
+    for (let i = 0; i < n; i++) {
+      if (comp[i] >= 0 || w.dead.has(i)) continue;
+      const st = [i];
+      comp[i] = c;
+      while (st.length) { const x = st.pop(); for (const y of A[x]) if (comp[y] < 0) { comp[y] = c; st.push(y); } }
+      c++;
+    }
+    if (c <= 1) return;
+    // The smallest group joins whatever is nearest, with a line that crosses nothing.
+    const size = new Int32Array(c);
+    for (let i = 0; i < n; i++) if (comp[i] >= 0) size[comp[i]]++;
+    let small = 0;
+    for (let k = 1; k < c; k++) if (size[k] < size[small]) small = k;
+    const pairs = [];
+    for (let i = 0; i < n; i++) {
+      if (comp[i] !== small) continue;
+      const m = metric(shape, w.nodes[i]);
+      for (let j = 0; j < n; j++) if (comp[j] >= 0 && comp[j] !== small) pairs.push([Math.hypot(...m(w.nodes[j])), i, j]);
+    }
+    pairs.sort((p, q) => p[0] - q[0]);
+    let done = false;
+    for (const [, i, j] of pairs.slice(0, 200)) {
+      const m = metric(shape, w.nodes[i]), P = [0, 0], Q = m(w.nodes[j]);
+      if (w.edges.some((e) => !e.dead && e.a !== i && e.b !== i && e.a !== j && e.b !== j && crossAt(P, Q, ...m.seg(w.nodes[e.a], w.nodes[e.b])))) continue;
+      w.edges.push({ a: i, b: j });
+      done = true;
+      break;
+    }
+    if (!done) return;
+  }
+}
+
+// Edits ---------------------------------------------------------------------------
+
+/**
+ * Lines through points (shape coordinates) and their symmetric copies.
+ * Ends within snap mm of a node or line join it. With closed, the last
+ * point joins the first. Returns the new network.
+ */
+export function addLines(net, shape, pts, opts = {}) {
+  return addPaths(net, shape, [pts], opts);
+}
+
+// Nodes within d mm of a new line move onto it (where that's a valid move),
+// so the line runs through them instead of shaving a sliver off a piece.
+function attractTo(net, shape, paths, closed, d, sym = {}) {
+  let out = net;
+  const SEG = paths.flatMap((P) => { const n = P.length; return Array.from({ length: closed ? n : n - 1 }, (_, k) => [P[k], P[(k + 1) % n]]); });
+  const ids = [], done = new Set();
+  out.nodes.forEach((q, i) => { if (q.rim < 0) ids.push(i); });
+  for (const i of ids) {
+    if (done.has(i)) continue;
+    const q = out.nodes[i], m = metric(shape, q);
+    let best = null;
+    for (const [A, B] of SEG) {
+      const [a, b] = m.seg(A, B), r = segDist([0, 0], a, b);
+      if (r.d < d && r.d > 0.05 && r.s > 0.02 && r.s < 0.98 && (!best || r.d < best.d)) best = { d: r.d, A, B, s: r.s };
+    }
+    if (!best) continue;
+    const { A, B, s } = best;
+    const target = { th: wrap(A.th + wpi(B.th - A.th) * s), t: A.t + (B.t - A.t) * s };
+    // With its copies, so they stay alike.
+    const moves = orbit(out, i, sym).map(([j, g]) => [j, g.f(target)]);
+    moves.forEach(([j]) => done.add(j));
+    if (onMirror(q, sym)) continue;
+    const r = moveNodes(out, shape, moves);
+    if (r.f === 1) out = r.net;
+  }
+  return out;
+}
+
+/** Several lines (each a list of points) at once, as addLines. */
+export function addPaths(net, shape, paths, { sym = {}, snap = 4, closed = false, maps = null, attract = 0, attractSym = null, minArea = 0, removeNew = false, keep = false } = {}) {
+  const F = maps || transforms(sym).map((g) => g.f);
+  // Nodes near any of the new lines (every copy) move onto them first.
+  let w = work(attract > 0 ? attractTo(net, shape, F.flatMap((f) => paths.map((pts) => pts.map(f))), closed, attract, attractSym || (maps ? {} : sym)) : net);
+  for (const f of F) {
+    for (const pts of paths) {
+      const P = pts.map(f);
+      let prev = nodeFor(w, shape, P[0], snap);
+      const first = prev;
+      for (let k = 1; k < P.length; k++) {
+        const next = nodeFor(w, shape, P[k], snap);
+        if (next !== prev) prev = lineBetween(w, shape, prev, next, snap).pop();
+      }
+      if (closed && prev !== first) lineBetween(w, shape, prev, first, snap);
+    }
+  }
+  prune(w);
+  bridge(w, shape);
+  const out = finish(w);
+  if (keep) return out;
+  return strip(minArea > 0 ? tidy(out, shape, { minArea, removeNew }) : out);
+}
+
+// Drops the marks on lines just added.
+export function strip(net) {
+  return net.edges.some((e) => e.fresh) ? { ...net, edges: net.edges.map(({ a, b }) => ({ a, b })) } : net;
+}
+
+// The inside angles of a face, degrees.
+function cornerAngles(net, shape, f) {
+  const n = f.v.length;
+  return f.v.map((v, k) => {
+    const m = metric(shape, net.nodes[v]);
+    const a = m(net.nodes[f.v[(k + 1) % n]]), b = m(net.nodes[f.v[(k + n - 1) % n]]);
+    const ang = Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) * (180 / Math.PI);
+    return ang < 0 ? ang + 360 : ang;
+  });
+}
+
+/**
+ * Pieces left tiny (under minArea mm²) or with a needle of a corner (under
+ * MIN_ANGLE) next to lines just added join a neighbour: one of their lines
+ * goes, an old one (or with removeNew, a new one), the one towards the
+ * biggest neighbour. A node left in a straight line goes too.
+ */
+export function tidy(net, shape, { minArea, removeNew = false }) {
+  let out = net;
+  const skip = new Set();
+  for (let guard = 0; guard < 200; guard++) {
+    const F = faces(out, shape), owner = new Int32Array(out.edges.length * 2).fill(-1);
+    F.forEach((f, fi) => f.he.forEach((h) => { owner[h] = fi; }));
+    let job = null;
+    for (let fi = 0; fi < F.length && !job; fi++) {
+      const f = F[fi], key = f.v.slice().sort((a, b) => a - b).join(',');
+      if (skip.has(key)) continue;
+      const touchesNew = f.he.some((h) => out.edges[h >> 1].fresh);
+      if (!touchesNew) continue;
+      const ang = cornerAngles(out, shape, f), sharp = ang.findIndex((a) => a < MIN_ANGLE);
+      if (f.area >= minArea && sharp < 0) continue;
+      const removable = (h) => {
+        const e = out.edges[h >> 1];
+        if (!!e.fresh !== removeNew) return false;
+        if (out.nodes[e.a].rim >= 0 && out.nodes[e.a].rim === out.nodes[e.b].rim) return false;
+        const o = owner[h ^ 1];
+        return o >= 0 && o !== fi;
+      };
+      // A needle: one of the two lines that make it. Else (too small) the
+      // line towards the biggest neighbour.
+      const n = f.he.length;
+      const cands = sharp >= 0 ? [f.he[(sharp + n - 1) % n], f.he[sharp]] : f.he;
+      let best = -1, area = -1;
+      for (const h of cands) {
+        if (!removable(h)) continue;
+        const o = owner[h ^ 1];
+        if (F[o].area > area) { area = F[o].area; best = h >> 1; }
+      }
+      if (best < 0) { skip.add(key); continue; }
+      job = best;
+    }
+    if (job === null) break;
+    const w = work(out), e = w.edges[job];
+    e.dead = true;
+    prune(w);
+    // An end left between two lines in a straight line is smoothed out.
+    for (const i of [e.a, e.b]) {
+      if (w.dead.has(i) || w.nodes[i].rim >= 0) continue;
+      const inc = w.edges.filter((x) => !x.dead && (x.a === i || x.b === i));
+      if (inc.length !== 2) continue;
+      const a = other(inc[0], i), b = other(inc[1], i), m = metric(shape, w.nodes[i]);
+      const p = m(w.nodes[a]), q = m(w.nodes[b]);
+      const cos = (p[0] * q[0] + p[1] * q[1]) / (Math.hypot(...p) * Math.hypot(...q) || 1);
+      if (cos > -Math.cos((10 * Math.PI) / 180) || hasEdge(w, a, b)) continue;
+      inc.forEach((x) => { x.dead = true; });
+      w.edges.push({ a, b, ...(inc[0].fresh && inc[1].fresh ? { fresh: true } : {}) });
+      w.dead.add(i);
+    }
+    out = finish(w);
+  }
+  return out;
+}
+
+/** Takes lines away (indices), with their copies; rims stay. */
+export function removeLines(net, shape, list, sym = {}) {
+  const w = work(net);
+  const gone = new Set();
+  for (const k of list) {
+    const e = net.edges[k];
+    if (!e) continue;
+    for (const g of transforms(sym)) {
+      const a = nodeAt(net, g.f(net.nodes[e.a])), b = nodeAt(net, g.f(net.nodes[e.b]));
+      const j = net.edges.findIndex((x) => (x.a === a && x.b === b) || (x.a === b && x.b === a));
+      if (j >= 0) gone.add(j);
+    }
+  }
+  for (const k of gone) if (!isRimEdge(w, w.edges[k])) w.edges[k].dead = true;
+  prune(w);
+  return finish(w);
+}
+
+/**
+ * Takes nodes away (indices), with their copies. A node between just two
+ * lines is smoothed out (its two lines become one, if that crosses nothing);
+ * any other node goes with its lines, joining the pieces round it.
+ */
+export function removeNodes(net, shape, list, sym = {}) {
+  const w = work(net);
+  const all = new Set();
+  for (const i of list) for (const [j] of orbit(net, i, sym)) all.add(j);
+  const A = adjacency(net);
+  for (const i of all) {
+    const n = net.nodes[i], inc = A[i].filter((k) => !w.edges[k].dead);
+    if (n.rim >= 0) {
+      // A node on the rim: its other lines go; the rim closes over it.
+      const rimE = inc.filter((k) => isRimEdge(w, w.edges[k]));
+      for (const k of inc) w.edges[k].dead = true;
+      if (rimE.length === 2) addEdge(w, other(w.edges[rimE[0]], i), other(w.edges[rimE[1]], i));
+      w.dead.add(i);
+      continue;
+    }
+    if (inc.length === 2) {
+      const a = other(w.edges[inc[0]], i), b = other(w.edges[inc[1]], i), m = metric(shape, w.nodes[a]);
+      const P = [0, 0], Q = m(w.nodes[b]);
+      const crosses = w.edges.some((e, k) => !e.dead && !inc.includes(k) && e.a !== a && e.b !== a && e.a !== b && e.b !== b && crossAt(P, Q, ...m.seg(w.nodes[e.a], w.nodes[e.b])));
+      if (!crosses && !hasEdge(w, a, b)) {
+        for (const k of inc) w.edges[k].dead = true;
+        w.edges.push({ a, b });
+        w.dead.add(i);
+        continue;
+      }
+    }
+    for (const k of inc) w.edges[k].dead = true;
+    w.dead.add(i);
+  }
+  prune(w);
+  return finish(w);
+}
+
+/**
+ * Adds a node halfway along each line (indices), with copies; with bend
+ * (a share of the line's length), the new node moves sideways, so the line
+ * becomes two that bow out.
+ */
+export function splitLines(net, shape, list, sym = {}, pieces = 2) {
+  let out = net;
+  for (const k of list) {
+    const e = net.edges[k];
+    if (!e) continue;
+    const pts = [];
+    for (let s = 0; s <= pieces; s++) pts.push(along(net, e, s / pieces));
+    out = addLines(out, shape, pts, { sym, snap: 0.01 });
+  }
+  return out;
+}
+
+/**
+ * Bows a line into a curve: replaced by a few short lines along an arc that
+ * bulges by `bulge` (share of the line's length; negative bulges the other
+ * way), with copies.
+ */
+export function curveLines(net, shape, list, sym = {}, bulge = 0.15, pieces = 6) {
+  let out = net;
+  const jobs = list.map((k) => net.edges[k]).filter(Boolean).map((e) => [net.nodes[e.a], net.nodes[e.b]]);
+  for (const [A, B] of jobs) {
+    const m = metric(shape, A), Q = m(B), len = Math.hypot(Q[0], Q[1]);
+    if (len < 1e-6) continue;
+    const R = Math.max(MIN_RADIUS, shape.radius(A.th, A.t));
+    const pts = [];
+    for (let s = 0; s <= pieces; s++) {
+      const u = s / pieces, h = 4 * bulge * len * u * (1 - u);
+      // Out to the right of a→b (seen from outside).
+      const x = Q[0] * u + (Q[1] / len) * h, y = Q[1] * u - (Q[0] / len) * h;
+      pts.push({ th: wrap(A.th + x / R), t: A.t + y / shape.L });
+    }
+    pts[0] = A; pts[pieces] = B;
+    // The old line goes first, so the curve doesn't split on it.
+    const a = nodeAt(out, A), b = nodeAt(out, B);
+    const idx = out.edges.findIndex((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
+    if (idx < 0) continue;
+    const w = work(out);
+    for (const g of transforms(sym)) {
+      const ga = nodeAt(out, g.f(A)), gb = nodeAt(out, g.f(B));
+      const j = out.edges.findIndex((e) => (e.a === ga && e.b === gb) || (e.a === gb && e.b === ga));
+      if (j >= 0) w.edges[j].dead = true;
+    }
+    const cut = finish(w);
+    // Mirrored copies bow the mirrored way already, since points are mapped.
+    const next = addLines(cut, shape, pts, { sym, snap: 0.01 });
+    if (faces(next, shape).length >= faces(out, shape).length) out = next;
+  }
+  return out;
+}
+
+// Moving nodes ------------------------------------------------------------------
+
+// The worst corner, line length and clearance near some nodes: the
+// smallest angle between lines at them and their neighbours, the shortest
+// of their lines, and how close they come to lines they aren't on (and
+// their lines to other nodes).
+function quality(net, shape, moved) {
+  const A = adjacency(net), set = new Set(moved);
+  const touched = new Set(moved);
+  for (const i of moved) for (const k of A[i]) touched.add(other(net.edges[k], i));
+  let len = Infinity, gap = Infinity;
+  const corners = new Map();
+  for (const i of touched) {
+    let ang = 180, wide = 0;
+    const R = around(net, shape, i), rim = net.nodes[i].rim;
+    // Off the band: the gap between the rim lines that faces out isn't a corner.
+    const out = rim === 0 ? -Math.PI / 2 : rim === 1 ? Math.PI / 2 : null;
+    if (R.length >= 2) for (let k = 0; k < R.length; k++) {
+      let d = R[(k + 1) % R.length].a - R[k].a;
+      if (k === R.length - 1) d += TAU;
+      if (out !== null && (((out - R[k].a) % TAU) + TAU) % TAU < d) continue;
+      const deg = d * (180 / Math.PI);
+      ang = Math.min(ang, deg);
+      wide = Math.max(wide, deg);
+    }
+    corners.set(i, { ang, wide });
+    if (set.has(i)) for (const r of R) len = Math.min(len, r.len);
+  }
+  for (const i of moved) {
+    const m = metric(shape, net.nodes[i]), inc = new Set(A[i]);
+    net.edges.forEach((e, k) => {
+      if (inc.has(k) || e.a === i || e.b === i) return;
+      const [a, b] = m.seg(net.nodes[e.a], net.nodes[e.b]);
+      if (Math.abs(a[0]) > 200 && Math.abs(b[0]) > 200) return;
+      gap = Math.min(gap, segDist([0, 0], a, b).d);
+    });
+    for (const k of A[i]) {
+      const e = net.edges[k], o = other(e, i), Q = m(net.nodes[o]);
+      net.nodes.forEach((n, j) => {
+        if (j === i || j === o) return;
+        const p = m(n);
+        if (Math.abs(p[0]) > 300) return;
+        gap = Math.min(gap, segDist(p, [0, 0], Q).d);
+      });
+    }
+  }
+  return { corners, len, gap };
+}
+
+// Whether any line at the moved nodes crosses another line.
+function crossing(net, shape, moved) {
+  const A = adjacency(net), ks = new Set();
+  for (const i of moved) for (const k of A[i]) ks.add(k);
+  for (const k of ks) {
+    const e = net.edges[k], m = metric(shape, net.nodes[e.a]), [P, Q] = m.seg(net.nodes[e.a], net.nodes[e.b]);
+    for (let j = 0; j < net.edges.length; j++) {
+      if (j === k) continue;
+      const f = net.edges[j];
+      if (f.a === e.a || f.a === e.b || f.b === e.a || f.b === e.b) continue;
+      const [a, b] = m.seg(net.nodes[f.a], net.nodes[f.b]);
+      if (Math.max(a[0], b[0]) < Math.min(P[0], Q[0]) - 1 || Math.min(a[0], b[0]) > Math.max(P[0], Q[0]) + 1) continue;
+      if (crossAt(P, Q, a, b)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Moves nodes towards targets ([index, {th, t}] pairs, all copies listed),
+ * as far as it can along the way without a line crossing another, and
+ * without making a corner sharper than MIN_ANGLE, a line shorter than
+ * MIN_LEN or a node closer than MIN_GAP to a line than they already are.
+ * Nodes on a rim stay on it. Returns { net, f } with f the share of the way
+ * it got (0 to 1).
+ */
+export function moveNodes(net, shape, moves) {
+  if (!moves.length) return { net, f: 1 };
+  const ids = moves.map(([i]) => i);
+  const before = quality(net, shape, ids);
+  const at = (f) => {
+    const nodes = net.nodes.slice();
+    for (const [i, q] of moves) {
+      const n = net.nodes[i];
+      nodes[i] = { ...n, th: wrap(n.th + wpi(q.th - n.th) * f), t: n.rim >= 0 ? n.rim : Math.min(1 - 1e-4, Math.max(1e-4, n.t + (q.t - n.t) * f)) };
+    }
+    return { nodes, edges: net.edges, holes: net.holes };
+  };
+  const ok = (cand) => {
+    if (crossing(cand, shape, ids)) return false;
+    const q = quality(cand, shape, ids);
+    const fine = (v, lim, was) => v >= lim || v >= was - 1e-6;
+    // Each node's corners: within the limits, or no worse than they were.
+    for (const [i, c] of q.corners) {
+      const b = before.corners.get(i);
+      if (!fine(c.ang, MIN_ANGLE, b.ang)) return false;
+      if (c.wide > MAX_CORNER && c.wide > b.wide + 1e-6) return false;
+    }
+    return fine(q.len, MIN_LEN, before.len) && fine(q.gap, MIN_GAP, before.gap);
+  };
+  let cand = at(1);
+  if (ok(cand)) return { net: cand, f: 1 };
+  let lo = 0, hi = 1, best = null;
+  for (let it = 0; it < 10; it++) {
+    const mid = (lo + hi) / 2, c = at(mid);
+    if (ok(c)) { lo = mid; best = c; } else hi = mid;
+  }
+  return best ? { net: best, f: lo } : { net, f: 0 };
+}
+
+/**
+ * Where node i and its copies go when i is dragged to q: copies follow by
+ * symmetry, a node on a mirror line stays on it, a rim node on its rim.
+ */
+export function dragTargets(net, i, q, sym) {
+  const n = net.nodes[i];
+  const p = { th: onMirror(n, sym) ? n.th : q.th, t: n.rim >= 0 ? n.rim : q.t };
+  return orbit(net, i, sym).map(([j, g]) => [j, g.f(p)]);
+}
+
+/**
+ * Evens out nodes: each free node moves part of the way to the middle of
+ * its neighbours, a few times over (rim nodes along the rim, nodes on a
+ * mirror line along it). Only the listed nodes (all if none), with copies.
+ */
+export function relax(net, shape, list = null, sym = {}, rounds = 4) {
+  let out = net;
+  const base = list ? new Set(list.flatMap((i) => orbit(net, i, sym).map(([j]) => j))) : null;
+  for (let r = 0; r < rounds; r++) {
+    const A = adjacency(out), moves = [];
+    out.nodes.forEach((n, i) => {
+      if (base && !base.has(i)) return;
+      if (A[i].length < 2) return;
+      const m = metric(shape, n);
+      let x = 0, y = 0;
+      for (const k of A[i]) { const p = m(out.nodes[other(out.edges[k], i)]); x += p[0]; y += p[1]; }
+      x /= A[i].length; y /= A[i].length;
+      const R = Math.max(MIN_RADIUS, shape.radius(n.th, n.t));
+      const q = { th: onMirror(n, sym) ? n.th : wrap(n.th + (0.5 * x) / R), t: n.rim >= 0 ? n.rim : n.t + (0.5 * y) / shape.L };
+      moves.push([i, q]);
+    });
+    // One node at a time, so each move is checked against the others.
+    for (const [i, q] of moves) out = moveNodes(out, shape, [[i, q]]).net;
+  }
+  return out;
+}
+
+// Holes ------------------------------------------------------------------------------
+
+/** The pieces with no glass: a set of face indices. */
+export function holeFaces(net, shape) {
+  const out = new Set();
+  for (const h of net.holes) { const f = faceAt(net, shape, h); if (f >= 0) out.add(f); }
+  return out;
+}
+
+/** Makes face fi (and its copies) a hole, or glass again. */
+export function setHole(net, shape, fi, on, sym = {}) {
+  const F = faces(net, shape);
+  if (!F[fi]) return net;
+  const c = insidePoint(net, shape, fi);
+  const targets = new Set(transforms(sym).map((g) => faceAt(net, shape, g.f(c))).filter((f) => f >= 0));
+  let holes = net.holes.filter((h) => !targets.has(faceAt(net, shape, h)));
+  if (on) holes = holes.concat([...targets].map((f) => insidePoint(net, shape, f)));
+  return { ...net, holes };
+}
+
+// Stamping and filling --------------------------------------------------------------
+
+// Clips a polygon in (th, t) (unwrapped) to the band between the rims.
+function clipBand(P) {
+  const clip = (poly, inside, cut) => {
+    const out = [];
+    poly.forEach((p, i) => {
+      const q = poly[(i + 1) % poly.length], a = inside(p), b = inside(q);
+      if (a) out.push(p);
+      if (a !== b) out.push(cut(p, q));
+    });
+    return out;
+  };
+  const at = (y) => (p, q) => { const s = (y - p[1]) / (q[1] - p[1]); return [p[0] + (q[0] - p[0]) * s, y]; };
+  return clip(clip(P, (p) => p[1] >= 0, at(0)), (p) => p[1] <= 1, at(1));
+}
+
+// Clips a polygon in (th, t) (unwrapped) to the wedge round its middle
+// that no copy reaches: between the mirror lines either side of it (or the
+// ones beyond, if it sits on one), or half way to the next turned copy.
+function clipWedge(P, sym) {
+  const n = Math.max(1, sym.n | 0);
+  if (n === 1 && !sym.mirror) return P;
+  const c = P.reduce((a, p) => a + p[0], 0) / P.length;
+  let lo, hi;
+  if (sym.mirror) {
+    const step = Math.PI / n, k = Math.round(c / step);
+    if (Math.abs(c - k * step) < 1e-6) { lo = (k - 1) * step; hi = (k + 1) * step; } else { lo = Math.floor(c / step) * step; hi = lo + step; }
+  } else {
+    lo = c - Math.PI / n; hi = c + Math.PI / n;
+  }
+  const clip = (poly, inside, x) => {
+    const out = [];
+    poly.forEach((p, i) => {
+      const q = poly[(i + 1) % poly.length], a = inside(p), b = inside(q);
+      if (a) out.push(p);
+      if (a !== b) { const s = (x - p[0]) / (q[0] - p[0]); out.push([x, p[1] + (q[1] - p[1]) * s]); }
+    });
+    return out;
+  };
+  return clip(clip(P, (p) => p[0] >= lo - 1e-12, lo), (p) => p[0] <= hi + 1e-12, hi);
+}
+
+/**
+ * Stamps an outline (points in shape coordinates, counter-clockwise) and its
+ * copies: lines inside it go, its own lines go in. With hole, it has no
+ * glass. Past a rim, it's cut off there.
+ */
+export function stampOutline(net, shape, pts, { sym = {}, hole = false, snap = 3, attract = 6, minArea = 0 } = {}) {
+  let out = net;
+  const th0 = pts[0].th;
+  let poly = clipBand(pts.map((q) => [th0 + wpi(q.th - th0), q.t]));
+  if (poly.length < 3) return net;
+  // Cut back to its own share of the lamp, so copies that would overlap
+  // meet edge to edge instead.
+  poly = clipWedge(poly, sym);
+  if (poly.length < 3) return net;
+  const base = poly.map(([th, t]) => ({ th: wrap(th), t, rim: t <= 1e-9 ? 0 : t >= 1 - 1e-9 ? 1 : -1 }));
+  // Every copy goes in first, then lines inside any of them go, so copies
+  // that touch or overlap come out alike whichever went in first.
+  const copies = transforms(sym).map((g) => {
+    const P = base.map((q) => g.f(q));
+    const P0 = P[0].th, U = P.map((q) => [P0 + wpi(q.th - P0), q.t]);
+    const m0 = metric(shape, P[0]);
+    const S = P.map((q, i) => m0.seg(q, P[(i + 1) % P.length]));
+    return {
+      P,
+      inside(q) {
+        const x = P0 + wpi(q.th - P0);
+        let ins = false;
+        for (let i = 0, j = U.length - 1; i < U.length; j = i++) {
+          if ((U[i][1] > q.t) !== (U[j][1] > q.t) && x < ((U[j][0] - U[i][0]) * (q.t - U[i][1])) / (U[j][1] - U[i][1]) + U[i][0]) ins = !ins;
+        }
+        return ins;
+      },
+      on(q) { const p = m0(q); return S.some(([a, b]) => segDist(p, a, b).d < 0.05); },
+    };
+  });
+  const lines = addPaths(out, shape, copies.map((c) => c.P), { maps: [(q) => q], closed: true, snap, attract, attractSym: sym, keep: true });
+  const w = work(lines);
+  w.edges.forEach((e) => {
+    if (isRimEdge(w, e)) return;
+    const mid = along(w, e, 0.5);
+    if (copies.some((c) => c.inside(mid)) && !copies.some((c) => c.on(mid))) e.dead = true;
+  });
+  prune(w);
+  out = finish(w);
+  out = strip(minArea > 0 ? tidy(out, shape, { minArea }) : out);
+  if (hole) {
+    const c = { th: wrap(base.reduce((a, q) => a + wpi(q.th - base[0].th), 0) / base.length + base[0].th), t: base.reduce((a, q) => a + q.t, 0) / base.length };
+    const f = faceAt(out, shape, c);
+    if (f >= 0) out = setHole(out, shape, f, true, sym);
+  }
+  return out;
+}
+
+/** Erases lines within r mm of q (and copies); rims stay. */
+export function eraseAt(net, shape, q, r, sym = {}) {
+  const gone = [];
+  for (const g of transforms(sym)) {
+    const p = g.f(q), m = metric(shape, p);
+    net.edges.forEach((e, k) => {
+      if (net.nodes[e.a].rim >= 0 && net.nodes[e.a].rim === net.nodes[e.b].rim) return;
+      if (segDist([0, 0], ...m.seg(net.nodes[e.a], net.nodes[e.b])).d < r) gone.push(k);
+    });
+  }
+  return gone.length ? removeLines(net, shape, gone, {}) : net;
+}
+
+// Half-plane clipping of a polygon (2D): keeps the side where f >= 0.
+function clipHalf(poly, f) {
+  const out = [];
+  poly.forEach((p, i) => {
+    const q = poly[(i + 1) % poly.length], a = f(p), b = f(q);
+    if (a >= 0) out.push(p);
+    if ((a >= 0) !== (b >= 0)) { const s = a / (a - b); out.push([p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s]); }
+  });
+  return out;
+}
+const polyArea2 = (P) => P.reduce((a, p, i) => { const q = P[(i + 1) % P.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
+function centroid2(P) {
+  let a = 0, x = 0, y = 0;
+  P.forEach((p, i) => { const q = P[(i + 1) % P.length], c = p[0] * q[1] - q[0] * p[1]; a += c; x += (p[0] + q[0]) * c; y += (p[1] + q[1]) * c; });
+  return Math.abs(a) < 1e-12 ? P[0] : [x / (3 * a), y / (3 * a)];
+}
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function inPoly2(P, x, y) {
+  let ins = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) ins = !ins;
+  return ins;
+}
+
+/**
+ * Fills piece fi (and its copies) with cells about `size` mm across, evened
+ * out (Lloyd's method). A piece on a mirror line gets mirror-image cells.
+ */
+export function fillFace(net, shape, fi, size, sym = {}) {
+  const F = faces(net, shape), f = F[fi];
+  if (!f) return net;
+  const c = insidePoint(net, shape, fi), m = metric(shape, c);
+  const P = f.v.map((i) => m(net.nodes[i]));
+  const area = polyArea2(P), count = Math.round(area / (0.87 * size * size));
+  if (count < 2) return net;
+  // A copy of the piece that lands on itself mirrored: cells mirror too.
+  const self = transforms(sym).filter((g) => g.mirror && faceAt(net, shape, g.f(c)) === fi);
+  const mirror = self.length ? (() => {
+    const g = self[0], a = m(g.f(c));
+    // The mirror line through the piece, in these coordinates.
+    const q = { th: c.th, t: c.t + 0.01 }, b = m(g.f(q)), d = m(q);
+    const ax = [d[0] + b[0] - a[0], d[1] + b[1] - a[1]], l = Math.hypot(...ax) || 1;
+    const u = [ax[0] / l, ax[1] / l], o = [a[0] / 2, a[1] / 2];
+    const f = (p) => { const v = [p[0] - o[0], p[1] - o[1]], s = v[0] * u[0] + v[1] * u[1]; return [o[0] + 2 * s * u[0] - v[0], o[1] + 2 * s * u[1] - v[1]]; };
+    // Which side of the mirror line a point is on.
+    f.side = (p) => (p[0] - o[0]) * u[1] - (p[1] - o[1]) * u[0];
+    return f;
+  })() : null;
+  const R = rng(Math.round((c.th * 1000 + c.t * 7919) * 1000) | 0);
+  const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  let seeds = [];
+  for (let guard = 0; seeds.length < (mirror ? Math.ceil(count / 2) : count) && guard < 5000; guard++) {
+    const p = [x0 + (x1 - x0) * R(), y0 + (y1 - y0) * R()];
+    if (!inPoly2(P, p[0], p[1])) continue;
+    if (mirror) { const q = mirror(p); if ((q[0] - p[0]) * 1 + (q[1] - p[1]) * 0.001 < 0) continue; }
+    seeds.push(p);
+  }
+  const full = () => {
+    if (!mirror) return seeds;
+    const out = seeds.slice();
+    for (const s of seeds) { const q = mirror(s); if (Math.hypot(q[0] - s[0], q[1] - s[1]) > size * 0.3) out.push(q); }
+    return out;
+  };
+  const cells = (S) => S.map((s, i) => {
+    let poly = P.slice();
+    S.forEach((o, j) => {
+      if (j === i) return;
+      const nx = o[0] - s[0], ny = o[1] - s[1], mx = (o[0] + s[0]) / 2, my = (o[1] + s[1]) / 2;
+      poly = clipHalf(poly, (p) => -((p[0] - mx) * nx + (p[1] - my) * ny));
+    });
+    return poly;
+  });
+  for (let it = 0; it < 30; it++) {
+    const S = full(), C = cells(S);
+    seeds = seeds.map((s, i) => {
+      if (C[i].length < 3) return s;
+      let p = centroid2(C[i]);
+      if (mirror) {
+        const q = mirror(p);
+        // Close to the mirror line: onto it.
+        if (Math.hypot(q[0] - p[0], q[1] - p[1]) < size * 0.3) p = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+      }
+      return p;
+    });
+  }
+  // The lines between cells, where they're inside the piece.
+  const S = full(), C = cells(S);
+  const segs = [];
+  const key = (p) => `${Math.round(p[0] * 100)},${Math.round(p[1] * 100)}`;
+  const seen = new Set();
+  const onEdge = (p) => P.some((a, i) => segDist(p, a, P[(i + 1) % P.length]).d < 0.05);
+  for (const poly of C) poly.forEach((a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.05) return;
+    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    if (onEdge(mid) || !inPoly2(P, mid[0], mid[1])) return;
+    const k1 = `${key(a)}|${key(b)}`, k2 = `${key(b)}|${key(a)}`;
+    if (seen.has(k1) || seen.has(k2)) return;
+    seen.add(k1);
+    segs.push([a, b]);
+  });
+  // On a piece that is its own mirror image, one half's lines and their
+  // mirror images, so both halves come out exactly alike.
+  if (mirror) {
+    const half = [];
+    for (const [a, b] of segs) {
+      const sa = mirror.side(a), sb = mirror.side(b), eps = 1e-6;
+      if (Math.abs(sa) < eps && Math.abs(sb) < eps) { half.push([a, b, true]); continue; }
+      if (sa >= -eps && sb >= -eps) continue;
+      if (sa <= eps && sb <= eps) { half.push([a, b]); continue; }
+      const t = sa / (sa - sb), m2 = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      half.push(sa < 0 ? [a, m2] : [m2, b]);
+    }
+    segs.length = 0;
+    for (const [a, b, on] of half) {
+      segs.push([a, b]);
+      if (!on) segs.push([mirror(a), mirror(b)]);
+    }
+  }
+  // Back to shape coordinates.
+  const R0 = Math.max(MIN_RADIUS, shape.radius(c.th, c.t));
+  const back = ([x, y]) => ({ th: wrap(c.th + x / R0), t: c.t + y / shape.L });
+  // Copies onto every other piece the face maps to.
+  const maps = [];
+  const done = new Set([fi]);
+  maps.push((q) => q);
+  for (const g of transforms(sym)) {
+    const t = faceAt(net, shape, g.f(c));
+    if (t < 0 || done.has(t)) continue;
+    done.add(t);
+    maps.push(g.f);
+  }
+  return addPaths(net, shape, segs.map(([a, b]) => [back(a), back(b)]), { snap: 0.5, maps, minArea: 0.1 * size * size, removeNew: true });
+}
+
+/**
+ * A smooth curve through points (Catmull-Rom, in local millimetres round
+ * the first), as points about `step` mm apart; closed joins the last point
+ * back to the first.
+ */
+export function smoothPath(shape, pts, closed = false, step = 6) {
+  const n = pts.length;
+  if (n < 3) return pts.slice();
+  const ref = pts[0], m = metric(shape, ref), R = Math.max(MIN_RADIUS, shape.radius(ref.th, ref.t));
+  const P = pts.map((q) => m(q));
+  const get = (i) => (closed ? P[(i + n) % n] : P[Math.max(0, Math.min(n - 1, i))]);
+  const out = [];
+  const segs = closed ? n : n - 1;
+  for (let i = 0; i < segs; i++) {
+    const p0 = get(i - 1), p1 = get(i), p2 = get(i + 1), p3 = get(i + 2);
+    const k = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / step));
+    for (let s = 0; s < k; s++) {
+      const u = s / k, u2 = u * u, u3 = u2 * u;
+      const f = (a, b, c, d) => 0.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u2 + (3 * b - a - 3 * c + d) * u3);
+      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  if (!closed) out.push(P[n - 1]);
+  const back = ([x, y]) => ({ th: wrap(ref.th + x / R), t: ref.t + y / shape.L });
+  const res = out.map(back);
+  // The ends stay exactly where they were, so they still snap.
+  res[0] = { th: pts[0].th, t: pts[0].t };
+  if (!closed) res[res.length - 1] = { th: pts[n - 1].th, t: pts[n - 1].t };
+  return res;
+}
+
+// Saving --------------------------------------------------------------------------------
+
+export function compactNet(net) {
+  const r6 = (v) => Math.round(v * 1e6) / 1e6, r2 = (v) => Math.round(v * 100) / 100;
+  return {
+    nodes: net.nodes.map((n) => [r6(n.th), r6(n.t), n.rim, ...(n.d ? [r2(n.d)] : [])]),
+    edges: net.edges.map((e) => [e.a, e.b]),
+    holes: net.holes.map((h) => [r6(h.th), r6(h.t)]),
+  };
+}
+
+// Checks a saved network, dropping anything malformed. Null if unusable.
+export function cleanNet(src) {
+  const num = (v) => typeof v === 'number' && Number.isFinite(v);
+  if (!src || !Array.isArray(src.nodes) || !Array.isArray(src.edges)) return null;
+  const nodes = src.nodes.filter((n) => Array.isArray(n) && num(n[0]) && num(n[1]) && n[1] >= 0 && n[1] <= 1).map((n) => {
+    const rim = n[2] === 0 || n[2] === 1 ? n[2] : -1;
+    return { th: wrap(n[0]), t: rim >= 0 ? rim : n[1], rim, ...(num(n[3]) && n[3] ? { d: Math.max(-50, Math.min(50, n[3])) } : {}) };
+  });
+  if (nodes.length !== src.nodes.length) return null;
+  const edges = src.edges.filter((e) => Array.isArray(e) && Number.isInteger(e[0]) && Number.isInteger(e[1]) && e[0] !== e[1] && e[0] >= 0 && e[1] >= 0 && e[0] < nodes.length && e[1] < nodes.length).map(([a, b]) => ({ a, b }));
+  const holes = Array.isArray(src.holes) ? src.holes.filter((h) => Array.isArray(h) && num(h[0]) && num(h[1])).map(([th, t]) => ({ th: wrap(th), t })) : [];
+  return finish({ ...work({ nodes, edges, holes }) });
+}

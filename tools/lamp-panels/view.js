@@ -258,6 +258,20 @@ export function createView(canvas) {
         }
         continue;
       }
+      if (ov.node) {
+        // A node of the lead lines: a small ring, filled when selected;
+        // hidden round the back.
+        if (ov.n && dot(ov.n, sub(B.eye, ov.node)) < 0) continue;
+        const [x, y] = project(ov.node), r = (ov.active ? 5 : 2.5) * dpr;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.fillStyle = ov.active ? colors.sel : colors.bg;
+        ctx.fill();
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.stroke();
+        continue;
+      }
       if (ov.dot) {
         // A handle: a square, filled when it's the active one.
         const [x, y] = project(ov.dot), r = (ov.active ? 7 : 5) * dpr;

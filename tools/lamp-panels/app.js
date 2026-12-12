@@ -9,12 +9,14 @@ import { confirmDialog } from '../../shared/dialog.js';
 import { optionsSheet } from '../../shared/sheet.js';
 import { icon } from '../../shared/icons.js';
 import { strings } from './strings.js';
-import { PRESETS, buildShape, cleanProfile, regularPolygon, buildPanel, TAU, dot, sub, add, mul, dist, cross } from './shape.js';
+import { PRESETS, buildShape, cleanProfile, regularPolygon, TAU, wrap, dot, sub, add, mul, dist } from './shape.js';
 import * as E from './edit.js';
+import * as N from './net.js';
 import { createView } from './view.js';
 import { createProfileEditor } from './profile.js';
 import { sheetSVG, buildPattern } from './pattern.js';
 import { computeMesh, drift } from './compute.js';
+import { layoutNet, netFromDesign } from './convert.js';
 
 extendStrings(strings);
 
@@ -24,22 +26,22 @@ const T = (k, v) => t(`${TOOL_ID}.${k}`, v);
 const SOURCE_PATH = 'tools/lamp-panels/';
 const { main } = initPage({ toolId: TOOL_ID, toolName: name, license: 'MIT', sourcePath: SOURCE_PATH, app: true });
 
-// Saved: the design (shape, stamped panels, seed points) and the settings.
+// Saved: the design (shape and lead lines) and the settings.
 const store = openStore(TOOL_ID, { version: 1 });
 const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
-const TOOLS = ['select', 'stamp', 'draw', 'sculpt', 'seed', 'erase'];
+const TOOLS = ['select', 'draw', 'stamp', 'fill', 'sculpt', 'erase'];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
-  tool: 'stamp', size: 45, autoFill: true, labels: false, solid: true,
+  tool: 'select', size: 45, labels: false, solid: true,
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true },
   hole: false,
   curve: false,
   sculpt: { mode: 'raise', radius: 60, strength: 2 },
-  erase: { radius: 30 },
+  erase: { radius: 10 },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
 };
 const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
@@ -47,9 +49,8 @@ function cleanSettings(s) {
   const o = s && typeof s === 'object' ? s : {};
   const st = o.stamp || {}, g = o.glass || {}, sy = o.sym || {}, sc = o.sculpt || {};
   return {
-    tool: TOOLS.includes(o.tool) ? o.tool : o.tool === 'turn' ? 'select' : DEFAULTS.tool,
+    tool: TOOLS.includes(o.tool) ? o.tool : DEFAULTS.tool,
     size: num(o.size, 10, 300, DEFAULTS.size),
-    autoFill: typeof o.autoFill === 'boolean' ? o.autoFill : DEFAULTS.autoFill,
     labels: o.labels === true,
     solid: typeof o.solid === 'boolean' ? o.solid : DEFAULTS.solid,
     sym: { n: Math.round(num(sy.n, 1, 24, DEFAULTS.sym.n)), mirror: typeof sy.mirror === 'boolean' ? sy.mirror : DEFAULTS.sym.mirror },
@@ -64,7 +65,7 @@ function cleanSettings(s) {
       radius: num(sc.radius, 10, 400, DEFAULTS.sculpt.radius),
       strength: num(sc.strength, 0.2, 20, DEFAULTS.sculpt.strength),
     },
-    erase: { radius: num((o.erase || {}).radius, 5, 300, DEFAULTS.erase.radius) },
+    erase: { radius: num((o.erase || {}).radius, 2, 100, DEFAULTS.erase.radius) },
     hole: o.hole === true,
     curve: o.curve === true,
     glass: {
@@ -79,27 +80,39 @@ function cleanSettings(s) {
 let settings = cleanSettings(saving ? store.get('settings') : null);
 const editOpts = () => ({ sym: settings.sym, size: settings.size });
 
-function freshDesign(profile = PRESETS.dome) {
+function freshDesign(profile = PRESETS.dome, kind = 'rows') {
   const shapeDef = cleanProfile(profile);
-  const s = buildShape(shapeDef);
-  return E.layout({ shape: shapeDef, panels: [], seeds: [] }, s, 'rows', editOpts());
+  return { shape: shapeDef, net: layoutNet(buildShape(shapeDef), shapeDef, kind, editOpts()) };
+}
+// A saved design: lead lines, or (saved before there were lead lines)
+// stamped panels and orbs, turned into lines once.
+function loadDesign(src) {
+  if (!src || typeof src !== 'object') return null;
+  const shapeDef = cleanProfile(src.shape);
+  const net = N.cleanNet(src.net);
+  if (net) return { shape: shapeDef, net };
+  if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
+  try {
+    const old = E.cleanDesign(src, shapeDef);
+    if (!old.panels.length && !old.seeds.length) return null;
+    return { shape: shapeDef, net: netFromDesign(old, buildShape(shapeDef), editOpts()) };
+  } catch {
+    return null;
+  }
 }
 
-let design = saving ? E.cleanDesign(store.get('design'), null) : null;
-if (!design || !design.shape) design = freshDesign();
-design.shape = cleanProfile(design.shape);
+let design = saving ? loadDesign(store.get('design')) : null;
+if (!design) design = freshDesign();
 let shape = buildShape(design.shape);
 const past = [], future = [];
 let result = null, selected = -1;
-// The stamped panel or seed being edited, found again by where it is.
-let sel = null; // { kind: 'panel' | 'seed', th, t, corner }
 
 let saveTimer = 0;
 function writeNow() {
   clearTimeout(saveTimer);
   saveTimer = 0;
   if (!saving) return;
-  store.set('design', E.compact(design));
+  store.set('design', { shape: design.shape, net: N.compactNet(design.net) });
   store.set('settings', settings);
 }
 function save() {
@@ -108,6 +121,8 @@ function save() {
 }
 // Leaving the page (or reloading) right after a change still keeps it.
 addEventListener('pagehide', () => { if (saveTimer) writeNow(); });
+
+// Elements ------------------------------------------------------------
 
 // Elements ------------------------------------------------------------
 
@@ -173,30 +188,27 @@ function segField(legend, options, get, set) {
 const btn = (label, onclick, cls = 'btn') => h('button', { type: 'button', class: cls, onclick }, label);
 const fieldset = (legend, ...kids) => h('fieldset', { class: 'lp-group' }, h('legend', {}, legend), ...kids);
 
+
 // Icons: stroke drawings on a 24px grid, static markup only.
 const ICONS = {
   select: '<path d="M6 3l13 7-6 2-2.5 6z"/>',
   stamp: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/>',
   sculpt: '<path d="M3 17c3 0 4.5-7 9-7s6 7 9 7"/><path d="M3 21h18M12 3v4M9.5 5.5L12 3l2.5 2.5"/>',
-  draw: '<path d="M5 19L8 5l11 5-4 9z"/><path d="M5 19h.01M8 5h.01M19 10h.01M15 19h.01" stroke-width="4" stroke-linecap="round"/>',
-  seed: '<path d="M4 4h16v16H4z"/><path d="M12 8v8M8 12h8"/>',
+  draw: '<path d="M4 19L9 6l6 8 5-9"/><path d="M4 19h.01M9 6h.01M15 14h.01M20 5h.01" stroke-width="4" stroke-linecap="round"/>',
   erase: '<path d="M9 20h11M4 15l8-9 7 6-7 8H8z"/>',
-  fill: '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3z"/><path d="M14 14h7v7h-7z" stroke-dasharray="2 2"/>',
+  fill: '<path d="M3 3h18v18H3z"/><path d="M3 12h9l4-9M12 12l4 9M12 12l9-2" stroke-dasharray="2 2"/>',
   undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
   redo: '<path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/>',
-  left: '<path d="M4 4v6h6"/><path d="M4.5 10A8 8 0 1 1 6 17"/>',
-  right: '<path d="M20 4v6h-6"/><path d="M19.5 10A8 8 0 1 0 18 17"/>',
-  smaller: '<path d="M4 4h16v16H4z"/><path d="M8 12h8"/>',
-  bigger: '<path d="M4 4h16v16H4z"/><path d="M12 8v8M8 12h8"/>',
   out: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
   in: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
-  addCorner: '<path d="M4 19L11 6l7 13z"/><path d="M18 3v6M15 6h6"/>',
-  removeCorner: '<path d="M4 19L11 6l7 13z"/><path d="M15 6h6"/>',
+  split: '<path d="M3 16l9-8 9 8"/><path d="M12 8h.01" stroke-width="5" stroke-linecap="round"/>',
+  curve: '<path d="M3 18C6 6 18 6 21 18"/><path d="M3 18h.01M21 18h.01" stroke-width="4" stroke-linecap="round"/>',
+  relax: '<path d="M3 12h4l3-6 4 12 3-6h4"/>',
+  hole: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" stroke-dasharray="3 2.5"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   done: '<path d="M5 12l5 5 9-10"/>',
   multi: '<path d="M3 3h8v8H3zM13 13h8v8h-8z"/><path d="M17 3v6M14 6h6"/>',
-  freeze: '<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5"/>',
   keys: '<path d="M2 6h20v12H2z"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" stroke-linecap="round"/>',
 };
 const ico = (n) => {
@@ -221,36 +233,34 @@ const canvas = h('canvas', {
 const view = createView(canvas);
 const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
 const status = h('p', { class: 'lp-state', role: 'status' }, name);
-const TOOL_KEYS = { select: 'v', stamp: 's', draw: 'd', sculpt: 'b', seed: 'a', erase: 'e' };
+const TOOL_KEYS = { select: 'v', draw: 'd', stamp: 's', fill: 'f', sculpt: 'b', erase: 'e' };
 const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL_KEYS[k], {
   'data-tool': k, 'aria-pressed': String(settings.tool === k), onclick: () => toolClick(k),
 }));
-const fillBtn = toolBtn('fill', T('cap.fill'), T('fillTitle'), 'f', { onclick: () => fillAll() });
 const undoBtn = toolBtn('undo', T('cap.undo'), T('undoTitle'), 'Control+Z', { onclick: () => undo() });
 const redoBtn = toolBtn('redo', T('cap.redo'), T('redoTitle'), 'Control+Y', { onclick: () => redo() });
 const moreBtn = toolBtn('more', T('cap.more'), T('moreTitle'), '', { class: 'lp-tool lp-mob', 'aria-haspopup': 'dialog', onclick: () => optSheet.open() });
-const toolbar = h('div', { class: 'lp-tools', role: 'toolbar', 'aria-label': T('tools') }, toolBtns, fillBtn, undoBtn, redoBtn, moreBtn);
+const toolbar = h('div', { class: 'lp-tools', role: 'toolbar', 'aria-label': T('tools') }, toolBtns, undoBtn, redoBtn, moreBtn);
 const optSheet = optionsSheet({ title: T('options'), sourcePath: SOURCE_PATH, returnFocus: moreBtn });
 document.body.append(optSheet.sheet);
 
-// The selected panel's own toolbar, over the view.
+// The selection's own toolbar, over the view. Each button says which
+// kinds of selection it works on.
 const ctxInfo = h('span', { class: 'lp-ctx-info' });
-const ctxPanel = [
-  ctxBtn('left', T('ctx.left'), 'Shift+R', () => editSel({ turn: -1 })),
-  ctxBtn('right', T('ctx.right'), 'R', () => editSel({ turn: 1 })),
-  ctxBtn('smaller', T('ctx.smaller'), '[', () => editSel({ scale: 1 / 1.1 })),
-  ctxBtn('bigger', T('ctx.bigger'), ']', () => editSel({ scale: 1.1 })),
-  ctxBtn('in', T('ctx.in'), 'PageDown', () => editSel({ push: -1 })),
-  ctxBtn('out', T('ctx.out'), 'PageUp', () => editSel({ push: 1 })),
-  ctxBtn('addCorner', T('ctx.addCorner'), 'N', () => editSel({ addCorner: true })),
-  ctxBtn('removeCorner', T('ctx.removeCorner'), 'Delete', () => editSel({ removeCorner: true })),
-];
-const ctxFreeze = ctxBtn('freeze', T('ctx.freeze'), 'K', () => freezeSel());
+const CTX = [
+  ['in', T('ctx.in'), 'PageDown', ['node', 'line', 'piece'], () => pushSel(-1)],
+  ['out', T('ctx.out'), 'PageUp', ['node', 'line', 'piece'], () => pushSel(1)],
+  ['split', T('ctx.split'), 'N', ['line'], () => splitSel()],
+  ['curve', T('ctx.curve'), 'U', ['line'], () => curveSel(1)],
+  ['hole', T('ctx.hole'), 'H', ['piece'], () => holeSel()],
+  ['fill', T('ctx.fill'), 'F', ['piece'], () => fillSel()],
+  ['relax', T('ctx.relax'), 'R', ['node', 'line', 'piece'], () => relaxSel()],
+].map(([n, label, keys, kinds, fn]) => { const b = ctxBtn(n, label, keys, fn); b.kinds = kinds; return b; });
 const ctxMulti = ctxBtn('multi', T('ctx.multi'), 'Control+Click', () => { multiMode = !multiMode; showSelection(); announce(T(multiMode ? 'multiOn' : 'multiOff')); });
 const ctxBar = h('div', { class: 'lp-ctx', role: 'toolbar', 'aria-label': T('ctx.label'), hidden: true },
-  ctxInfo, ctxPanel, ctxFreeze, ctxMulti,
+  ctxInfo, CTX, ctxMulti,
   ctxBtn('trash', T('ctx.delete'), 'Delete', () => deleteSel()),
-  ctxBtn('done', T('ctx.done'), 'Escape', () => { multiMode = false; select(null); canvas.focus(); }));
+  ctxBtn('done', T('ctx.done'), 'Escape', () => { multiMode = false; select([]); canvas.focus(); }));
 
 // What the current tool does, and its settings.
 const fields = [];
@@ -261,6 +271,10 @@ const drawCancel = btn(T('draw.cancel'), () => cancelDraw());
 const makesField = () => keep(segField(T('makes'), [[false, T('makes.glass')], [true, T('makes.hole')]], () => settings.hole, (v) => setHole(v)));
 const toolOpts = {
   select: h('div', {}, h('p', { class: 'lp-help' }, T('help.select'))),
+  draw: h('div', {}, h('p', { class: 'lp-help' }, T('help.draw')),
+    keep(segField(T('outline'), [[false, T('outline.corners')], [true, T('outline.curves')]], () => settings.curve, (v) => { settings.curve = v; save(); drawOverlay(); })),
+    makesField(),
+    h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
   stamp: h('div', {},
     h('p', { class: 'lp-help' }, T('help.stamp')),
     makesField(),
@@ -268,19 +282,17 @@ const toolOpts = {
     keep(sliderField(T('width'), () => settings.stamp.width, (v) => { settings.stamp.width = v; save(); }, { min: 8, max: 400 })),
     keep(sliderField(T('turnBy'), () => settings.stamp.turn, (v) => { settings.stamp.turn = v; save(); }, { min: -180, max: 180, step: 5 })),
     keep(checkField(T('follow'), () => settings.stamp.follow, (v) => { settings.stamp.follow = v; save(); }))),
-  draw: h('div', {}, h('p', { class: 'lp-help' }, T('help.draw')), makesField(),
-    keep(segField(T('outline'), [[false, T('outline.corners')], [true, T('outline.curves')]], () => settings.curve, (v) => { settings.curve = v; save(); drawOverlay(); })),
-    h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
+  fill: h('div', {}, h('p', { class: 'lp-help' }, T('help.fill')),
+    keep(sliderField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300, step: 5 }))),
   sculpt: h('div', {},
     h('p', { class: 'lp-help' }, T('help.sculpt')),
     keep(segField(T('sculpt.mode'), SCULPT_MODES.map((k) => [k, T(`sculpt.${k}`)]), () => settings.sculpt.mode, (v) => { settings.sculpt.mode = v; save(); })),
     keep(sliderField(T('sculpt.radius'), () => settings.sculpt.radius, (v) => { settings.sculpt.radius = v; save(); }, { min: 10, max: 400, step: 5 })),
     keep(sliderField(T('sculpt.strength'), () => settings.sculpt.strength, (v) => { settings.sculpt.strength = v; save(); }, { min: 0.2, max: 20, step: 0.2 })),
     h('div', { class: 'lp-buttons' }, btn(T('sculpt.flatten'), () => flattenSculpt()))),
-  seed: h('div', {}, h('p', { class: 'lp-help' }, T('help.seed'))),
   erase: h('div', {},
     h('p', { class: 'lp-help' }, T('help.erase')),
-    keep(sliderField(T('eraseSize'), () => settings.erase.radius, (v) => { settings.erase.radius = v; save(); }, { min: 5, max: 300, step: 5 }))),
+    keep(sliderField(T('eraseSize'), () => settings.erase.radius, (v) => { settings.erase.radius = v; save(); }, { min: 2, max: 100, step: 1 }))),
 };
 const toolTitle = h('h2', { class: 'lp-h2 lp-tool-title' });
 const toolPanel = h('section', { class: 'lp-tool-opts', 'aria-labelledby': 'lp-tool-title' }, toolTitle, Object.values(toolOpts));
@@ -289,7 +301,7 @@ toolTitle.id = 'lp-tool-title';
 function setTool(k) {
   if (popTool && popTool !== k) closePop();
   if (k !== 'draw') cancelDraw(true);
-  if (k !== 'select') select(null);
+  if (k !== 'select') select([], true);
   settings.tool = k;
   toolBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === k)));
   for (const [n, el] of Object.entries(toolOpts)) el.hidden = n !== k;
@@ -299,6 +311,7 @@ function setTool(k) {
   showSelection();
   save();
 }
+
 
 // Phones: holding a tool (or tapping the tool already in use) opens its
 // settings in a small popup over the tool bar, so a brush size is one
@@ -361,28 +374,27 @@ document.addEventListener('pointerdown', (e) => {
   if (popTool && !pop.contains(e.target) && !e.target.closest?.('.lp-tool')) closePop();
 }, true);
 
+
 // Panels tab
 const recomputeSetting = () => { save(); requestCompute(); };
 
 const panelsTab = h('div', {},
-  fieldset(T('others'),
-    h('p', { class: 'lp-help' }, T('othersHelp')),
-    keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; recomputeSetting(); }, { min: 10, max: 300 })),
+  fieldset(T('layout'),
+    h('p', { class: 'lp-help' }, T('layoutHelp')),
+    keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300 })),
     h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('layout') },
-      h('span', { class: 'lp-buttons-label', 'aria-hidden': 'true' }, T('layout')),
-      ['rows', 'columns', 'organic'].map((k) => btn(T(`layout.${k}`), () => commit(E.layout(design, shape, k, editOpts()))))),
-    h('div', { class: 'lp-buttons' }, btn(T('fill'), () => fillAll())),
-    keep(checkField(T('autoFill'), () => settings.autoFill, (v) => { settings.autoFill = v; save(); }))),
+      ['rows', 'columns', 'organic'].map((k) => btn(T(`layout.${k}`), () => layOut(k))))),
+  h('div', { class: 'lp-buttons' }, btn(T('relaxAll'), () => { commit({ ...design, net: N.relax(design.net, shape, null, settings.sym) }); announce(T('relaxed')); })),
   fieldset(T('symmetry'),
+    h('p', { class: 'lp-help' }, T('symmetryHelp')),
     h('div', { class: 'lp-row' },
-      keep(numberField(T('repeat'), () => settings.sym.n, (v) => { settings.sym.n = Math.round(v); recomputeSetting(); }, { min: 1, max: 24 }))),
-    keep(checkField(T('mirror'), () => settings.sym.mirror, (v) => { settings.sym.mirror = v; recomputeSetting(); }))),
+      keep(numberField(T('repeat'), () => settings.sym.n, (v) => { settings.sym.n = Math.round(v); save(); }, { min: 1, max: 24 }))),
+    keep(checkField(T('mirror'), () => settings.sym.mirror, (v) => { settings.sym.mirror = v; save(); }))),
   keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
   keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); })),
   h('div', { class: 'lp-buttons' },
-    btn(T('clearStamps'), () => commit(E.fill({ ...design, panels: [] }, shape, editOpts()))),
     btn(T('startOver'), async () => {
-      if (await confirmDialog({ title: T('startOverTitle'), body: T('startOverBody'), confirmLabel: T('startOver') })) commit(freshDesign());
+      if (await confirmDialog({ title: T('startOverTitle'), body: T('startOverBody'), confirmLabel: T('startOver') })) { select([], true); commit(freshDesign()); }
     })),
 );
 
@@ -489,7 +501,7 @@ tablist.addEventListener('keydown', (e) => {
 });
 
 // Keyboard shortcuts, listed in a dialog (? opens it).
-const KEYS = ['tools', 'fill', 'hole', 'sculpt', 'sides', 'size', 'turn', 'move', 'push', 'corner', 'addCorner', 'multi', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
+const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'move', 'push', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
 const keysDialog = h('dialog', { class: 'dialog lp-keys', 'aria-labelledby': 'lp-keys-title' },
   h('h2', { class: 'dialog-title', id: 'lp-keys-title' }, T('keys.title')),
   h('dl', { class: 'lp-keys-list' }, KEYS.flatMap((k) => [h('dt', {}, T(`kk.${k}`)), h('dd', {}, T(`kd.${k}`))])),
@@ -523,17 +535,13 @@ function arrange() {
 narrow.addEventListener('change', arrange);
 arrange();
 
+
 // Design changes --------------------------------------------------------
 
-// Points where the design changed (with their symmetric copies): filling
-// after a change only moves the panels near them.
-const aroundOf = (list) => list.flatMap((q) => E.images(q.th, settings.sym).map((im) => shape.point(im.th, q.t)));
-function withFill(d, changedAt) {
-  return settings.autoFill ? E.fill(d, shape, editOpts(), { around: aroundOf(changedAt) }) : d;
-}
-function fillAll() {
-  commit(E.fill(design, shape, editOpts()));
-  announce(T('filled'));
+function layOut(kind) {
+  select([], true);
+  commit({ ...design, net: layoutNet(shape, design.shape, kind, editOpts()) });
+  announce(T('laidOut'));
 }
 
 function flattenSculpt() {
@@ -607,7 +615,7 @@ function runCompute() {
     const mesh = computeMesh(design, st, shape);
     const pattern = buildPattern(mesh, settings.glass);
     pattern.totals.drift = drift(shape, mesh);
-    r = { verts: mesh.verts, faces: mesh.faces, edgeOrbs: mesh.edgeOrbs, pattern };
+    r = { net: design.net, verts: mesh.verts, faces: mesh.faces, pattern };
   } catch (err) {
     status.textContent = T('failed', { error: err.message });
     canvas.dataset.ready = String(id);
@@ -667,7 +675,7 @@ function renderTotals() {
   const items = result.pattern.pieces.filter((p) => p.warn.length).slice(0, 60);
   checks.replaceChildren(...(items.length ? items.map((p) => h('li', {}, h('button', {
     type: 'button', class: 'lp-link',
-    onclick: () => selectFace(p.face),
+    onclick: () => pieceOfFace(p.face),
   }, T('piece', { label: p.label, issues: p.warn.map((w) => T(`warn.${w}`)).join(', ') })))) : [h('li', { class: 'lp-help' }, T('checkNone'))]));
 }
 
@@ -713,29 +721,10 @@ function printPattern() {
   window.print();
 }
 
+
 // Pointer and keyboard -------------------------------------------------
 
 const deg = Math.PI / 180;
-const stampPoly = (hit, dir) => {
-  const { sides, width, turn, follow } = settings.stamp;
-  let a = Math.PI / 2;
-  if (follow && dir) {
-    const f = shape.frame(hit.th, hit.t);
-    a = Math.atan2(dot(dir, f.e2), dot(dir, f.e1));
-  }
-  return regularPolygon(sides, width, a + turn * deg);
-};
-const stampSpacing = () => {
-  const { sides, width } = settings.stamp;
-  return sides % 2 ? width / 2 + width / 2 / Math.cos(Math.PI / sides) : width;
-};
-const eraseRadius = () => settings.erase.radius;
-const angleDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= TAU; while (d < -Math.PI) d += TAU; return d; };
-
-function snap(hit, width = settings.stamp.width) {
-  const tol = (width * 0.3) / Math.max(1, shape.radius(hit.th, hit.t));
-  return { ...hit, th: E.snapToMirror(hit.th, settings.sym, tol) };
-}
 function announce(text) { status.textContent = text; }
 
 // Stamp and Draw make glass, or holes: places with no glass at all.
@@ -746,13 +735,55 @@ function setHole(v) {
   announce(T(v ? 'holeNow' : 'glassNow'));
 }
 
-// Stamp, Add panel and Erase work in strokes: press, drag, let go.
+// Shape coordinates of the point x, y mm from `at` in the shade's tangent
+// plane (x along e1, y along e2). Past a rim, t runs past 0 or 1.
+function tangentToShape(at, x, y) {
+  const f = shape.frame(at.th, at.t);
+  const gth = dot(shape.dth(at.th, at.t), f.e1) || 1, gt = dot(shape.dt(at.th, at.t), f.e2) || 1;
+  return { th: wrap(at.th + x / gth), t: at.t + y / gt };
+}
+// Points counter-clockwise seen from outside.
+function ccw(pts) {
+  const m = N.metric(shape, pts[0]), P = pts.map((q) => m(q));
+  let a = 0;
+  P.forEach((p, i) => { const q = P[(i + 1) % P.length]; a += p[0] * q[1] - q[0] * p[1]; });
+  return a < 0 ? pts.slice().reverse() : pts;
+}
+// Millimetres on the shade per CSS pixel on screen, at q.
+function mmPerPx(q) {
+  const f = shape.frame(q.th, q.t), a = view.toClient(f.p), b = view.toClient(add(f.p, mul(f.e1, 10)));
+  return 10 / Math.max(0.1, Math.hypot(b[0] - a[0], b[1] - a[1]));
+}
+const surf = (q) => shape.point(q.th, Math.min(1, Math.max(0, q.t)));
+
+const stampPoly = (hit, dir) => {
+  const { sides, width, turn, follow } = settings.stamp;
+  let a = Math.PI / 2;
+  if (follow && dir) {
+    const f = shape.frame(hit.th, hit.t);
+    a = Math.atan2(dot(dir, f.e2), dot(dir, f.e1));
+  }
+  return regularPolygon(sides, width, a + turn * deg);
+};
+const stampOutline = (hit, dir) => ccw(stampPoly(hit, dir).map(([x, y]) => tangentToShape(hit, x, y)));
+const stampSpacing = () => {
+  const { sides, width } = settings.stamp;
+  return sides % 2 ? width / 2 + width / 2 / Math.cos(Math.PI / sides) : width;
+};
+const eraseRadius = () => settings.erase.radius;
+const minArea = () => 0.06 * settings.size * settings.size;
+
+function snap(hit, width = settings.stamp.width) {
+  const tol = (width * 0.3) / Math.max(1, shape.radius(hit.th, hit.t));
+  return { ...hit, th: N.snapMirror(hit.th, settings.sym, tol) };
+}
+
+// Stamp, Erase and Sculpt work in strokes: press, drag, let go.
 function applyAt(d, hit, dir) {
-  const tool = settings.tool;
-  if (tool === 'stamp') return E.stamp(d, shape, { th: hit.th, t: hit.t, poly: stampPoly(hit, dir), ...(settings.hole ? { hole: true } : {}) }, editOpts());
-  if (tool === 'seed') return E.addSeed(d, shape, hit.th, hit.t, editOpts());
-  if (tool === 'erase') return E.erase(d, shape, hit.th, hit.t, eraseRadius(), editOpts());
-  if (tool === 'sculpt') return { ...d, shape: E.sculptDab(d.shape, shape, hit.th, hit.t, settings.sculpt, settings.sym) };
+  const tool = settings.tool, sym = settings.sym;
+  if (tool === 'stamp') return { ...d, net: N.stampOutline(d.net, shape, stampOutline(hit, dir), { sym, hole: settings.hole, minArea: minArea() }) };
+  if (tool === 'erase') return { ...d, net: N.eraseAt(d.net, shape, hit, eraseRadius(), sym) };
+  if (tool === 'sculpt') return { ...d, shape: E.sculptDab(d.shape, shape, hit.th, hit.t, settings.sculpt, sym) };
   return d;
 }
 
@@ -761,16 +792,16 @@ function startStroke(hit) {
   stroke = { base: design, pts: [settings.tool === 'stamp' ? snap(hit) : hit] };
   design = applyAt(design, stroke.pts[0], null);
   if (settings.tool === 'sculpt') setShape();
-  strokeOverlay();
+  view.setOverlays(previewAt(stroke.pts[0]));
   requestCompute();
 }
 function extendStroke(hit) {
   const last = stroke.pts[stroke.pts.length - 1];
   const P = shape.point(last.th, last.t), Q = shape.point(hit.th, hit.t), d = dist(P, Q);
-  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'seed' ? settings.size * 0.9 : settings.tool === 'sculpt' ? settings.sculpt.radius * 0.25 : eraseRadius() * 0.5;
+  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'sculpt' ? settings.sculpt.radius * 0.25 : eraseRadius() * 0.5;
   if (d < spacing) return;
   const f = spacing / d;
-  let next = { th: (((last.th + angleDiff(hit.th, last.th) * f) % TAU) + TAU) % TAU, t: last.t + (hit.t - last.t) * f };
+  let next = { th: wrap(last.th + N.wpi(hit.th - last.th) * f), t: last.t + (hit.t - last.t) * f };
   if (settings.tool === 'stamp') next = snap(next);
   stroke.pts.push(next);
   if (settings.tool === 'stamp' && stroke.pts.length === 2 && settings.stamp.follow) {
@@ -782,17 +813,16 @@ function extendStroke(hit) {
     design = applyAt(design, next, sub(shape.point(next.th, next.t), shape.point(prev.th, prev.t)));
   }
   if (settings.tool === 'sculpt') setShape();
-  strokeOverlay();
+  view.setOverlays(previewAt(next));
   requestCompute();
   if (d - spacing >= spacing) extendStroke(hit);
 }
 function endStroke() {
-  const { base, pts } = stroke;
+  const { base } = stroke;
   stroke = null;
   view.setOverlays(restOverlays());
   if (design === base) return;
-  // Sculpting moves the surface under the panels, not the panels.
-  const next = settings.tool === 'sculpt' ? design : withFill(design, pts);
+  const next = design;
   design = base;
   commit(next, base);
 }
@@ -808,323 +838,312 @@ function cancelStroke() {
 
 // Outlines of what the tool would do at a point (all symmetric copies).
 function previewAt(hit) {
-  if (settings.tool === 'erase') return [...eraseRing(hit), ...orbOverlays()];
-  if (!hit || settings.tool === 'select' || settings.tool === 'draw') return [];
-  if (settings.tool === 'stamp') hit = snap(hit);
-  const out = [];
-  for (const im of E.images(hit.th, settings.sym)) {
-    if (settings.tool === 'stamp') {
-      let poly = stampPoly(hit, null);
-      if (im.mirror) poly = poly.map(([x, y]) => [-x, y]).reverse();
-      out.push({ pts: buildPanel(shape, { th: im.th, t: hit.t, poly }).corners, dash: out.length > 0 });
-    } else {
-      const r = settings.tool === 'erase' ? eraseRadius() : settings.tool === 'sculpt' ? settings.sculpt.radius : settings.size / 2;
-      out.push({ pts: circle(im.th, hit.t, r), dash: settings.tool === 'erase' || out.length > 0 });
-    }
+  if (!hit) return restOverlays();
+  const tool = settings.tool, G = N.transforms(settings.sym);
+  if (tool === 'stamp') {
+    const pts = stampOutline(snap(hit), null);
+    return G.map((g, k) => ({ pts: pts.map((q) => surf(g.f(q))), dash: k > 0 }));
   }
-  return out;
+  if (tool === 'erase' || tool === 'sculpt') {
+    const r = tool === 'erase' ? eraseRadius() : settings.sculpt.radius;
+    return G.map((g) => { const q = g.f(hit); return { pts: circle(q.th, q.t, r), dash: true }; });
+  }
+  if (tool === 'fill') {
+    const fi = N.faceAt(design.net, shape, hit);
+    return fi < 0 ? [] : pieceCopies(design.net, fi).map((f, k) => ({ pts: pieceOutline(design.net, f), dash: k > 0 }));
+  }
+  return restOverlays();
 }
-const eraseRing = (hit) => (hit ? E.images(hit.th, settings.sym).map((im) => ({ pts: circle(im.th, hit.t, eraseRadius()), dash: true })) : []);
 const circle = (th, t, r) => {
   const f = shape.frame(th, t);
   return Array.from({ length: 28 }, (_, k) => add(f.p, add(mul(f.e1, r * Math.cos((k * TAU) / 28)), mul(f.e2, r * Math.sin((k * TAU) / 28)))));
 };
-function strokeOverlay() {
-  if (settings.tool === 'sculpt') { view.setOverlays(previewAt(stroke.pts[stroke.pts.length - 1])); return; }
-  if (settings.tool === 'erase') { view.setOverlays(previewAt(stroke.pts[stroke.pts.length - 1])); return; }
-  if (settings.tool !== 'stamp') { view.setOverlays([]); return; }
-  const fresh = design.panels.slice(-E.images(0, settings.sym).length * stroke.pts.length);
-  view.setOverlays(fresh.map((p) => ({ pts: buildPanel(shape, p).corners })));
-}
 
-// Selecting and changing stamped panels and hand-placed panels -------------
+// Selecting nodes, lines and pieces -----------------------------------------
 
-const same = (a, b) => Math.abs(Math.sin((a.th - b.th) / 2)) < 1e-6 && Math.abs(a.t - b.t) < 1e-6;
-// More orbs selected along with sel (Ctrl or Cmd click, or Select more on
-// a phone): { kind, th, t } each. Changes apply to all of them at once.
-let more = [];
+// The selection, kept by where things are (indices change with every edit
+// that adds or takes away lines): { kind: 'node', q }, { kind: 'line', a, b }
+// or { kind: 'piece', q } with q a point inside the piece.
+let sel = [];
 let multiMode = false;
-const selection = () => (sel ? [sel, ...more] : []);
-function setSelection(refs, quiet = true) {
-  sel = refs.length ? { corner: -1, ...refs[0] } : null;
-  more = refs.slice(1).map((r) => ({ kind: r.kind, th: r.th, t: r.t }));
+const pos = (n) => ({ th: n.th, t: n.t });
+const edgeOf = (net, a, b) => net.edges.findIndex((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
+function refOf(net, kind, i) {
+  if (kind === 'node') return { kind, q: pos(net.nodes[i]) };
+  if (kind === 'line') { const e = net.edges[i]; return { kind, a: pos(net.nodes[e.a]), b: pos(net.nodes[e.b]) }; }
+  return { kind, q: N.insidePoint(net, shape, i) };
+}
+function find(net, r) {
+  if (r.kind === 'node') return N.nodeAt(net, r.q, 1e-7);
+  if (r.kind === 'line') {
+    const a = N.nodeAt(net, r.a, 1e-7), b = N.nodeAt(net, r.b, 1e-7);
+    return a < 0 || b < 0 ? -1 : edgeOf(net, a, b);
+  }
+  return N.faceAt(net, shape, r.q);
+}
+// The selection as indices into the current lines: { kind, i }.
+const resolved = () => sel.map((r) => ({ kind: r.kind, i: find(design.net, r) })).filter((r) => r.i >= 0);
+const keepSel = (net, R) => { sel = R.map((r) => refOf(net, r.kind, r.i)); };
+// The nodes a selection moves: a node, a line's ends, a piece's corners.
+function nodesOf(net, R) {
+  const out = new Set(), F = N.faces(net, shape);
+  for (const r of R) {
+    if (r.kind === 'node') out.add(r.i);
+    else if (r.kind === 'line') { out.add(net.edges[r.i].a); out.add(net.edges[r.i].b); }
+    else F[r.i]?.v.forEach((v) => out.add(v));
+  }
+  return [...out];
+}
+function select(list, quiet = false) {
+  sel = list;
   showSelection();
-  if (!quiet) announce(refs.length > 1 ? T('sel.many', { n: refs.length }) : refs.length ? T(sel.kind === 'panel' ? 'sel.panel' : 'sel.seed') : T('sel.none'));
+  if (!quiet) announce(selText());
 }
-// Adds an orb to the selection, or takes it out.
-function toggleRef(ref) {
-  const q = ref.kind === 'panel' ? design.panels[ref.i] : design.seeds[ref.i];
-  if (!q) return;
-  const r = { kind: ref.kind, th: q.th, t: q.t }, all = selection();
-  const at = all.findIndex((x) => x.kind === r.kind && same(x, r));
-  setSelection(at >= 0 ? all.filter((_, j) => j !== at) : [...all, r], false);
+function toggle(pick) {
+  const R = resolved(), at = R.findIndex((r) => r.kind === pick.kind && r.i === pick.i);
+  keepSel(design.net, at >= 0 ? R.filter((_, k) => k !== at) : [...R, pick]);
+  showSelection();
+  announce(selText());
 }
-const inSelection = (ref) => {
-  const q = ref.kind === 'panel' ? design.panels[ref.i] : design.seeds[ref.i];
-  return !!q && selection().some((x) => x.kind === ref.kind && same(x, q));
+const lineLength = (net, e) => dist(surf(net.nodes[e.a]), surf(net.nodes[e.b]));
+function selText() {
+  const R = resolved(), net = design.net;
+  if (!R.length) return T('sel.none');
+  if (R.length > 1) return T('sel.many', { n: R.length });
+  const r = R[0];
+  if (r.kind === 'node') { const n = net.nodes[r.i]; return T(n.rim >= 0 ? 'sel.rimNode' : 'sel.node', { d: fmt(n.d || 0, 1) }); }
+  if (r.kind === 'line') return T('sel.line', { l: fmt(lineLength(net, net.edges[r.i]), 0) });
+  const f = N.faces(net, shape)[r.i];
+  return T(N.holeFaces(net, shape).has(r.i) ? 'sel.hole' : 'sel.piece', { n: f.v.length });
+}
+
+// Where a node is drawn: as worked out (pushed in or out to flatten the
+// glass), or on the shade until that's done.
+function nodePos(i) {
+  const net = design.net;
+  if (result && result.net === net) { const V = result.verts; return [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]]; }
+  const n = net.nodes[i], f = shape.frame(n.th, n.t);
+  return add(f.p, mul(f.n, n.d || 0));
+}
+// The shade's normal at every node, for hiding the ones round the back.
+let normalsFor = null;
+function normals() {
+  const net = design.net;
+  if (normalsFor?.net !== net || normalsFor.shape !== shape) normalsFor = { net, shape, n: net.nodes.map((q) => shape.frame(q.th, q.t).n) };
+  return normalsFor.n;
+}
+const segDist2 = (x, y, a, b) => {
+  const ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy;
+  const s = l2 ? Math.max(0, Math.min(1, ((x - a[0]) * ux + (y - a[1]) * uy) / l2)) : 0;
+  return Math.hypot(x - a[0] - ux * s, y - a[1] - uy * s);
 };
-function selIndex() {
-  if (!sel) return -1;
-  const list = sel.kind === 'panel' ? design.panels : design.seeds;
-  return list.findIndex((q) => same(q, sel));
-}
-function select(next, quiet = false) {
-  sel = next ? { corner: -1, ...next } : null;
-  more = [];
-  showSelection();
-  if (!quiet && sel) announce(T(sel.kind === 'panel' ? 'sel.panel' : 'sel.seed'));
-}
-// What the view shows with no pointer over it: the eraser shows every orb.
-const restOverlays = () => (settings.tool === 'erase' ? orbOverlays() : []);
-// Every orb: stamped panels as squares, fixed orbs filled, orbs placed by
-// filling hollow, and the small orbs that keep to stamped edges.
-function orbOverlays() {
-  const out = [], i = selIndex();
-  const on = (kind, q) => more.some((r) => r.kind === kind && same(r, q));
-  design.panels.forEach((P, k) => {
-    const B = buildPanel(shape, P);
-    // A hole has no glass to show it, so its outline is drawn.
-    if (P.hole) out.push({ pts: B.corners, dash: true });
-    out.push({ orb: B.c, n: B.n, style: P.hole ? 'hole' : 'stamp', active: (sel?.kind === 'panel' && k === i) || on('panel', P), ref: { kind: 'panel', i: k } });
+// The node, line or piece under a client position: nodes first, then
+// lines, then the piece (or hole) the point is in.
+function pickAt(x, y, touch = false) {
+  const net = design.net, Nn = normals();
+  let best = null, bd = touch ? 22 : 12;
+  const S = net.nodes.map((_, i) => {
+    const p = nodePos(i);
+    return view.facing(p, Nn[i]) ? view.toClient(p) : null;
   });
-  design.seeds.forEach((q, k) => {
-    const f = shape.frame(q.th, q.t);
-    out.push({ orb: add(f.p, mul(f.n, q.depth || 0)), n: f.n, style: q.fixed ? 'fixed' : 'auto', active: (sel?.kind === 'seed' && k === i) || on('seed', q), ref: { kind: 'seed', i: k } });
+  S.forEach((s, i) => {
+    if (!s) return;
+    const d = Math.hypot(s[0] - x, s[1] - y);
+    if (d < bd) { bd = d; best = { kind: 'node', i }; }
   });
-  for (const e of result?.edgeOrbs || []) out.push({ orb: e.p, n: e.n, style: 'edge', ref: { kind: 'panel', i: e.stamps[0] } });
+  if (best) return best;
+  bd = touch ? 14 : 7;
+  net.edges.forEach((e, i) => {
+    if (!S[e.a] || !S[e.b]) return;
+    const d = segDist2(x, y, S[e.a], S[e.b]);
+    if (d < bd) { bd = d; best = { kind: 'line', i }; }
+  });
+  if (best) return best;
+  const fi = pieceAt(x, y);
+  return fi >= 0 ? { kind: 'piece', i: fi } : null;
+}
+function pieceAt(x, y) {
+  const hit = view.pickClient(x, y);
+  return hit ? N.faceAt(design.net, shape, hit) : -1;
+}
+// A piece and its copies (face indices, itself first).
+function pieceCopies(net, fi) {
+  const c = N.insidePoint(net, shape, fi), out = [fi];
+  for (const g of N.transforms(settings.sym)) {
+    const f = N.faceAt(net, shape, g.f(c));
+    if (f >= 0 && !out.includes(f)) out.push(f);
+  }
   return out;
 }
-// The orb nearest a client position (within reach), as { kind, i }.
-function orbAt(x, y) {
-  let best = null, bd = 18;
-  for (const o of orbOverlays()) {
-    if (!o.orb || !view.facing(o.orb, o.n)) continue;
-    const [ox, oy] = view.toClient(o.orb);
-    const d = Math.hypot(ox - x, oy - y) + (o.style === 'edge' ? 6 : 0);
-    if (d < bd) { bd = d; best = o.ref; }
-  }
-  return best;
-}
-// What a click on a panel picks: its stamped panel or its orb.
-function refOfFace(f) {
-  const F = result?.faces[f];
-  if (!F) return null;
-  if (F.kind >= 0) return { kind: 'panel', i: F.kind };
-  if (F.seed >= 0) return { kind: 'seed', i: F.seed };
-  if (F.edge >= 0) return { kind: 'panel', i: result.edgeOrbs[F.edge].stamps[0] };
-  return null;
-}
-// A hole has no face to click, so a click on the shape inside one picks it.
-function holeAt(x, y) {
-  const hit = view.pickClient(x, y);
-  if (!hit) return null;
-  const k = E.panelAt(design, shape, hit.th, hit.t);
-  return k >= 0 && design.panels[k].hole ? { kind: 'panel', i: k } : null;
-}
-const refAt = (x, y) => orbAt(x, y) || holeAt(x, y) || refOfFace(view.faceAt(x, y));
-const selectRef = (ref, quiet) => {
-  const q = ref.kind === 'panel' ? design.panels[ref.i] : design.seeds[ref.i];
-  if (q) select({ kind: ref.kind, th: q.th, t: q.t }, quiet);
-};
+const pieceOutline = (net, fi) => N.faces(net, shape)[fi].v.map((v) => (net === design.net ? nodePos(v) : surf(net.nodes[v])));
 
-// The orbs, the selection's outline with its copies dashed, and the corner handles.
-function showSelection() {
-  if (settings.tool === 'erase') view.setOverlays(orbOverlays());
-  if (settings.tool !== 'select') { ctxBar.hidden = true; return; }
-  const i = selIndex();
-  if (sel && i < 0) sel = null;
-  ctxBar.hidden = !sel;
-  const out = [];
-  if (sel?.kind === 'panel') {
-    const P = design.panels[i];
-    const B = buildPanel(shape, P);
-    for (const j of E.orbitOf(design, i, settings.sym)) if (j !== i) out.push({ pts: buildPanel(shape, design.panels[j]).corners, dash: true });
-    out.push({ pts: B.corners });
-    if (sel.corner >= P.poly.length) sel.corner = -1;
-    B.corners.forEach((c, k) => out.push({ dot: c, active: k === sel.corner }));
-    ctxInfo.textContent = P.hole ? T('ctx.hole', { n: P.poly.length }) : T('ctx.info', { n: P.poly.length, d: fmt(P.depth || 0, 1) });
-    ctxPanel[7].disabled = P.poly.length <= 3;
-  } else if (sel) {
-    const q = design.seeds[i];
-    // The orb's own panel, outlined.
-    if (result) {
-      const V = result.verts;
-      for (const f of result.faces) if (f.seed === i) out.push({ pts: f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]) });
+// Every node as a small ring; selected ones filled.
+function nodeOverlays(active = new Set()) {
+  const Nn = normals();
+  return design.net.nodes.map((_, i) => ({ node: nodePos(i), n: Nn[i], active: active.has(i) }));
+}
+// Holes have no glass, so their outlines are drawn.
+function holeOverlays() {
+  const net = design.net;
+  return [...N.holeFaces(net, shape)].map((fi) => ({ pts: pieceOutline(net, fi), dash: true }));
+}
+// What the view shows for the tool with no pointer over the shade.
+function restOverlays() {
+  if (settings.tool === 'select') return selectionOverlays();
+  if (settings.tool === 'draw') return drawOverlays();
+  return [];
+}
+function selectionOverlays() {
+  const net = design.net, R = resolved(), out = holeOverlays(), active = new Set();
+  const G = N.transforms(settings.sym);
+  for (const r of R) {
+    if (r.kind === 'node') {
+      active.add(r.i);
+      for (const [j] of N.orbit(net, r.i, settings.sym)) if (j !== r.i) out.push({ dot: nodePos(j) });
+    } else if (r.kind === 'line') {
+      const e = net.edges[r.i], A = net.nodes[e.a], B = net.nodes[e.b];
+      for (const g of G) {
+        const j = edgeOf(net, N.nodeAt(net, g.f(A)), N.nodeAt(net, g.f(B)));
+        if (j >= 0 && j !== r.i) out.push({ pts: [nodePos(net.edges[j].a), nodePos(net.edges[j].b)], open: true, dash: true });
+      }
+      out.push({ pts: [nodePos(e.a), nodePos(e.b)], open: true });
+    } else {
+      pieceCopies(net, r.i).forEach((f, k) => out.push({ pts: pieceOutline(net, f), dash: k > 0 }));
     }
-    ctxInfo.textContent = T(q.fixed ? 'ctx.orb' : 'ctx.orbAuto', { d: fmt(q.depth || 0, 1) });
   }
-  ctxPanel.forEach((b, k) => { b.hidden = !!sel && sel.kind !== 'panel' && k !== 4 && k !== 5; });
-  ctxFreeze.hidden = sel?.kind !== 'seed';
-  if (more.length) {
-    const all = selection(), panels = all.some((r) => r.kind === 'panel');
-    ctxInfo.textContent = T('ctx.many', { n: all.length });
-    ctxPanel.forEach((b, k) => { b.hidden = k >= 6 || (!panels && k < 4); });
-    ctxFreeze.hidden = !all.some((r) => r.kind === 'seed');
-    for (const r of more) {
-      const list = r.kind === 'panel' ? design.panels : design.seeds, k = list.findIndex((q) => same(q, r));
-      if (k < 0) continue;
-      if (r.kind === 'panel') out.push({ pts: buildPanel(shape, list[k]).corners });
-      else if (result) { const V = result.verts; for (const f of result.faces) if (f.seed === k) out.push({ pts: f.v.map((v) => [V[v * 3], V[v * 3 + 1], V[v * 3 + 2]]) }); }
-    }
+  return [...out, ...nodeOverlays(active)];
+}
+
+function showSelection() {
+  if (settings.tool !== 'select') { ctxBar.hidden = true; return; }
+  const R = resolved();
+  if (R.length !== sel.length) keepSel(design.net, R);
+  ctxBar.hidden = !R.length;
+  if (R.length) {
+    const kinds = new Set(R.map((r) => r.kind));
+    CTX.forEach((b) => { b.hidden = ![...kinds].every((k) => b.kinds.includes(k)); });
+    ctxInfo.textContent = selText();
   }
   ctxMulti.setAttribute('aria-pressed', String(multiMode));
-  view.setOverlays([...out, ...orbOverlays()]);
+  view.setOverlays(selectionOverlays());
 }
 
-// The panel of a seed as it is now (the largest patch, if split).
-function outlineOf(i) {
-  if (!result) return null;
-  const V = result.verts;
-  let best = null, area = 0;
-  for (const f of result.faces) {
-    if (f.seed !== i) continue;
-    const pts = f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]);
-    let a = 0;
-    for (let k = 1; k + 1 < pts.length; k++) a += Math.hypot(...cross(sub(pts[k], pts[0]), sub(pts[k + 1], pts[0])));
-    if (a > area) { area = a; best = pts; }
-  }
-  return best;
-}
-// Every selected orb's panel becomes a stamped panel, as one step.
-function freezeAll() {
-  const jobs = selection().filter((r) => r.kind === 'seed').map((r) => {
-    const k = design.seeds.findIndex((q) => same(q, r));
-    return { r, outline: k >= 0 ? outlineOf(k) : null };
-  }).filter((j) => j.outline);
-  let d = design;
-  for (const { r, outline } of jobs) {
-    const k = d.seeds.findIndex((q) => same(q, r));
-    if (k >= 0) d = E.freezeSeed(d, shape, k, outline, editOpts());
-  }
-  if (d === design) return;
-  commit(d);
-  setSelection(selection().filter((r) => r.kind === 'panel'));
-  announce(T('frozen'));
+// Changes to the selection --------------------------------------------------
+
+// Pushes the selected nodes (and their copies) out or in.
+function pushSel(dir, fine = false) {
+  const net = design.net, ids = nodesOf(net, resolved());
+  if (!ids.length) return;
+  const by = dir * (fine ? 5 : 1), all = new Set();
+  for (const i of ids) for (const [j] of N.orbit(net, i, settings.sym)) all.add(j);
+  const nodes = net.nodes.map((n, i) => {
+    if (!all.has(i)) return n;
+    const { d: was, ...rest } = n, d = Math.max(-50, Math.min(50, (was || 0) + by));
+    return d ? { ...rest, d } : rest;
+  });
+  commit({ ...design, net: { ...net, nodes } });
+  announce(T('pushed', { d: fmt(nodes[ids[0]].d || 0, 1) }));
 }
 
-// The selected orb's panel, as it is now, becomes a stamped panel.
-function freezeSel() {
-  if (more.length) { freezeAll(); return; }
-  const i = selIndex();
-  if (i < 0 || sel.kind !== 'seed' || !result) return;
-  const V = result.verts;
-  let best = null, area = 0;
-  for (const f of result.faces) {
-    if (f.seed !== i) continue;
-    const pts = f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]);
-    let a = 0;
-    for (let k = 1; k + 1 < pts.length; k++) a += Math.hypot(...cross(sub(pts[k], pts[0]), sub(pts[k + 1], pts[0])));
-    if (a > area) { area = a; best = pts; }
-  }
-  if (!best) return;
-  const q = design.seeds[i];
-  const next = E.freezeSeed(design, shape, i, best, editOpts());
-  if (next === design) return;
-  const filled = next;
-  commit(filled);
-  const k = E.panelAt(filled, shape, q.th, q.t);
-  if (k >= 0) selectRef({ kind: 'panel', i: k }, true);
-  announce(T('frozen'));
+// Moves the selected nodes (and copies) a step across the shade, as far
+// as they can go.
+function moveSel(move) {
+  const net = design.net, R = resolved(), ids = nodesOf(net, R);
+  if (!ids.length) return;
+  const n0 = net.nodes[ids[0]], [th, t] = stepFrom(n0.th, n0.t, move);
+  const dth = N.wpi(th - n0.th), dt = t - n0.t;
+  const r = moveNodes(net, ids, ids.map((i) => net.nodes[i]), dth, dt);
+  if (r.f === 0) { announce(T('blocked')); return; }
+  commit({ ...design, net: r.net });
+  keepSel(r.net, R);
+  showSelection();
+  announce(r.f < 1 ? T('blocked') : selText());
+}
+// Nodes ids (starting from `start`) moved by dth, dt with their copies,
+// from where they are now.
+function moveNodes(net, ids, start, dth, dt) {
+  const moves = new Map();
+  ids.forEach((i, k) => {
+    const s = start[k];
+    for (const [j, q] of N.dragTargets(net, i, { th: wrap(s.th + dth), t: s.t + dt }, settings.sym)) if (!moves.has(j)) moves.set(j, q);
+  });
+  return N.moveNodes(net, shape, [...moves]);
 }
 
-// One change to every selected panel and orb, as one step.
-function editAll(op) {
-  let d = design;
-  const refs = [];
-  for (const r of selection()) {
-    const list = r.kind === 'panel' ? d.panels : d.seeds, k = list.findIndex((q) => same(q, r));
-    // Gone: a copy of one already changed.
-    if (k < 0) continue;
-    const q = list[k];
-    let ch = null;
-    if (op.move) { const [th, t] = stepFrom(q.th, q.t, op.move); ch = { th, t }; }
-    else if (op.push) ch = { depth: Math.max(-50, Math.min(50, (q.depth || 0) + op.push * (op.fine ? 5 : 1))) };
-    else if (r.kind === 'panel' && op.turn) ch = { poly: E.rotatePoly(q.poly, op.turn * (op.fine ? 5 : 15) * deg) };
-    else if (r.kind === 'panel' && op.scale) ch = { poly: E.scalePoly(q.poly, op.scale) };
-    if (ch) d = r.kind === 'panel' ? E.editPanel(d, shape, k, ch, editOpts()) : E.editSeed(d, k, ch, editOpts());
-    refs.push({ kind: r.kind, th: wrapTh(ch?.th ?? q.th), t: clampT(ch?.t ?? q.t) });
-  }
-  if (d === design) return;
-  const moved = op.move || op.turn || op.scale;
-  commit(moved && refs.some((r) => r.kind === 'panel') ? withFill(d, [...selection(), ...refs]) : d);
-  setSelection(refs);
-  announce(T('sel.many', { n: refs.length }));
+function splitSel() {
+  const net = design.net, lines = resolved().filter((r) => r.kind === 'line');
+  if (!lines.length) return;
+  const mids = lines.map((r) => { const e = net.edges[r.i], A = net.nodes[e.a], B = net.nodes[e.b]; return { th: wrap(A.th + N.wpi(B.th - A.th) / 2), t: (A.t + B.t) / 2 }; });
+  const next = N.splitLines(net, shape, lines.map((r) => r.i), settings.sym);
+  commit({ ...design, net: next });
+  select(mids.map((q) => ({ kind: 'node', q: pos(next.nodes[N.nodeAt(next, q, 1e-6)] || q) })), true);
+  announce(T('split'));
 }
-
-// One change to the selected panel, from a button or key.
-function editSel(op) {
-  const i = selIndex();
-  if (i < 0) return;
-  if (more.length) { editAll(op); return; }
-  if (sel.kind === 'seed') {
-    const q = design.seeds[i];
-    let change = null;
-    if (op.move) { const [th, t] = stepFrom(q.th, q.t, op.move); change = { th, t }; }
-    else if (op.push) change = { depth: (q.depth || 0) + op.push * (op.fine ? 5 : 1) };
-    if (!change) return;
-    commit(E.editSeed(design, i, change, editOpts()));
-    select({ kind: 'seed', th: wrapTh(change.th ?? q.th), t: clampT(change.t ?? q.t) }, true);
-    announce(T('sel.orb', { d: fmt(design.seeds[selIndex()]?.depth || 0, 1) }));
-    return;
+function curveSel(dir) {
+  const lines = resolved().filter((r) => r.kind === 'line');
+  if (!lines.length) return;
+  const next = N.curveLines(design.net, shape, lines.map((r) => r.i), settings.sym, 0.15 * dir);
+  if (next === design.net) return;
+  select([], true);
+  commit({ ...design, net: next });
+  announce(T('curved'));
+}
+function holeSel() {
+  const net = design.net, pieces = resolved().filter((r) => r.kind === 'piece');
+  if (!pieces.length) return;
+  const on = !N.holeFaces(net, shape).has(pieces[0].i);
+  let next = net;
+  for (const r of pieces) next = N.setHole(next, shape, r.i, on, settings.sym);
+  commit({ ...design, net: next });
+  announce(T(on ? 'holeMade' : 'glassMade'));
+}
+function fillSel() {
+  const pieces = sel.filter((r) => r.kind === 'piece');
+  let net = design.net;
+  for (const r of pieces) {
+    const fi = find(net, r);
+    if (fi >= 0) net = N.fillFace(net, shape, fi, settings.size, settings.sym);
   }
-  const P = design.panels[i];
-  let change = null;
-  let corner = sel.corner;
-  if (op.turn) change = { poly: E.rotatePoly(P.poly, op.turn * (op.fine ? 5 : 15) * deg) };
-  else if (op.scale) change = { poly: E.scalePoly(P.poly, op.scale) };
-  else if (op.push) change = { depth: Math.max(-50, Math.min(50, (P.depth || 0) + op.push * (op.fine ? 5 : 1))) };
-  else if (op.addCorner) {
-    // A new corner halfway along the edge after the selected corner (or the longest edge).
-    let k = corner;
-    if (k < 0) {
-      let best = -1;
-      P.poly.forEach(([ax, ay], j) => { const [bx, by] = P.poly[(j + 1) % P.poly.length]; const l = Math.hypot(bx - ax, by - ay); if (l > best) { best = l; k = j; } });
-    }
-    const [ax, ay] = P.poly[k], [bx, by] = P.poly[(k + 1) % P.poly.length];
-    const poly = P.poly.slice();
-    poly.splice(k + 1, 0, [(ax + bx) / 2, (ay + by) / 2]);
-    change = { poly };
-    corner = k + 1;
-  } else if (op.removeCorner) {
-    if (P.poly.length <= 3) return;
-    const k = corner >= 0 ? corner : P.poly.length - 1;
-    change = { poly: P.poly.filter((_, j) => j !== k) };
-    corner = -1;
-  } else if (op.move) {
-    if (corner >= 0) {
-      const [u, v] = tangentStep(P.th, P.t, op.move);
-      change = { poly: P.poly.map((q, j) => (j === corner ? [q[0] + u, q[1] + v] : q)) };
-    } else {
-      const [th, t] = stepFrom(P.th, P.t, op.move);
-      change = { th, t };
-    }
-  }
-  if (!change) return;
-  const next = E.editPanel(design, shape, i, change, editOpts());
-  const at = { th: wrapTh(change.th ?? P.th), t: clampT(change.t ?? P.t) };
-  // Pushing in or out leaves the layout alone.
-  commit(op.push ? next : withFill(next, [P, at]));
-  select({ kind: 'panel', ...at, corner }, true);
-  announce(T('sel.changed', { n: design.panels[selIndex()]?.poly.length ?? 0, d: fmt(design.panels[selIndex()]?.depth || 0, 1) }));
+  if (net === design.net) { announce(T('fillSmall')); return; }
+  select([], true);
+  commit({ ...design, net });
+  announce(T('filled'));
+}
+function fillAt(hit) {
+  const fi = hit ? N.faceAt(design.net, shape, hit) : -1;
+  if (fi < 0) return;
+  const net = N.fillFace(design.net, shape, fi, settings.size, settings.sym);
+  if (net === design.net) { announce(T('fillSmall')); return; }
+  commit({ ...design, net });
+  announce(T('filled'));
+}
+function relaxSel() {
+  const net = design.net, R = resolved(), ids = nodesOf(net, R);
+  if (!ids.length) return;
+  const next = N.relax(net, shape, ids, settings.sym);
+  commit({ ...design, net: next });
+  keepSel(next, R);
+  showSelection();
+  announce(T('relaxed'));
 }
 function deleteSel() {
-  const i = selIndex();
-  if (i < 0) return;
-  if (sel.kind === 'panel' && sel.corner >= 0 && !more.length) { editSel({ removeCorner: true }); return; }
-  // Every selected panel and orb, each with its symmetric copies.
-  const all = selection();
-  let next = design;
-  for (const r of all) {
-    const list = r.kind === 'panel' ? next.panels : next.seeds, k = list.findIndex((q) => same(q, r));
-    if (k < 0) continue;
-    next = r.kind === 'panel' ? E.removePanel(next, k, settings.sym) : E.removeSeed(next, shape, k, settings.sym, settings.size);
+  const net = design.net, R = resolved();
+  if (!R.length) return;
+  const F = N.faces(net, shape);
+  // Lines, and every line round a selected piece (it joins its neighbours).
+  const lines = new Set();
+  for (const r of R) {
+    if (r.kind === 'line') lines.add(r.i);
+    if (r.kind === 'piece') F[r.i].he.forEach((h2) => lines.add(h2 >> 1));
   }
-  select(null, true);
-  commit(withFill(next, all));
+  const nodes = R.filter((r) => r.kind === 'node').map((r) => net.nodes[r.i]);
+  let next = lines.size ? N.removeLines(net, shape, [...lines], settings.sym) : net;
+  const ids = nodes.map((q) => N.nodeAt(next, q, 1e-7)).filter((i) => i >= 0);
+  if (ids.length) next = N.removeNodes(next, shape, ids, settings.sym);
+  select([], true);
+  if (next !== net) commit({ ...design, net: next });
   announce(T('sel.deleted'));
 }
-const wrapTh = (th) => ((th % TAU) + TAU) % TAU;
-const clampT = (t) => Math.min(0.999, Math.max(0.001, t));
 
 // A step of mm millimetres in the tangent plane at (th, t), in the direction
 // that moves the right way on screen: [dx, dy] in screen terms.
@@ -1140,89 +1159,87 @@ function tangentStep(th, t, [sx, sy, mm]) {
 }
 function stepFrom(th, t, move) {
   const [u, v] = tangentStep(th, t, move);
-  const f = shape.frame(th, t);
-  const gth = dot(shape.dth(th, t), f.e1), gt = dot(shape.dt(th, t), f.e2);
-  return [th + u / (gth || 1), t + v / (gt || 1)];
+  const q = tangentToShape({ th, t }, u, v);
+  return [q.th, q.t];
 }
 
-// Draw: corners clicked one by one become a panel.
+// Draw: points clicked one by one become a lead line, or a closed outline.
 let drawPts = [];
 let drawHover = null;
-function drawOverlay() {
-  const pts = drawPts.map((q) => shape.point(q.th, q.t));
-  const out = pts.map((p, k) => ({ dot: p, active: k === 0 && drawPts.length >= 3 }));
-  if (pts.length) out.unshift({ pts: drawHover ? [...pts, shape.point(drawHover.th, drawHover.t)] : pts, open: true });
-  // The curve it will make, closed.
-  if (settings.curve && drawPts.length >= 3) {
-    const P = E.drawnPanel(shape, drawPts, true, settings.size * 0.16);
-    if (P) out.unshift({ pts: buildPanel(shape, P).corners, dash: true });
+const drawStep = () => Math.max(3, settings.size * 0.12);
+const drawPath = (pts, closed) => (settings.curve && pts.length >= 3 ? N.smoothPath(shape, pts, closed, drawStep()) : pts);
+function drawOverlays() {
+  const out = nodeOverlays();
+  if (drawPts.length) {
+    const pts = drawHover ? [...drawPts, drawHover] : drawPts;
+    out.push({ pts: drawPath(pts, false).map(surf), open: true });
+    drawPts.forEach((q, k) => out.push({ dot: surf(q), active: k === 0 && drawPts.length >= 3 }));
   }
-  view.setOverlays(out);
-  drawFinish.disabled = drawPts.length < 3;
+  return out;
+}
+function drawOverlay() {
+  if (settings.tool === 'draw') view.setOverlays(drawOverlays());
+  drawFinish.disabled = drawPts.length < 2;
   drawBack.disabled = !drawPts.length;
   drawCancel.disabled = !drawPts.length;
 }
+// A point under the pointer, on a node if one is close on screen.
+function drawSnap(hit, x, y) {
+  const pick = pickAt(x, y, false);
+  return pick?.kind === 'node' ? pos(design.net.nodes[pick.i]) : hit;
+}
 function addDrawPoint(hit) {
   if (drawPts.length >= 3) {
-    // Back on the first corner closes the outline.
-    const [x0, y0] = view.toClient(shape.point(drawPts[0].th, drawPts[0].t)), [x1, y1] = view.toClient(shape.point(hit.th, hit.t));
-    if (Math.hypot(x1 - x0, y1 - y0) < 14) { finishDraw(); return; }
+    // Back on the first point closes the outline.
+    const [x0, y0] = view.toClient(surf(drawPts[0])), [x1, y1] = view.toClient(surf(hit));
+    if (Math.hypot(x1 - x0, y1 - y0) < 14) { finishDraw(true); return; }
   }
-  if (drawPts.length >= 24) return;
+  if (drawPts.length >= 40) return;
+  const last = drawPts[drawPts.length - 1];
+  if (last && Math.abs(N.wpi(last.th - hit.th)) < 1e-9 && Math.abs(last.t - hit.t) < 1e-9) return;
   drawPts.push(hit);
   announce(T('draw.count', { n: drawPts.length }));
   drawOverlay();
 }
-function finishDraw() {
-  if (drawPts.length < 3) return;
-  const P = E.drawnPanel(shape, drawPts, settings.curve, settings.size * 0.16);
+function finishDraw(closed = false) {
+  if (drawPts.length < (closed ? 3 : 2)) return;
+  const pts = drawPath(drawPts, closed), sym = settings.sym;
+  const snapMm = Math.min(8, 10 * mmPerPx(pts[0]));
+  const net = closed
+    ? N.stampOutline(design.net, shape, ccw(pts), { sym, hole: settings.hole, snap: snapMm, attract: snapMm, minArea: minArea() })
+    : N.addLines(design.net, shape, pts, { sym, snap: snapMm, attract: 0.12 * settings.size, minArea: minArea() });
   drawPts = [];
   drawHover = null;
   drawOverlay();
-  if (!P) { announce(T('draw.tooSmall')); return; }
-  if (settings.hole) P.hole = true;
-  commit(withFill(E.stamp(design, shape, P, editOpts()), [P]));
+  if (net.edges.length === design.net.edges.length && N.faces(net, shape).length === N.faces(design.net, shape).length) {
+    announce(T('draw.loose'));
+    return;
+  }
+  commit({ ...design, net });
   announce(T('draw.done'));
 }
 function cancelDraw(quiet = false) {
   if (!drawPts.length) return;
   drawPts = [];
   drawHover = null;
-  if (settings.tool === 'draw') drawOverlay();
+  drawOverlay();
   if (!quiet) announce(T('draw.cancelled'));
 }
 
-// Dragging: a selected panel's corner, or any orb (grab it, or anywhere on
-// its panel). An orb placed by filling becomes fixed once moved.
+// Dragging a node, a line or a piece (or everything selected, when it's
+// part of the selection): its nodes follow the pointer as far as they can
+// without lines crossing or pieces getting too thin, and stop there.
 let drag = null;
-function startDrag(e) {
-  const i = selIndex();
-  if (sel?.kind === 'panel' && i >= 0) {
-    const B = buildPanel(shape, design.panels[i]);
-    const k = B.corners.findIndex((c) => { const [x, y] = view.toClient(c); return Math.hypot(x - e.clientX, y - e.clientY) < 16; });
-    if (k >= 0) {
-      sel.corner = k;
-      drag = { type: 'corner', base: design, i, k, x: e.clientX, y: e.clientY, moved: false };
-      showSelection();
-      return true;
-    }
-  }
-  const ref = refAt(e.clientX, e.clientY);
-  if (!ref) return false;
-  const q = ref.kind === 'panel' ? design.panels[ref.i] : design.seeds[ref.i];
-  if (!q) return false;
-  if (e.ctrlKey || e.metaKey || multiMode) { toggleRef(ref); return true; }
-  // A member of a selection of several: they all move together.
-  if (more.length && inSelection(ref)) {
-    const hit = view.pickClient(e.clientX, e.clientY) || q;
-    const items = selection().map((r) => ({ kind: r.kind, from: { th: r.th, t: r.t } }));
-    drag = { type: 'group', base: design, items, off: { th: angleDiff(hit.th, q.th), t: hit.t - q.t }, from: { th: q.th, t: q.t }, x: e.clientX, y: e.clientY, moved: false };
-    return true;
-  }
-  selectRef(ref);
-  // The pointer keeps its offset from the orb, so nothing jumps on the first move.
-  const hit = view.pickClient(e.clientX, e.clientY) || q;
-  drag = { type: ref.kind, base: design, i: ref.i, off: { th: angleDiff(hit.th, q.th), t: hit.t - q.t }, from: q, x: e.clientX, y: e.clientY, moved: false };
+function startDrag(e, pick) {
+  const hit = view.pickClient(e.clientX, e.clientY);
+  if (!hit) return false;
+  const net = design.net, R = resolved();
+  const inSel = R.some((r) => r.kind === pick.kind && r.i === pick.i);
+  const list = inSel && R.length > 1 ? R : [pick];
+  if (!inSel || R.length <= 1) keepSel(net, list);
+  const ids = nodesOf(net, list);
+  drag = { base: design, ids, start: ids.map((i) => net.nodes[i]), from: hit, list, x: e.clientX, y: e.clientY, moved: false, blocked: false };
+  showSelection();
   return true;
 }
 function moveDrag(e) {
@@ -1230,61 +1247,36 @@ function moveDrag(e) {
   drag.moved = true;
   const hit = view.pickClient(e.clientX, e.clientY);
   if (!hit) return;
-  const { base, i } = drag;
-  if (drag.type === 'group') {
-    const at = { th: wrapTh(hit.th - drag.off.th), t: clampT(hit.t - drag.off.t) };
-    const dth = angleDiff(at.th, drag.from.th), dt = at.t - drag.from.t;
-    let d = base;
-    const refs = [];
-    for (const it of drag.items) {
-      const list = it.kind === 'panel' ? d.panels : d.seeds, k = list.findIndex((q) => same(q, it.from));
-      if (k < 0) continue;
-      const to = { th: wrapTh(it.from.th + dth), t: clampT(it.from.t + dt) };
-      d = it.kind === 'panel' ? E.editPanel(d, shape, k, to, editOpts()) : E.editSeed(d, k, to, editOpts());
-      refs.push({ kind: it.kind, ...to });
-    }
-    design = d;
-    drag.refs = refs;
-    sel = { corner: -1, ...refs[0] };
-    more = refs.slice(1);
-  } else if (drag.type === 'corner') {
-    const P = base.panels[i], B = buildPanel(shape, P);
-    // The corner follows the pointer in the panel's plane.
-    const v = sub(shape.point(hit.th, hit.t), B.c);
-    const poly = P.poly.map((q, j) => (j === drag.k ? [dot(v, B.e1), dot(v, B.e2)] : q));
-    design = E.editPanel(base, shape, i, { poly }, editOpts());
-  } else {
-    const r = drag.type === 'panel' ? Math.max(...base.panels[i].poly.map(([x, y]) => Math.hypot(x, y))) : settings.size / 2;
-    const at = snap({ th: wrapTh(hit.th - drag.off.th), t: clampT(hit.t - drag.off.t) }, r * 2);
-    if (drag.type === 'panel') design = E.editPanel(base, shape, i, at, editOpts());
-    else design = E.editSeed(base, i, at, editOpts());
-    sel.th = at.th;
-    sel.t = at.t;
-    drag.to = at;
-  }
+  const r = moveNodes(design.net, drag.ids, drag.start, N.wpi(hit.th - drag.from.th), hit.t - drag.from.t);
+  if (r.f > 0) design = { ...design, net: r.net };
+  const blocked = r.f < 1;
+  if (blocked !== drag.blocked) { drag.blocked = blocked; if (blocked) announce(T('blocked')); }
+  keepSel(design.net, drag.list);
   showSelection();
   requestCompute();
 }
 function endDrag() {
   const d = drag;
   drag = null;
-  if (!d.moved) return;
-  // Orbs stay exactly where they're put; a stamped panel that moved makes
-  // room by moving the filled orbs near it, once.
-  const next = d.type === 'seed' ? design
-    : d.type === 'group' ? (d.items.some((it) => it.kind === 'panel') ? withFill(design, [...d.items.map((it) => it.from), ...d.refs]) : design)
-      : withFill(design, [d.from || d.base.panels[d.i], d.to || sel]);
+  if (!d.moved || design === d.base) return;
+  const next = design;
   design = d.base;
   commit(next, d.base);
+  announce(selText());
 }
 function cancelDrag() {
   if (!drag) return;
   design = drag.base;
-  if (drag.type === 'group') setSelection(drag.items.map((it) => ({ kind: it.kind, ...it.from })));
-  else if (drag.from) { sel.th = drag.from.th; sel.t = drag.from.t; }
+  keepSel(design.net, drag.list);
   drag = null;
   showSelection();
   requestCompute();
+}
+function pieceOfFace(fi) {
+  const F = result?.faces[fi];
+  if (!F || result.net !== design.net) return;
+  if (settings.tool !== 'select') setTool('select');
+  select([refOf(design.net, 'piece', F.nf)]);
 }
 
 const pointers = new Map();
@@ -1306,13 +1298,17 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (e.button !== 0) return;
   const hit = view.pickClient(e.clientX, e.clientY);
-  if (settings.tool === 'select') {
-    if (!startDrag(e)) { select(null, true); orbit = { x: e.clientX, y: e.clientY, moved: 0, clear: true }; }
+  const tool = settings.tool;
+  if (tool === 'select') {
+    const pick = pickAt(e.clientX, e.clientY, e.pointerType === 'touch');
+    if (pick && (e.ctrlKey || e.metaKey || multiMode)) { toggle(pick); return; }
+    if (pick && startDrag(e, pick)) return;
+    select([], true);
+    orbit = { x: e.clientX, y: e.clientY, moved: 0 };
     return;
   }
-  if (settings.tool === 'draw') {
-    if (hit) orbit = { x: e.clientX, y: e.clientY, moved: 0, draw: hit };
-    else orbit = { x: e.clientX, y: e.clientY, moved: 0 };
+  if (tool === 'draw' || tool === 'fill') {
+    orbit = { x: e.clientX, y: e.clientY, moved: 0, tap: hit && (tool === 'draw' ? drawSnap(hit, e.clientX, e.clientY) : hit) };
     return;
   }
   if (hit) startStroke(hit);
@@ -1330,17 +1326,18 @@ canvas.addEventListener('pointermove', (e) => {
     view.orbit((e.clientX - orbit.x) * 0.008, (e.clientY - orbit.y) * 0.008);
     orbit.moved += Math.abs(e.clientX - orbit.x) + Math.abs(e.clientY - orbit.y);
     orbit.x = e.clientX; orbit.y = e.clientY;
-    if (settings.tool === 'select') showSelection();
+    view.setOverlays(restOverlays());
   } else if (drag) {
     moveDrag(e);
   } else if (stroke) {
     const hit = view.pickClient(e.clientX, e.clientY);
     if (hit) extendStroke(hit);
   } else if (e.pointerType !== 'touch') {
+    const hit = view.pickClient(e.clientX, e.clientY);
     if (settings.tool === 'draw') {
-      drawHover = view.pickClient(e.clientX, e.clientY);
+      drawHover = hit && drawSnap(hit, e.clientX, e.clientY);
       if (drawPts.length) drawOverlay();
-    } else if (settings.tool !== 'select') view.setOverlays(previewAt(view.pickClient(e.clientX, e.clientY)));
+    } else if (settings.tool !== 'select') view.setOverlays(previewAt(hit));
   }
 });
 const pointerEnd = (e) => {
@@ -1349,11 +1346,11 @@ const pointerEnd = (e) => {
   if (drag) {
     const moved = drag.moved;
     endDrag();
-    if (!moved) selectFace(view.faceAt(e.clientX, e.clientY), true);
+    if (!moved) announce(selText());
   }
-  if (orbit && !orbit.pinch && orbit.moved < 4) {
-    if (orbit.draw) addDrawPoint(orbit.draw);
-    else if (orbit.clear) selectFace(view.faceAt(e.clientX, e.clientY));
+  if (orbit && !orbit.pinch && orbit.moved < 4 && orbit.tap) {
+    if (settings.tool === 'draw') addDrawPoint(orbit.tap);
+    else if (settings.tool === 'fill') fillAt(orbit.tap);
   }
   if (!pointers.size) orbit = null;
 };
@@ -1361,7 +1358,7 @@ canvas.addEventListener('pointerup', pointerEnd);
 canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pointerEnd(e); });
 canvas.addEventListener('pointerleave', (e) => {
   if (e.pointerType === 'touch' || stroke || drag) return;
-  if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else if (settings.tool !== 'select') view.setOverlays(restOverlays());
+  if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else view.setOverlays(restOverlays());
 });
 canvas.addEventListener('dblclick', () => { if (settings.tool === 'draw') finishDraw(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1372,26 +1369,28 @@ const centreOverlay = () => {
   else if (settings.tool === 'draw') { drawHover = view.pickCentre(); drawOverlay(); } else view.setOverlays(previewAt(view.pickCentre()));
 };
 canvas.addEventListener('focus', () => { if (!pointers.size) { view.setFocusMark(true); centreOverlay(); } });
-canvas.addEventListener('blur', () => { view.setFocusMark(false); if (settings.tool !== 'select' && settings.tool !== 'draw') view.setOverlays(restOverlays()); });
+canvas.addEventListener('blur', () => { view.setFocusMark(false); view.setOverlays(restOverlays()); });
 
 // Enter and Space use the tool at the centre mark of the view.
 function useAtCentre(key, add = false) {
   const hit = view.pickCentre();
   const [cx, cy] = view.centreClient();
   if (settings.tool === 'select') {
-    const ref = refAt(cx, cy);
-    if (ref && (add || multiMode)) toggleRef(ref);
-    else if (ref) selectRef(ref);
-    selectFace(view.faceAt(cx, cy), true);
+    const pick = pickAt(cx, cy);
+    if (pick && (add || multiMode)) toggle(pick);
+    else select(pick ? [refOf(design.net, pick.kind, pick.i)] : []);
     return;
   }
   if (settings.tool === 'draw') {
-    if (key === 'Enter' && drawPts.length >= 3) finishDraw();
-    else if (hit) addDrawPoint(hit);
+    if (key === 'Enter' && drawPts.length >= 2) finishDraw();
+    else if (hit) addDrawPoint(drawSnap(hit, cx, cy));
     return;
   }
+  if (settings.tool === 'fill') { fillAt(hit); return; }
   if (hit) { startStroke(hit); endStroke(); }
 }
+
+const sizeKey = (k, v, lo, hi, step) => Math.min(hi, Math.max(lo, v + (k === ']' ? step : -step)));
 
 // Every shortcut, wherever the focus is (except in a field or a dialog).
 document.addEventListener('keydown', (e) => {
@@ -1410,34 +1409,36 @@ document.addEventListener('keydown', (e) => {
   // Focus on a control: Enter, Space and arrows belong to it.
   const onButton = !!e.target.matches?.('button, a, [tabindex]:not(canvas):not(main)');
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-  const step = e.shiftKey ? 10 : 2;
-  const selected = settings.tool === 'select' && selIndex() >= 0;
-  if (arrows[e.key] && selected && !onButton) {
-    editSel({ move: [...arrows[e.key], step] });
+  const R = settings.tool === 'select' ? resolved() : [];
+  const has = (kind) => R.some((r) => r.kind === kind);
+  if (arrows[e.key] && R.length && !onButton) {
+    moveSel([...arrows[e.key], e.shiftKey ? 10 : 2]);
   } else if (arrows[e.key] && onCanvas) {
     const [x, y] = arrows[e.key];
     view.orbit(x * 0.15, y * 0.12);
     centreOverlay();
   } else if ((e.key === 'Enter' || e.key === ' ') && onCanvas) {
-    useAtCentre(e.key, e.ctrlKey || e.metaKey);
+    useAtCentre(e.key);
   } else if (e.key === 'Escape') {
     if (settings.tool === 'draw' && drawPts.length) cancelDraw();
-    else if (sel?.corner >= 0) { sel.corner = -1; showSelection(); } else if (sel) { select(null, true); announce(T('sel.none')); } else return;
+    else if (R.length) { select([], true); announce(T('sel.none')); } else return;
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && !onButton) {
-    if (settings.tool === 'draw' && drawPts.length) { drawPts.pop(); drawOverlay(); } else if (selected) deleteSel(); else return;
-  } else if ((e.key === 'PageUp' || e.key === 'PageDown') && selected && !onButton) {
-    editSel({ push: e.key === 'PageUp' ? 1 : -1, fine: e.shiftKey });
+    if (settings.tool === 'draw' && drawPts.length) { drawPts.pop(); drawOverlay(); } else if (R.length) deleteSel(); else return;
+  } else if ((e.key === 'PageUp' || e.key === 'PageDown') && R.length && !onButton) {
+    pushSel(e.key === 'PageUp' ? 1 : -1, e.shiftKey);
   } else if (onButton && (e.key === 'Enter' || e.key === ' ')) {
     return;
   } else if (TOOLS.some((n) => TOOL_KEYS[n] === k) && !e.shiftKey) {
     setTool(TOOLS.find((n) => TOOL_KEYS[n] === k));
     announce(T('toolNow', { tool: T(`tool.${settings.tool}`) }));
   } else if (k === 'h' && !e.shiftKey) {
-    setHole(!settings.hole);
-  } else if (k === 'k' && selected && sel.kind === 'seed') {
-    freezeSel();
-  } else if (k === 'f' && !e.shiftKey) {
-    fillAll();
+    if (has('piece')) holeSel(); else setHole(!settings.hole);
+  } else if (k === 'n' && has('line')) {
+    splitSel();
+  } else if (k === 'u' && has('line')) {
+    curveSel(e.shiftKey ? -1 : 1);
+  } else if (k === 'r' && R.length) {
+    relaxSel();
   } else if (/^[3-9]$/.test(k)) {
     settings.stamp.sides = +k;
     if (settings.tool !== 'stamp') setTool('stamp');
@@ -1446,39 +1447,35 @@ document.addEventListener('keydown', (e) => {
     announce(T('sidesNow', { n: k }));
     centreOverlay();
   } else if ((k === '[' || k === ']') && settings.tool === 'sculpt') {
-    settings.sculpt.radius = Math.min(400, Math.max(10, settings.sculpt.radius + (k === ']' ? 10 : -10)));
+    settings.sculpt.radius = sizeKey(k, settings.sculpt.radius, 10, 400, 10);
     refreshFields(); save();
     announce(T('sculpt.radiusNow', { v: settings.sculpt.radius }));
     centreOverlay();
+  } else if ((k === '[' || k === ']') && settings.tool === 'erase') {
+    settings.erase.radius = sizeKey(k, settings.erase.radius, 2, 100, 2);
+    refreshFields(); save();
+    announce(T('eraseNow', { v: settings.erase.radius }));
+    centreOverlay();
+  } else if ((k === '[' || k === ']') && settings.tool === 'fill') {
+    settings.size = sizeKey(k, settings.size, 10, 300, 5);
+    refreshFields(); save();
+    announce(T('sizeNow', { v: settings.size }));
   } else if (k === 'x' && settings.tool === 'sculpt') {
     settings.sculpt.mode = SCULPT_MODES[(SCULPT_MODES.indexOf(settings.sculpt.mode) + 1) % SCULPT_MODES.length];
     refreshFields(); save();
     announce(T(`sculpt.${settings.sculpt.mode}`));
   } else if (k === '[' || k === ']') {
-    if (selected && sel.kind === 'panel') editSel({ scale: k === ']' ? 1.1 : 1 / 1.1 });
-    else {
-      settings.stamp.width = Math.min(400, Math.max(8, settings.stamp.width + (k === ']' ? 5 : -5)));
-      refreshFields();
-      save();
-      announce(T('widthNow', { v: settings.stamp.width }));
-      centreOverlay();
-    }
+    settings.stamp.width = sizeKey(k, settings.stamp.width, 8, 400, 5);
+    refreshFields();
+    save();
+    announce(T('widthNow', { v: settings.stamp.width }));
+    centreOverlay();
   } else if (k === 'r') {
-    if (selected && sel.kind === 'panel') editSel({ turn: e.shiftKey ? -1 : 1 });
-    else {
-      settings.stamp.turn = ((settings.stamp.turn + (e.shiftKey ? -15 : 15) + 540) % 360) - 180;
-      refreshFields();
-      save();
-      announce(T('turnNow', { v: settings.stamp.turn }));
-      centreOverlay();
-    }
-  } else if (k === 'c' && selected && sel.kind === 'panel') {
-    const n = design.panels[selIndex()].poly.length;
-    sel.corner = ((sel.corner < 0 ? (e.shiftKey ? 0 : -1) : sel.corner) + (e.shiftKey ? -1 : 1) + n) % n;
-    showSelection();
-    announce(T('sel.corner', { i: sel.corner + 1, n }));
-  } else if (k === 'n' && selected && sel.kind === 'panel') {
-    editSel({ addCorner: true });
+    settings.stamp.turn = ((settings.stamp.turn + (e.shiftKey ? -15 : 15) + 540) % 360) - 180;
+    refreshFields();
+    save();
+    announce(T('turnNow', { v: settings.stamp.turn }));
+    centreOverlay();
   } else if (k === '+' || k === '=') {
     view.zoom(0.85);
   } else if (k === '-' || k === '_') {
@@ -1491,7 +1488,7 @@ document.addEventListener('keydown', (e) => {
     refreshFields(); save(); showLabels();
   } else if (k === 'm') {
     settings.sym.mirror = !settings.sym.mirror;
-    refreshFields(); save(); requestCompute();
+    refreshFields(); save(); showSelection();
     announce(T(settings.sym.mirror ? 'mirrorOn' : 'mirrorOff'));
   } else if (k === '?' || (k === '/' && e.shiftKey)) {
     keysDialog.showModal();

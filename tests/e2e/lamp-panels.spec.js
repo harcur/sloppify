@@ -12,7 +12,7 @@ test.beforeEach(async ({ page, baseURL }) => {
 test.afterEach(() => { expect(external, 'requests outside the site').toEqual([]); });
 
 const canvas = (page) => page.getByRole('application', { name: '3D view of the lamp' });
-const status = (page) => page.getByRole('status').filter({ hasText: /pieces|No panels/ });
+const status = (page) => page.getByRole('status').filter({ hasText: /pieces|No pieces/ });
 
 // data-ready changes with every result.
 async function ready(page, previous) {
@@ -26,7 +26,7 @@ async function openOptions(page) {
 }
 const pieces = async (page) => Number((await status(page).textContent()).match(/^(\d+) pieces/)[1]);
 
-test('opens on a panelled dome', async ({ page }) => {
+test('opens on a dome covered in lead lines', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);
   await expect(status(page)).toHaveText(/^\d+ pieces, \d+ different shapes, \d+ to check$/);
@@ -38,6 +38,7 @@ test('keyboard: Enter stamps at the centre mark, Ctrl+Z undoes it', async ({ pag
   const first = await ready(page);
   const before = await status(page).textContent();
   await canvas(page).focus();
+  await page.keyboard.press('s');
   await page.keyboard.press('Enter');
   const second = await ready(page, first);
   await expect(status(page)).not.toHaveText(before);
@@ -47,10 +48,11 @@ test('keyboard: Enter stamps at the centre mark, Ctrl+Z undoes it', async ({ pag
   await expect(page.getByRole('button', { name: 'Redo' })).toBeEnabled();
 });
 
-test('clicking the lamp stamps a panel', async ({ page }) => {
+test('clicking the lamp stamps a piece', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
   const before = await status(page).textContent();
+  await page.keyboard.press('s');
   const box = await canvas(page).boundingBox();
   await canvas(page).click({ position: { x: box.width / 2, y: box.height / 2 } });
   await ready(page, first);
@@ -61,6 +63,7 @@ test('the design is kept across reloads', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
   await canvas(page).focus();
+  await page.keyboard.press('s');
   await page.keyboard.press('Enter');
   await ready(page, first);
   const after = await status(page).textContent();
@@ -127,7 +130,7 @@ test('keyboard shortcuts pick tools and list themselves', async ({ page }) => {
   await page.keyboard.press('v');
   await expect(page.getByRole('button', { name: 'Select and move (V)' })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('d');
-  await expect(page.getByRole('button', { name: 'Draw a panel (D)' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Draw lines (D)' })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('?');
   const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
   await expect(dialog).toBeVisible();
@@ -136,52 +139,51 @@ test('keyboard shortcuts pick tools and list themselves', async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test('a stamped panel can be selected, pushed out and deleted from the keyboard', async ({ page }) => {
+test('a piece can be selected, pushed out and deleted from the keyboard', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   let id = await ready(page);
+  const before = await status(page).textContent();
   await canvas(page).focus();
-  await page.keyboard.press('s');
-  await page.keyboard.press('Enter');
-  id = await ready(page, id);
-  const stamped = await status(page).textContent();
   await page.keyboard.press('v');
   await page.keyboard.press('Enter');
-  const bar = page.getByRole('toolbar', { name: 'Selected panel' });
+  const bar = page.getByRole('toolbar', { name: 'Selection' });
   await expect(bar).toBeVisible();
-  await expect(bar).toContainText('0 mm out');
+  await expect(bar).toContainText(/^(Piece|Node|Line)/);
   await page.keyboard.press('PageUp');
   id = await ready(page, id);
-  await expect(bar).toContainText('1 mm out');
-  await page.keyboard.press('r');
-  id = await ready(page, id);
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
   await page.keyboard.press('ArrowRight');
   id = await ready(page, id);
   await expect(bar).toBeVisible();
   await page.keyboard.press('Delete');
   await ready(page, id);
   await expect(bar).toBeHidden();
-  await expect(status(page)).not.toHaveText(stamped);
+  await expect(status(page)).not.toHaveText(before);
 });
 
-test('dragging an orb moves its panel and fixes it in place', async ({ page }) => {
+// The whole point of lead lines: dragging moves things, it never adds,
+// removes or breaks pieces.
+test('dragging moves the lines but keeps every piece', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   let id = await ready(page);
-  await canvas(page).focus();
+  const n = await pieces(page);
   await page.keyboard.press('v');
-  await page.keyboard.press('Enter');
-  const bar = page.getByRole('toolbar', { name: 'Selected panel' });
-  await expect(bar).toContainText(/^Orb, 0 mm out/);
   const box = await canvas(page).boundingBox();
-  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-  await page.mouse.move(cx, cy);
-  await page.mouse.down();
-  for (let k = 1; k <= 5; k++) await page.mouse.move(cx + k * 4, cy + k * 2);
-  await page.mouse.up();
-  id = await ready(page, id);
-  await expect(bar).toContainText(/^Fixed orb/);
-  await page.keyboard.press('PageUp');
-  await ready(page, id);
-  await expect(bar).toContainText('1 mm out');
+  const cx = box.x + box.width / 2, cy = box.y + box.height * 0.55;
+  for (const [dx, dy] of [[60, 10], [-80, 40], [10, -90]]) {
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    for (let k = 1; k <= 8; k++) await page.mouse.move(cx + (dx * k) / 8, cy + (dy * k) / 8);
+    await page.mouse.up();
+    id = await ready(page, id);
+    await expect(status(page)).toHaveText(new RegExp(`^${n} pieces, `));
+  }
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
+  // Stretched pieces may come out not quite flat, but never with needle
+  // points or inside corners too tight to cut.
+  await openOptions(page);
+  await page.getByRole('tab', { name: 'Pattern' }).click();
+  await expect(page.locator('.lp-checks')).not.toContainText(/sharp|too tight/);
 });
 
 test('sculpting pushes the shape out, and undo takes it back', async ({ page }) => {
@@ -236,21 +238,20 @@ test('on a phone, holding a tool opens its settings in a popup', async ({ page, 
   await expect(pop).toBeHidden();
 });
 
-test('a filled panel can be frozen into a stamped one', async ({ page }) => {
+test('a piece can be filled with smaller pieces', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
-  await ready(page);
-  await page.keyboard.press('v');
+  const first = await ready(page);
+  const n = await pieces(page);
+  await page.keyboard.press('f');
+  await expect(page.getByRole('button', { name: 'Fill a piece (F)' })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('[');
+  await page.keyboard.press('[');
+  await page.keyboard.press('[');
+  await page.keyboard.press('[');
   const box = await canvas(page).boundingBox();
-  const freeze = page.getByRole('button', { name: 'Freeze as a stamped panel (K)' });
-  let found = false;
-  for (const [fx, fy] of [[0.5, 0.5], [0.45, 0.4], [0.55, 0.6], [0.4, 0.55], [0.6, 0.4]]) {
-    await canvas(page).click({ position: { x: box.width * fx, y: box.height * fy } });
-    if (await freeze.isVisible()) { found = true; break; }
-  }
-  expect(found).toBe(true);
-  await freeze.click();
-  await expect(page.locator('.lp-ctx-info')).toContainText('corners');
-  await expect(freeze).toBeHidden();
+  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  await ready(page, first);
+  expect(await pieces(page)).toBeGreaterThan(n);
 });
 
 test('stamping a hole leaves no glass there', async ({ page }) => {
@@ -267,10 +268,10 @@ test('stamping a hole leaves no glass there', async ({ page }) => {
   await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
   await expect(page.locator('.lp-ctx-info')).toContainText('Hole');
   await page.keyboard.press('h');
-  await expect(page.locator('#lp-status, [role=status]').first()).toContainText('make glass');
+  await expect(page.locator('.lp-ctx-info')).toContainText('Piece');
 });
 
-test('several orbs can be selected and deleted together', async ({ page, isMobile }) => {
+test('several things can be selected and deleted together', async ({ page, isMobile }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);
   await page.keyboard.press('v');
@@ -290,7 +291,7 @@ test('several orbs can be selected and deleted together', async ({ page, isMobil
   await expect(page.locator('.lp-ctx')).toBeHidden();
 });
 
-test('a panel can be drawn corner by corner', async ({ page }) => {
+test('an outline can be drawn point by point', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
   const before = await status(page).textContent();
@@ -298,13 +299,12 @@ test('a panel can be drawn corner by corner', async ({ page }) => {
   await page.keyboard.press('d');
   const box = await canvas(page).boundingBox();
   const cx = box.width / 2, cy = box.height / 2, r = Math.min(box.width, box.height) * 0.1;
-  for (const [x, y] of [[-r, -r], [r, -r], [r, r], [-r, r]]) await canvas(page).click({ position: { x: cx + x, y: cy + y } });
-  await page.keyboard.press('Enter');
+  for (const [x, y] of [[-r, -r], [r, -r], [r, r], [-r, r], [-r, -r]]) await canvas(page).click({ position: { x: cx + x, y: cy + y } });
   await ready(page, first);
   await expect(status(page)).not.toHaveText(before);
 });
 
-test('a panel can be drawn as a curve, and its neighbours follow it', async ({ page, isMobile }) => {
+test('an outline can be drawn as a curve', async ({ page, isMobile }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
   await canvas(page).focus();
@@ -319,7 +319,7 @@ test('a panel can be drawn as a curve, and its neighbours follow it', async ({ p
     const a = (k * Math.PI) / 3;
     await canvas(page).click({ position: { x: cx + r * Math.cos(a), y: cy + r * 0.8 * Math.sin(a) } });
   }
-  await page.keyboard.press('Enter');
+  await canvas(page).click({ position: { x: cx + r, y: cy } });
   await ready(page, first);
   await expect(status(page)).toContainText('pieces');
   await page.reload();
