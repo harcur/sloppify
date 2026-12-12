@@ -4,11 +4,11 @@ Shape a lamp shade, cover it with flat glass panels that meet edge to edge, and 
 
 ## Files
 
-- `shape.js`: the base shape, a surface of revolution from a profile curve (optionally lobed), and stamped panels on it.
-- `edit.js`: editing a design: stamp, draw, add panel, erase, move and reshape panels, fill gaps, layouts, symmetry.
-- `panelize.js`: turns stamped panels and seed points into a polygon mesh of flat panels with shared edges.
+- `shape.js`: the base shape, a surface of revolution from a profile curve (optionally lobed and sculpted), and stamped panels on it.
+- `edit.js`: editing a design: stamp, draw, add panel, erase, move and reshape panels, move and push orbs, sculpt, fill gaps, layouts, symmetry.
+- `mesh.js`: turns stamped panels and orbs into a polygon mesh of flat panels with shared edges.
 - `pattern.js`: lays each panel flat, cuts it back for the gap and the glass thickness, groups identical pieces, and draws the SVG pattern.
-- `compute.js`, `worker.js`: one full update, run in a Web Worker.
+- `compute.js`: one full update (mesh, then pattern), run on the page every frame something changes.
 - `view.js`: the 3D view (2D canvas, no WebGL). By default every piece is drawn as glass of its real thickness, cut back for the gap, with the gaps between pieces in amber; a setting switches to the bare panels.
 - `profile.js`: the profile editor.
 - `app.js`, `strings.js`, `style.css`, `index.html`: the page.
@@ -18,15 +18,19 @@ Shape a lamp shade, cover it with flat glass panels that meet edge to edge, and 
 The page is an editor: tools on the left (on phones in a bar at the bottom), the lamp filling the rest. Every tool and action has a key; `?` lists them.
 
 - **Stamp** (S) places a regular polygon, **Draw** (D) a panel clicked corner by corner (an outline that crosses itself becomes its hull). Both are fixed panels: exactly flat, kept as they are.
-- **Select** (V) picks a fixed panel to move (drag or arrow keys), turn (R), resize ([ and ]), push out or in along the surface normal (Page Up, Page Down), and reshape: drag a corner, C picks a corner, N adds one, Delete removes it. The panel and its symmetric copies are taken out and stamped again, so it cuts back whatever it now overlaps.
-- **Add panel** (A) places a seed by hand. Hand-placed seeds are fixed: filling never moves them, and dragging any other panel with Select turns its seed into a fixed one.
-- **Fill** (F) redoes every other seed. It's deterministic: first one seed in the middle of each pocket between fixed panels (and the rim), biggest first; then open areas, farthest from everything first, about one panel size apart; then a few rounds of Lloyd's method (each seed moves to the middle of its area), which evens the panels out so they come out round-ish rather than long and pointed. With "Fill gaps after every change", the same runs after each edit but only moves seeds within two panel sizes of the change, so the rest of the lamp keeps its panels.
+- **Select** (V) shows every panel's orb: squares for stamped and drawn panels, filled dots for orbs you placed or moved, hollow dots for orbs placed by filling, small dots for edge orbs (one just outside each stamped edge, which keeps the strip along it). Drag an orb, or anywhere on its panel, to move it; it becomes fixed and stays there, and the panels around it follow at once. Page Up and Page Down push an orb's panel (or a stamped panel) out or in. A stamped panel can also be turned (R), resized ([ and ]) and reshaped: drag a corner, C picks a corner, N adds one, Delete removes it.
+- **Sculpt** (B) pushes the surface out, in, or smooths it, with every symmetric copy alike (X switches, [ and ] change the brush). Panels move with the surface. "Flatten sculpting" takes it all back off.
+- **Add panel** (A) places an orb by hand. Orbs placed by hand are fixed: filling never moves them.
+- **Fill** (F) redoes every orb that isn't fixed. It's deterministic: first one orb in the middle of each pocket between fixed panels (and the rim), biggest first; then open areas, farthest from everything first, about one panel size apart; then a few rounds of Lloyd's method (each orb moves to the middle of its area), which evens the panels out. Edge orbs are held fixed while filling, so the strips along stamped edges are left to them. With "Fill gaps after every change", filling runs after stamping, drawing, erasing or deleting, and only moves orbs within two panel sizes of the change; moving, turning and pushing never refill.
 
 ## How panels are worked out
 
-The shape is sampled on a grid. Cells inside a stamped panel belong to it; every other cell goes to its nearest seed point. The labels are cleaned until every panel is one simply connected region, stray pieces become new panels (this is what fills gaps), and no panel touches more than one stamped edge (two fixed edges can't share a plane). Where three or more regions meet, or a region meets the rim, or a stamped panel has a corner, there's a vertex shared by every panel around it, so panels always meet edge to edge. An iterative solver then makes every panel flat while keeping vertices near the shape. Stamped panels are held exactly in their own plane, and where two stamped panels meet, their shared edge lies on the line where their planes cross; a panel that still can't be flat (typical on saddle-shaped areas) is split along a diagonal, unless that would leave a sliver; then it is flagged as not quite flat instead.
+1. **Which panels meet.** The shape is sampled on a grid (cells about a ninth of a panel). Cells inside a stamped panel belong to it; every other cell goes to its nearest orb (edge orbs measure from their stamped edge). Each panel keeps only its biggest patch; a sizeable second patch (an edge orb's area cut in two, say) becomes a panel of its own, and smaller strays go to the neighbour they touch most, all decided from one state so the result doesn't depend on scan order.
+2. **Planes.** A stamped panel keeps its own plane. An edge orb's panel takes the plane through its stamped edge, turned as close to the shape as it can (two facing edges of a narrow gap share one orb and a best-fit plane). Every other panel starts from the tangent plane at its orb, set in by a share of the typical sag, and pushed out or in by the orb's depth.
+3. **Corners.** Wherever three or more panels (or two and a rim) meet on the grid there's a corner, shared by every panel around it, so panels always meet edge to edge. Each panel's outline is traced along the grid and keeps the corners on it.
+4. **Shape.** Each corner goes where its panels' planes cross (weighted: stamped panels and rims count most, edge orbs next). Where planes nearly coincide, the crossing is undefined in that direction and the corner stays where the panels meet on the shape. Then each free panel's plane turns to fit its corners, and round again; a pushed panel keeps its offset. Same input, same result, and a small move makes a small change.
 
-With symmetry, one sector is labelled and copied round, every clean-up step treats symmetric copies alike, and the solver averages each vertex with its symmetric images, so copies come out exactly congruent and the pattern needs only a few shapes. A lobed shape only repeats as often as its lobe count allows.
+With symmetry, the orbs and stamped panels come in symmetric sets and every step depends only on positions, so copies come out exactly congruent and the pattern needs only a few shapes. A lobed shape only repeats as often as its lobe count allows. On straight stretches (drum, cone), three panels meeting at a point can't all be flat and convex; such panels are flagged, and columns of panels in line come out exact.
 
 ## Cutting back for gap and thickness
 

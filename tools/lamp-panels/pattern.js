@@ -15,10 +15,10 @@
 //   thickness / 2 * tan(a / 2)              if the reference is the middle of the glass.
 // Edges on the top opening or bottom rim are not cut back.
 //
-// No DOM access, so it runs in the worker and under Node.
+// No DOM access, so it runs under Node.
 
 import { cross, dot, sub, norm, len } from './shape.js';
-import { faceNeighbours } from './panelize.js';
+import { faceNeighbours } from './mesh.js';
 
 export const WARN = { corner: 'corner', sharp: 'sharp', small: 'small', flat: 'flat' };
 
@@ -103,7 +103,7 @@ export function groupLabel(i) {
 }
 
 /**
- * mesh: from panelize. glass: { thickness, gap, ref: 'inner' | 'outer' | 'middle' }.
+ * mesh: from buildMesh (mesh.js). glass: { thickness, gap, ref: 'inner' | 'outer' | 'middle' }.
  * Returns pieces (one per panel, same order as mesh.faces), groups of identical
  * pieces, and totals.
  */
@@ -168,7 +168,7 @@ export function buildPattern(mesh, glass) {
     shapes: groups.length,
     area: pieces.reduce((a, p) => a + p.area, 0),
     lead: pieces.reduce((a, p) => a + p.lead, 0),
-    flat: mesh.maxDev,
+    flat: mesh.maxDev ?? Math.max(0, ...mesh.faces.map((f) => f.dev)),
     warnings: pieces.filter((p) => p.warn.length).length,
   };
   return { pieces, groups, totals };

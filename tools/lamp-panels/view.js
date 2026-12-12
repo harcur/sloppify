@@ -236,6 +236,28 @@ export function createView(canvas) {
 
   function drawTop() {
     for (const ov of overlays) {
+      if (ov.orb) {
+        // An orb: filled when fixed, hollow when placed by filling, small on a
+        // stamped edge, square for a stamped panel; hidden round the back.
+        if (ov.n && dot(ov.n, sub(B.eye, ov.orb)) < 0) continue;
+        const [x, y] = project(ov.orb);
+        const r = (ov.style === 'edge' ? 3 : ov.style === 'stamp' ? 4.5 : 5.5) * dpr * (ov.active ? 1.5 : 1);
+        ctx.beginPath();
+        if (ov.style === 'stamp') ctx.rect(x - r, y - r, 2 * r, 2 * r);
+        else ctx.arc(x, y, r, 0, TAU);
+        ctx.fillStyle = ov.style === 'fixed' || ov.style === 'stamp' || ov.active ? colors.sel : colors.bg;
+        ctx.fill();
+        ctx.strokeStyle = ov.style === 'fixed' || ov.style === 'stamp' ? colors.bg : colors.sel;
+        ctx.lineWidth = (ov.style === 'edge' ? 1.5 : 2) * dpr;
+        ctx.stroke();
+        if (ov.active) {
+          ctx.beginPath();
+          ctx.arc(x, y, r + 4 * dpr, 0, TAU);
+          ctx.strokeStyle = colors.sel;
+          ctx.stroke();
+        }
+        continue;
+      }
       if (ov.dot) {
         // A handle: a square, filled when it's the active one.
         const [x, y] = project(ov.dot), r = (ov.active ? 7 : 5) * dpr;
@@ -308,6 +330,8 @@ export function createView(canvas) {
       const r = canvas.getBoundingClientRect(), [x, y] = project(p);
       return [r.left + x / dpr, r.top + y / dpr];
     },
+    // Whether a point with normal n faces the camera.
+    facing(p, n) { B = basis(); return dot(n, sub(B.eye, p)) > 0; },
     centreClient() { const r = canvas.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; },
     // Face index under a client position.
     faceAt(clientX, clientY) {

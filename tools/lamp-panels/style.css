@@ -38,22 +38,16 @@ body {
 }
 .lp-canvas[data-tool="select"] { cursor: default; }
 .lp-canvas:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-.lp-working {
-  position: absolute; right: 8px; bottom: 8px;
-  padding: 2px 8px;
-  background: var(--surface); border: 1px solid var(--line);
-  font-family: var(--mono); font-size: 12px; color: var(--muted);
-}
 .lp-view-help { margin-top: 8px; }
 
 /* Tools: icons with short captions, like a design tool's toolbar. */
-.lp-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--lp-edge); background: var(--surface); }
+.lp-tools { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--lp-edge); background: var(--surface); }
 .lp-tool {
   min-width: 0; min-height: 52px; padding: 4px 2px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   border: 0; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; color: var(--text);
 }
-.lp-tool:nth-child(4n) { border-right: 0; }
+.lp-tool:nth-child(5n) { border-right: 0; }
 .lp-ico { width: 22px; height: 22px; }
 .lp-cap { font-size: 11px; line-height: 1.2; white-space: nowrap; }
 .lp-tool[aria-pressed="true"] { background: var(--text); color: var(--surface); }
@@ -179,7 +173,7 @@ body {
   .lp-canvas { border-width: 0; }
   .lp-view-help { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .lp-main > .lp-tools {
-    flex: none; grid-template-columns: repeat(9, minmax(0, 1fr));
+    flex: none; grid-template-columns: repeat(10, minmax(0, 1fr));
     padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
     border: 0; border-top: 1px solid var(--line); background: var(--bg);
   }
