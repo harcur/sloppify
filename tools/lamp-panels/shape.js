@@ -5,9 +5,13 @@
 // with lobes around it. Points on it are addressed by (th, t): th is the
 // angle around the vertical axis, t runs from 0 at the top opening to 1 at
 // the bottom rim, proportional to length along the profile. Units are mm,
-// y points up. No DOM access, so it runs in the worker and under Node.
+// y points up. Sculpting adds a smooth push in or out on top (see SCULPT).
+// No DOM access, so it runs under Node.
 
 export const MIN_RADIUS = 12;
+// Sculpting: pushes out (mm, negative is in) on a grid, w around by h from
+// the top opening to the bottom rim, smoothly in between.
+export const SCULPT = { w: 96, h: 48, max: 200 };
 const TABLE = 241;
 
 // Profiles list [radius, height] points from the top opening to the bottom rim.
@@ -41,7 +45,35 @@ export function cleanProfile(src) {
   if (pts.length < 2) pts = PRESETS.dome.pts.map((p) => [...p]);
   const lobes = Math.round(Math.min(24, Math.max(0, Number(base.lobes) || 0)));
   const depth = Math.min(0.3, Math.max(0, Number(base.depth) || 0));
-  return { pts, lobes, depth: lobes ? depth : 0 };
+  const out = { pts, lobes, depth: lobes ? depth : 0 };
+  const sc = base.sculpt;
+  if (sc && sc.w === SCULPT.w && sc.h === SCULPT.h && Array.isArray(sc.d) && sc.d.length === SCULPT.w * SCULPT.h) {
+    const d = sc.d.map((v) => (Number.isFinite(v) ? Math.min(SCULPT.max, Math.max(-SCULPT.max, v)) : 0));
+    if (d.some((v) => v !== 0)) out.sculpt = { w: SCULPT.w, h: SCULPT.h, d };
+  }
+  return out;
+}
+
+// Catmull-Rom weights for a fraction f between the middle two of four points.
+const cr = (f) => {
+  const f2 = f * f, f3 = f2 * f;
+  return [(-f3 + 2 * f2 - f) / 2, (3 * f3 - 5 * f2 + 2) / 2, (-3 * f3 + 4 * f2 + f) / 2, (f3 - f2) / 2];
+};
+/** The sculpted push at (th, t), smooth and repeating around. */
+export function sculptAt(sc, th, t) {
+  if (!sc) return 0;
+  const { w, h, d } = sc;
+  const x = ((((th / TAU) * w) % w) + w) % w, y = Math.min(1, Math.max(0, t)) * (h - 1);
+  const i = Math.floor(x), j = Math.min(h - 2, Math.floor(y));
+  const wx = cr(x - i), wy = cr(y - j);
+  let v = 0;
+  for (let b = 0; b < 4; b++) {
+    const row = Math.min(h - 1, Math.max(0, j - 1 + b)) * w;
+    let r = 0;
+    for (let a = 0; a < 4; a++) r += wx[a] * d[row + ((i - 1 + a + w) % w)];
+    v += wy[b] * r;
+  }
+  return v;
 }
 
 // Centripetal Catmull-Rom through the profile points.
@@ -95,7 +127,8 @@ export function buildShape(profile) {
     const i = Math.min(TABLE - 2, Math.floor(x));
     return arr[i] + (arr[i + 1] - arr[i]) * (x - i);
   };
-  const radius = (th, t) => at(R, t) * lobe(th);
+  const sc = prof.sculpt;
+  const radius = sc ? (th, t) => Math.max(MIN_RADIUS, at(R, t) * lobe(th) + sculptAt(sc, th, t)) : (th, t) => at(R, t) * lobe(th);
   const point = (th, t) => {
     const r = radius(th, t);
     return [r * Math.cos(th), at(Y, t), r * Math.sin(th)];
@@ -115,6 +148,7 @@ export function buildShape(profile) {
   let maxR = 0;
   for (let m = 0; m < TABLE; m++) maxR = Math.max(maxR, R[m]);
   maxR *= 1 + depth;
+  if (sc) maxR += Math.max(0, ...sc.d);
   let minY = Infinity, maxY = -Infinity;
   for (let m = 0; m < TABLE; m++) { minY = Math.min(minY, Y[m]); maxY = Math.max(maxY, Y[m]); }
 

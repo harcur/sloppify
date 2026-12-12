@@ -14,7 +14,7 @@ test.afterEach(() => { expect(external, 'requests outside the site').toEqual([])
 const canvas = (page) => page.getByRole('application', { name: '3D view of the lamp' });
 const status = (page) => page.getByRole('status').filter({ hasText: /pieces|No panels/ });
 
-// The panels are worked out in a worker; data-ready changes with every result.
+// data-ready changes with every result.
 async function ready(page, previous) {
   await expect(canvas(page)).toHaveAttribute('data-ready', previous === undefined ? /\d+/ : new RegExp(`^(?!${previous}$)\\d+$`), { timeout: 20000 });
   return canvas(page).getAttribute('data-ready');
@@ -161,6 +161,52 @@ test('a stamped panel can be selected, pushed out and deleted from the keyboard'
   await ready(page, id);
   await expect(bar).toBeHidden();
   await expect(status(page)).not.toHaveText(stamped);
+});
+
+test('dragging an orb moves its panel and fixes it in place', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  let id = await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('v');
+  await page.keyboard.press('Enter');
+  const bar = page.getByRole('toolbar', { name: 'Selected panel' });
+  await expect(bar).toContainText(/^Orb, 0 mm out/);
+  const box = await canvas(page).boundingBox();
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  for (let k = 1; k <= 5; k++) await page.mouse.move(cx + k * 4, cy + k * 2);
+  await page.mouse.up();
+  id = await ready(page, id);
+  await expect(bar).toContainText(/^Fixed orb/);
+  await page.keyboard.press('PageUp');
+  await ready(page, id);
+  await expect(bar).toContainText('1 mm out');
+});
+
+test('sculpting pushes the shape out, and undo takes it back', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  let id = await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('b');
+  await expect(page.getByRole('button', { name: 'Sculpt the shape (B)' })).toHaveAttribute('aria-pressed', 'true');
+  const box = await canvas(page).boundingBox();
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  await page.mouse.move(box.x + 2, box.y + 2);
+  await page.waitForTimeout(100);
+  const before = await canvas(page).screenshot();
+  await page.mouse.move(cx - 30, cy);
+  await page.mouse.down();
+  for (let k = 1; k <= 10; k++) await page.mouse.move(cx - 30 + k * 6, cy);
+  await page.mouse.up();
+  id = await ready(page, id);
+  await page.mouse.move(box.x + 2, box.y + 2);
+  await page.waitForTimeout(100);
+  expect((await canvas(page).screenshot()).equals(before), 'the lamp looks different').toBe(false);
+  await page.keyboard.press('x');
+  await expect(page.getByRole('status').first()).toHaveText('Lower');
+  await page.keyboard.press('Control+z');
+  await ready(page, id);
 });
 
 test('a panel can be drawn corner by corner', async ({ page }) => {

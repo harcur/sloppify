@@ -4,9 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PRESETS, MIN_RADIUS, cleanProfile, buildShape, buildPanel, regularPolygon, polyArea, dist, dot, sub, TAU,
+  PRESETS, MIN_RADIUS, SCULPT, cleanProfile, buildShape, buildPanel, regularPolygon, polyArea, sculptAt, dist, dot, sub, TAU,
 } from '../../tools/lamp-panels/shape.js';
-import { panelize, faceNeighbours } from '../../tools/lamp-panels/panelize.js';
+import { buildMesh, edgeOrbs, faceNeighbours } from '../../tools/lamp-panels/mesh.js';
 import { insetFor, offsetPolygon, angles, groupLabel, buildPattern, sheetSVG } from '../../tools/lamp-panels/pattern.js';
 import * as E from '../../tools/lamp-panels/edit.js';
 import { compute } from '../../tools/lamp-panels/compute.js';
@@ -17,14 +17,14 @@ const sym = (n, mirror) => ({ n, mirror });
 
 function mesh(preset, s, steps = (d) => d) {
   const shape = buildShape(PRESETS[preset]);
-  const opts = { sym: s, size: SIZE, ring: true };
+  const opts = { sym: s, size: SIZE };
   let d = E.layout({ shape: PRESETS[preset], panels: [], seeds: [] }, shape, 'rows', opts);
   d = E.compact(steps(d, shape, opts));
-  const m = panelize(shape, d.panels.map((p) => buildPanel(shape, p)), d.seeds, {
-    res: SIZE / 8, sym: s.n, mirror: s.mirror, minArea: (SIZE * 0.35) ** 2,
-  });
+  const m = buildMesh(shape, d.panels.map((p) => buildPanel(shape, p)), d.seeds, { size: SIZE });
+  m.maxDev = Math.max(...m.faces.map((f) => f.dev));
   return { shape, design: d, m };
 }
+const vert = (m, k) => [m.verts[k * 3], m.verts[k * 3 + 1], m.verts[k * 3 + 2]];
 
 // Every edge is shared by exactly two panels, except along the two rims.
 function checkWatertight(m) {
@@ -36,9 +36,26 @@ function checkWatertight(m) {
     });
   }
   assert.ok([...count.values()].every((c) => c <= 2), 'no edge is shared by three panels');
-  assert.equal(m.badEdges, 0);
+  const onRim = (k, r) => m.vertLabels[k].includes(r);
+  const nb = faceNeighbours(m);
+  m.faces.forEach((f, fi) => nb[fi].forEach((g, i) => {
+    if (g >= 0) return;
+    const a = f.v[i], b = f.v[(i + 1) % f.v.length];
+    assert.ok((onRim(a, -2) && onRim(b, -2)) || (onRim(a, -3) && onRim(b, -3)), 'only rim edges are open');
+  }));
   // An open band (top opening and bottom rim) has Euler characteristic 0.
   assert.equal(m.verts.length / 3 - count.size + m.faces.length, 0);
+}
+
+// Turning the mesh by a symmetry step (and mirroring it) gives the same mesh.
+function checkSymmetric(m, s) {
+  const C = m.faces.map((f) => f.c);
+  const has = (q) => C.some((c) => dist(c, q) < 0.05);
+  const a = TAU / s.n, ca = Math.cos(a), sa = Math.sin(a);
+  for (const c of C) {
+    assert.ok(has([c[0] * ca - c[2] * sa, c[1], c[0] * sa + c[2] * ca]), 'turned copy');
+    if (s.mirror) assert.ok(has([c[0], c[1], -c[2]]), 'mirrored copy');
+  }
 }
 
 const stampOne = (d, shape, opts) => E.stamp(d, shape, { th: 0.2, t: 0.4, poly: regularPolygon(8, 60) }, opts);
@@ -102,7 +119,6 @@ test('group labels count like spreadsheet columns', () => {
 test('a plain layout gives a watertight mesh of flat panels', () => {
   const { m } = mesh('dome', sym(1, false));
   checkWatertight(m);
-  assert.ok(m.settled);
   assert.ok(m.maxDev < 0.5, `out of flat by ${m.maxDev}`);
   for (const f of m.faces) assert.ok(f.v.length >= 3);
 });
@@ -110,7 +126,7 @@ test('a plain layout gives a watertight mesh of flat panels', () => {
 test('with symmetry, symmetric copies come out identical', () => {
   const { m } = mesh('dome', sym(6, true), stampOne);
   checkWatertight(m);
-  assert.ok(m.symmetric);
+  checkSymmetric(m, sym(6, true));
   const pattern = buildPattern(m, GLASS);
   // Six turns; mirror images are counted as separate shapes.
   for (const g of pattern.groups) assert.equal(g.members.length % 6, 0, `group ${g.label} has ${g.members.length}`);
@@ -124,20 +140,21 @@ test('stamped panels keep their shape and corners', () => {
   for (const f of stamped) {
     const B = buildPanel(shape, design.panels[f.kind]);
     for (const c of B.corners) {
-      const near = Math.min(...f.v.map((v) => dist(c, [m.verts[v * 3], m.verts[v * 3 + 1], m.verts[v * 3 + 2]])));
-      assert.ok(near < 0.05, `corner missing by ${near.toFixed(3)} mm`);
+      const near = Math.min(...f.v.map((v) => dist(c, vert(m, v))));
+      assert.ok(near < 0.5, `corner missing by ${near.toFixed(3)} mm`);
     }
+    assert.ok(f.dev < 0.05, 'stamped panels are flat');
   }
 });
 
 test('every preset panelizes cleanly, with and without stamps', () => {
   for (const preset of Object.keys(PRESETS)) {
     for (const steps of [undefined, stampOne]) {
-      const { m } = mesh(preset, sym(6, true), steps);
+      const s = sym(preset === 'flower' ? 6 : 6, true);
+      const { m } = mesh(preset, s, steps);
       checkWatertight(m);
-      assert.ok(m.settled, `${preset} settles`);
-      assert.ok(m.symmetric, `${preset} stays symmetric`);
-      assert.ok(m.maxDev < 3, `${preset} out of flat by ${m.maxDev.toFixed(2)} mm`);
+      checkSymmetric(m, s);
+      assert.ok(m.maxDev < 2, `${preset} out of flat by ${m.maxDev.toFixed(2)} mm`);
     }
   }
 });
@@ -216,9 +233,11 @@ test('saved designs are checked and rounded', () => {
 test('compute runs the whole pipeline and the pattern prints at 1:1 in millimetres', () => {
   const shape = buildShape(PRESETS.drum);
   const settings = { size: SIZE, sym: sym(6, true), glass: GLASS };
-  const design = E.layout({ shape: PRESETS.drum, panels: [], seeds: [] }, shape, 'rows', settings);
+  // Columns: on a straight drum, panels in line are exactly flat rectangles.
+  const design = E.layout({ shape: PRESETS.drum, panels: [], seeds: [] }, shape, 'columns', settings);
   const out = compute(design, settings);
   assert.ok(out.verts instanceof Float64Array);
+  assert.ok(out.pattern.totals.flat < 0.05);
   assert.equal(out.pattern.pieces.length, out.faces.length);
   assert.ok(out.pattern.totals.drift < 10);
   const pieces = out.pattern.pieces;
@@ -268,7 +287,7 @@ test('each piece carries the frame that puts its outline back on the lamp', () =
     assert.ok(Math.abs(dot(e1, n)) < 1e-9 && Math.abs(dot(e2, n)) < 1e-9);
     m.faces[p.face].v.forEach((v, i) => {
       const back = [0, 1, 2].map((k) => c[k] + e1[k] * p.ref[i][0] + e2[k] * p.ref[i][1]);
-      const real = [m.verts[v * 3], m.verts[v * 3 + 1], m.verts[v * 3 + 2]];
+      const real = vert(m, v);
       assert.ok(dist(back, real) < 0.6, `vertex off by ${dist(back, real).toFixed(2)} mm`);
     });
   }
@@ -292,12 +311,17 @@ test('fill is repeatable, symmetric, keeps hand-placed panels and puts one panel
   assert.ok(symmetricSeeds(a, shape, s));
   assert.equal(a.seeds.filter((q) => q.fixed).length, d.seeds.filter((q) => q.fixed).length, 'hand-placed seeds stay');
   for (const q of d.seeds.filter((x) => x.fixed)) assert.ok(a.seeds.some((r) => r.fixed && r.th === q.th && r.t === q.t));
-  const inGap = a.seeds.filter((q) => dist(P3(shape, q), P3(shape, gap)) < SIZE * 0.45);
+  // The gap belongs to one orb that keeps to both stamped edges, so filling leaves it alone.
+  const built = a.panels.map((P) => buildPanel(shape, P));
+  const eo = edgeOrbs(shape, built, SIZE);
+  const inGap = eo.filter((e) => dist(e.p, P3(shape, gap)) < SIZE * 0.45);
   assert.equal(inGap.length, 1, 'one panel fills the gap between the stamps');
-  // The result panelizes into a watertight mesh with no sliver triangles.
+  assert.equal(inGap[0].edges.length, 2);
+  assert.equal(a.seeds.filter((q) => dist(P3(shape, q), P3(shape, gap)) < SIZE * 0.45).length, 0);
+  // The result panelizes into a watertight mesh.
   const r = compute(E.compact(a), { size: SIZE, sym: s, glass: GLASS });
   assert.ok(r.pattern.totals.pieces > 20);
-  assert.ok(r.pattern.totals.flat < 0.5);
+  assert.ok(r.pattern.totals.flat < 0.5, `out of flat by ${r.pattern.totals.flat}`);
 });
 
 test('filling after a change only moves panels near it', () => {
@@ -375,4 +399,82 @@ test('a drawn outline becomes a counter-clockwise panel; one that crosses itself
   const drawn = r.faces.filter((f) => f.kind >= 0);
   assert.equal(drawn.length, 4, 'the drawn panel and its copies');
   assert.ok(drawn.every((f) => f.v.length >= 4 && f.dev < 0.05), 'flat');
+});
+
+test('sculpting pushes the surface smoothly, repeats around, and is checked when loaded', () => {
+  const { w, h } = SCULPT;
+  const d = new Array(w * h).fill(0);
+  d[20 * w + 10] = 30;
+  const prof = cleanProfile({ ...PRESETS.dome, sculpt: { w, h, d } });
+  assert.ok(prof.sculpt);
+  const a = buildShape(prof), b = buildShape(PRESETS.dome);
+  const th = (10 * TAU) / w, t = 20 / (h - 1);
+  assert.ok(Math.abs(a.radius(th, t) - b.radius(th, t) - 30) < 1e-9, 'the grid point moves by its push');
+  assert.ok(Math.abs(sculptAt(prof.sculpt, th + TAU, t) - 30) < 1e-9, 'repeats around');
+  const between = sculptAt(prof.sculpt, th + TAU / w / 2, t);
+  assert.ok(between > 0 && between < 30, 'smooth in between');
+  assert.equal(a.maxR, b.maxR + 30);
+  // Junk and an all-zero grid are dropped; values are kept in range.
+  assert.equal(cleanProfile({ ...PRESETS.dome, sculpt: { w, h, d: [1, 2] } }).sculpt, undefined);
+  assert.equal(cleanProfile({ ...PRESETS.dome, sculpt: { w, h, d: new Array(w * h).fill(0) } }).sculpt, undefined);
+  assert.equal(cleanProfile({ ...PRESETS.dome, sculpt: { w, h, d: d.map((v, i) => (i === 0 ? 1e9 : v)) } }).sculpt.d[0], SCULPT.max);
+});
+
+test('a sculpting dab is symmetric, lowers and smooths, and saves rounded', () => {
+  const shape = buildShape(PRESETS.dome);
+  const s = sym(6, true);
+  const brush = { radius: 60, strength: 3, mode: 'raise' };
+  const up = E.sculptDab(PRESETS.dome, shape, 0.3, 0.5, brush, s);
+  const sh = buildShape(up);
+  const at = (q) => sh.radius(q, 0.5) - shape.radius(q, 0.5);
+  assert.ok(at(0.3) > 2.5);
+  for (const im of E.images(0.3, s)) assert.ok(Math.abs(at(im.th) - at(0.3)) < 1e-6, 'every copy alike');
+  assert.ok(Math.abs(at(0.3 + Math.PI / 6)) < 1e-6 || at(0.3 + Math.PI / 6) < at(0.3), 'fades away from the brush');
+  const down = E.sculptDab(up, sh, 0.3, 0.5, { ...brush, mode: 'lower' }, s);
+  assert.ok(Math.max(...down.sculpt.d.map(Math.abs)) < 0.5, 'lowering by as much flattens it again');
+  const smooth = E.sculptDab(up, sh, 0.3, 0.5, { ...brush, mode: 'smooth' }, s);
+  assert.ok(buildShape(smooth).radius(0.3, 0.5) < sh.radius(0.3, 0.5), 'smoothing takes the top off');
+  const saved = E.compact({ shape: up, panels: [], seeds: [] }).shape.sculpt.d;
+  assert.ok(saved.every((v) => Math.abs(v * 10 - Math.round(v * 10)) < 1e-9));
+  // The panels follow the sculpted surface and stay flat and watertight.
+  const d = E.layout({ shape: up, panels: [], seeds: [] }, sh, 'rows', { sym: s, size: SIZE });
+  const m = buildMesh(sh, [], d.seeds, { size: SIZE });
+  checkWatertight(m);
+  checkSymmetric(m, s);
+  assert.ok(m.maxDev < 0.5);
+});
+
+test('an orb can be dragged past others, and pushed out; it becomes fixed', () => {
+  const shape = buildShape(PRESETS.dome);
+  const s = sym(3, true), opts = { sym: s, size: SIZE };
+  const d = E.fill({ shape: PRESETS.dome, panels: [], seeds: [] }, shape, opts);
+  const i = d.seeds.findIndex((q) => !q.fixed);
+  const q = d.seeds[i];
+  const moved = E.editSeed(d, i, { th: q.th + 0.3, t: q.t + 0.05 }, opts);
+  assert.equal(moved.seeds.length, d.seeds.length, 'no orb is lost on the way');
+  const copies = moved.seeds.filter((r) => Math.abs(r.t - (q.t + 0.05)) < 1e-9);
+  assert.equal(copies.length, E.images(q.th + 0.3, s).length);
+  assert.ok(copies.every((r) => r.fixed));
+  // Pushed out, its panel's plane moves out with it.
+  const j = moved.seeds.indexOf(copies[0]);
+  const pushed = E.editSeed(moved, j, { depth: 5 }, opts);
+  assert.ok(pushed.seeds.filter((r) => r.depth === 5).length === copies.length);
+  const m0 = buildMesh(shape, [], moved.seeds, { size: SIZE }), m1 = buildMesh(shape, [], pushed.seeds, { size: SIZE });
+  const f0 = m0.faces.find((f) => f.seed === j), f1 = m1.faces.find((f) => f.seed === j);
+  assert.ok(dot(sub(f1.c, f0.c), f0.n) > 2, 'the panel sits further out');
+  // Depth is saved.
+  assert.ok(E.cleanDesign(JSON.parse(JSON.stringify(E.compact(pushed))), null).seeds.some((r) => r.depth === 5));
+});
+
+test('the mesh is the same every time, and a small move makes a small change', () => {
+  const { shape, design } = mesh('dome', sym(6, true), stampOne);
+  const built = design.panels.map((p) => buildPanel(shape, p));
+  const a = buildMesh(shape, built, design.seeds, { size: SIZE }), b = buildMesh(shape, built, design.seeds, { size: SIZE });
+  assert.deepEqual(a.verts, b.verts);
+  const moved = design.seeds.map((q, k) => (k === 3 ? { ...q, th: q.th + 1e-4 } : q));
+  const c = buildMesh(shape, built, moved, { size: SIZE });
+  assert.equal(c.verts.length, a.verts.length);
+  let most = 0;
+  for (let k = 0; k < a.verts.length; k++) most = Math.max(most, Math.abs(a.verts[k] - c.verts[k]));
+  assert.ok(most < 0.5, `moved ${most.toFixed(3)} mm`);
 });

@@ -6,15 +6,18 @@
 //   panels  stamped panels { th, t, poly }: a flat outline (mm) in the tangent
 //           plane at (th, t), counter-clockwise seen from outside
 //           and depth (mm, pushed out along the normal; negative is in)
-//   seeds   points { th, t, fixed }; the rest of the surface is shared out
-//           between them, each taking the area closest to it. Fixed seeds were
-//           placed by hand; the others come from filling and may be redone.
+//   seeds   orbs { th, t, fixed, depth }; the rest of the surface is shared
+//           out between them, each taking the area closest to it. Fixed orbs
+//           were placed or moved by hand; the others come from filling and may
+//           be redone. depth pushes the orb's panel out (mm; negative is in).
 // Every operation returns a new design and repeats itself for the symmetry
 // settings { n, mirror }. No DOM access, so it runs under Node.
 
 import {
   TAU, buildPanel, dot, sub, cross, norm, dist, add, mul, inPolygon, polyEdgeDistance, polyArea, clipPoly, shapeArea, wrap,
+  SCULPT,
 } from './shape.js';
+import { edgeOrbs } from './mesh.js';
 
 export function rng(seed = 1) {
   let a = seed >>> 0;
@@ -296,7 +299,10 @@ export function fill(design, shape, opts, { around = null } = {}) {
   // Every seed is one point; new ones come with all their copies, and since
   // the samples are symmetric too, moving them keeps the copies alike.
   const point = (th, t, move, pinned = false) => ({ th, t, move, pinned, p: shape.point(th, t), n: shape.frame(th, t).n });
-  const gens = [...fixed.map((s) => point(s.th, s.t, false, true)), ...kept.map((s) => point(s.th, s.t, false))];
+  // Each stamped edge has an orb of its own just outside it (see mesh.js);
+  // they stay put and the filling works around them.
+  const edges = edgeOrbs(shape, built, size).map((e) => point(e.th, e.t, false, true));
+  const gens = [...edges, ...fixed.map((s) => point(s.th, s.t, false, true)), ...kept.map((s) => point(s.th, s.t, false))];
   const near = around ? around.map((q) => (Array.isArray(q) ? q : shape.point(q.th, q.t))) : null;
   for (const g of gens) if (!g.pinned && (!near || near.some((c) => dist(c, g.p) < size * 2))) g.move = true;
 
@@ -503,6 +509,74 @@ export function moveSeed(design, shape, i, th, t, opts) {
   return addSeed(d, shape, wrap(th), Math.min(0.999, Math.max(0.001, t)), opts);
 }
 
+/**
+ * Moves or pushes an orb and its symmetric copies: change { th, t } and/or
+ * { depth } (mm, out along the normal; negative is in). Unlike addSeed it
+ * leaves the other orbs alone, so dragging past them is harmless. The orb
+ * becomes fixed: filling won't move it again.
+ */
+export function editSeed(design, i, change, opts) {
+  const s = design.seeds[i];
+  if (!s) return design;
+  const { sym = {} } = opts;
+  const old = images(s.th, sym);
+  const same = (q, im) => Math.abs(q.t - s.t) < 1e-9 && Math.abs(Math.sin((im.th - q.th) / 2)) < 1e-7;
+  const th = wrap(change.th ?? s.th), t = Math.min(0.999, Math.max(0.001, change.t ?? s.t));
+  const depth = Math.max(-50, Math.min(50, change.depth ?? s.depth ?? 0));
+  const next = images(th, sym);
+  const extra = depth ? { depth } : {};
+  const d = copy(design);
+  if (next.length === old.length) {
+    // Each copy moves to the matching copy of the new place.
+    d.seeds = d.seeds.map((q) => {
+      const k = old.findIndex((im) => same(q, im));
+      return k < 0 ? q : { th: next[k].th, t, fixed: true, ...extra };
+    });
+  } else {
+    d.seeds = d.seeds.filter((q) => !old.some((im) => same(q, im)));
+    d.seeds.push(...next.map((im) => ({ th: im.th, t, fixed: true, ...extra })));
+  }
+  return d;
+}
+
+/**
+ * One dab of the sculpting brush at (th, t) and its symmetric copies: returns
+ * the profile with its sculpt grid changed. brush: { radius (mm), strength
+ * (mm at the middle), mode: 'raise' | 'lower' | 'smooth' }. The brush fades
+ * smoothly to nothing at its edge.
+ */
+export function sculptDab(profile, shape, th, t, brush, sym) {
+  const { w, h } = SCULPT;
+  const d = profile.sculpt ? profile.sculpt.d.slice() : new Array(w * h).fill(0);
+  const before = d.slice();
+  const R = brush.radius;
+  const sign = brush.mode === 'lower' ? -1 : 1;
+  for (const im of images(th, sym)) {
+    const c = shape.point(im.th, t);
+    for (let j = 0; j < h; j++) {
+      const tj = j / (h - 1);
+      // Rows the brush can't reach are skipped.
+      if (Math.abs(shape.yAt(tj) - c[1]) > R * 1.5 && Math.abs(tj - t) * shape.L > R * 1.5) continue;
+      for (let i = 0; i < w; i++) {
+        const k = j * w + i, p = shape.point((i * TAU) / w, tj), r = dist(p, c);
+        if (r >= R) continue;
+        const f = (1 - (r / R) ** 2) ** 2;
+        if (brush.mode === 'smooth') {
+          const nb = [j * w + ((i + 1) % w), j * w + ((i + w - 1) % w), Math.max(0, j - 1) * w + i, Math.min(h - 1, j + 1) * w + i];
+          const avg = nb.reduce((a, q) => a + before[q], 0) / nb.length;
+          d[k] += (avg - before[k]) * Math.min(1, f);
+        } else {
+          d[k] += sign * brush.strength * f;
+        }
+        d[k] = Math.min(SCULPT.max, Math.max(-SCULPT.max, d[k]));
+      }
+    }
+  }
+  const out = { ...profile, sculpt: { w, h, d } };
+  if (!d.some((v) => v !== 0)) delete out.sculpt;
+  return out;
+}
+
 // Polygon helpers for reshaping.
 export const rotatePoly = (poly, a) => poly.map(([x, y]) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)]);
 export const scalePoly = (poly, f) => poly.map(([x, y]) => [x * f, y * f]);
@@ -552,10 +626,11 @@ export function drawnPanel(shape, pts) {
 // Rounds a design for saving: angles to 1e-6, millimetres to 0.01.
 export function compact(design) {
   const r6 = (v) => Math.round(v * 1e6) / 1e6, r2 = (v) => Math.round(v * 100) / 100;
+  const sh = design.shape;
   return {
-    shape: design.shape,
+    shape: sh && sh.sculpt ? { ...sh, sculpt: { ...sh.sculpt, d: sh.sculpt.d.map((v) => Math.round(v * 10) / 10) } } : sh,
     panels: design.panels.map((p) => ({ th: r6(p.th), t: r6(p.t), ...(p.depth ? { depth: r2(p.depth) } : {}), poly: p.poly.map(([x, y]) => [r2(x), r2(y)]) })),
-    seeds: design.seeds.map((s) => ({ th: r6(s.th), t: r6(s.t), ...(s.fixed ? { fixed: true } : {}) })),
+    seeds: design.seeds.map((s) => ({ th: r6(s.th), t: r6(s.t), ...(s.fixed ? { fixed: true } : {}), ...(s.depth ? { depth: r2(s.depth) } : {}) })),
   };
 }
 
@@ -567,6 +642,6 @@ export function cleanDesign(src, fallbackShape) {
     && Array.isArray(p.poly) && p.poly.length >= 3 && p.poly.length <= 64 && p.poly.every((q) => Array.isArray(q) && num(q[0]) && num(q[1])))
     .map((p) => ({ th: p.th, t: p.t, poly: p.poly, ...(num(p.depth) && p.depth ? { depth: Math.max(-50, Math.min(50, p.depth)) } : {}) })) : [];
   const seeds = ok && Array.isArray(src.seeds) ? src.seeds.filter((s) => s && num(s.th) && num(s.t) && s.t >= 0 && s.t <= 1)
-    .map((s) => ({ th: s.th, t: s.t, ...(s.fixed === true ? { fixed: true } : {}) })) : [];
+    .map((s) => ({ th: s.th, t: s.t, ...(s.fixed === true ? { fixed: true } : {}), ...(num(s.depth) && s.depth ? { depth: Math.max(-50, Math.min(50, s.depth)) } : {}) })) : [];
   return { shape: ok && src.shape && typeof src.shape === 'object' ? src.shape : fallbackShape, panels, seeds };
 }
