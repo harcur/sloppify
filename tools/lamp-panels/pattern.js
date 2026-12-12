@@ -22,10 +22,10 @@
 //
 // No DOM access, so it runs under Node.
 
-import { cross, dot, sub, norm, len } from './shape.js';
+import { cross, dot, sub, norm, len, inPolygon } from './shape.js';
 import { faceNeighbours } from './mesh.js';
 
-export const WARN = { corner: 'corner', sharp: 'sharp', small: 'small', flat: 'flat' };
+export const WARN = { corner: 'corner', sharp: 'sharp', small: 'small', flat: 'flat', fit: 'fit' };
 
 export function insetFor(angle, convex, glass) {
   const { thickness: t, gap: g, ref } = glass;
@@ -128,6 +128,9 @@ export function buildPattern(mesh, glass) {
     const e2 = cross(n, e1);
     const ref = pts.map((p) => { const d = sub(p, c); return [dot(d, e1), dot(d, e2)]; });
     const insets = f.v.map((a, i) => {
+      // A curved panel shares no corners: it is cut back by half the gap all
+      // round, and its neighbours are trimmed back from it (trimToCurves).
+      if (f.loose) return insetFor(0, false, glass);
       const g = nb[fi][i];
       if (g < 0) return 0;
       const o = mesh.faces[g];
@@ -140,12 +143,14 @@ export function buildPattern(mesh, glass) {
     let lead = 0;
     pts.forEach((p, i) => { if (nb[fi][i] >= 0) lead += len(sub(pts[(i + 1) % pts.length], p)); });
     const cy = c[1], th = Math.atan2(c[2], c[0]);
-    return { face: fi, ref, cut, warn: [], lead: lead / 2, drawn: f.kind >= 0, y: cy, th, frame: { c, e1, e2, n } };
+    return { face: fi, ref, insets, cut, warn: [], lead: lead / 2, drawn: f.kind >= 0, y: cy, th, frame: { c, e1, e2, n } };
   });
+  const misfit = trimToCurves(mesh, pieces, glass);
   const tight = roundInsideCorners(mesh, pieces, glass);
   pieces.forEach((p, fi) => {
     const poly = p.cut || p.ref;
     if (tight.has(fi)) p.warn.push(WARN.corner);
+    if (misfit.has(fi)) p.warn.push(WARN.fit);
     if (angles(poly).some((a) => a < 25)) p.warn.push(WARN.sharp);
     p.area = p.cut ? area2(p.cut) : 0;
     if (!p.cut || p.area < 100) p.warn.push(WARN.small);
@@ -179,6 +184,235 @@ export function buildPattern(mesh, glass) {
     warnings: pieces.filter((p) => p.warn.length).length,
   };
   return { pieces, groups, totals };
+}
+
+// Douglas-Peucker on a closed polygon: the corners that keep every dropped
+// corner within tol of the outline.
+function simplifyClosed(poly, tol) {
+  const n = poly.length;
+  if (n <= 4) return poly;
+  // Start from the two corners farthest apart.
+  let a = 0, b = 0, bd = -1;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const d = Math.hypot(poly[i][0] - poly[j][0], poly[i][1] - poly[j][1]);
+    if (d > bd) { bd = d; a = i; b = j; }
+  }
+  const keep = new Set([a, b]);
+  const run = (i, j) => {
+    // Corners strictly between i and j going forward.
+    const ids = [];
+    for (let k = (i + 1) % n; k !== j; k = (k + 1) % n) ids.push(k);
+    if (!ids.length) return;
+    const p = poly[i], q = poly[j], dx = q[0] - p[0], dy = q[1] - p[1], l = Math.hypot(dx, dy) || 1;
+    let far = -1, fd = tol;
+    for (const k of ids) {
+      const d = Math.abs((poly[k][0] - p[0]) * dy - (poly[k][1] - p[1]) * dx) / l;
+      if (d > fd) { fd = d; far = k; }
+    }
+    if (far < 0) return;
+    keep.add(far);
+    run(i, far);
+    run(far, j);
+  };
+  run(a, b);
+  run(b, a);
+  return poly.filter((_, i) => keep.has(i));
+}
+
+// The outline grown by tol / 2 and then simplified within tol / 2: a few
+// straight sides that stay outside the outline and within tol of it.
+export function looseOutline(K, tol) {
+  if (tol <= 0) return K;
+  const grown = offsetPolygon(K, K.map(() => -tol / 2));
+  return grown ? simplifyClosed(grown, tol / 2) : K;
+}
+
+const segX = (p, q, a, b) => {
+  const r = [q[0] - p[0], q[1] - p[1]], s = [b[0] - a[0], b[1] - a[1]];
+  const den = r[0] * s[1] - r[1] * s[0];
+  if (Math.abs(den) < 1e-12) return null;
+  const t = ((a[0] - p[0]) * s[1] - (a[1] - p[1]) * s[0]) / den, u = ((a[0] - p[0]) * r[1] - (a[1] - p[1]) * r[0]) / den;
+  return t > 1e-9 && t < 1 - 1e-9 && u > 1e-9 && u < 1 - 1e-9 ? { t, u, p: [p[0] + r[0] * t, p[1] + r[1] * t] } : null;
+};
+
+// N less T (both counter-clockwise): walks N's outline and, where it enters
+// T, follows T's outline backwards until it comes out again. The largest
+// piece left, or null if nothing is.
+export function subtractPoly(N, T) {
+  const xs = [];
+  N.forEach((p, i) => T.forEach((a, j) => {
+    const x = segX(p, N[(i + 1) % N.length], a, T[(j + 1) % T.length]);
+    if (x) xs.push({ i, j, t: x.t, u: x.u, p: x.p });
+  }));
+  const inT = (q) => inPolygon(T, q[0], q[1]);
+  if (!xs.length) return N.every(inT) ? null : N;
+  // Both outlines with the crossings put in, cross-linked.
+  const build = (poly, key, par) => {
+    const out = [];
+    poly.forEach((p, i) => {
+      out.push({ p });
+      xs.filter((x) => x[key] === i).sort((a, b) => a[par] - b[par]).forEach((x) => { const node = { p: x.p, x }; x[key === 'i' ? 'nN' : 'nT'] = node; out.push(node); });
+    });
+    out.forEach((v, k) => { v.k = k; });
+    return out;
+  };
+  const LN = build(N, 'i', 't'), LT = build(T, 'j', 'u');
+  const pieces = [];
+  const used = new Set();
+  for (let s0 = 0; s0 < LN.length; s0++) {
+    if (LN[s0].x || used.has(s0) || inT(LN[s0].p)) continue;
+    const poly = [];
+    let k = s0, onN = true, guard = 0;
+    while (guard++ < 4 * (LN.length + LT.length)) {
+      const L = onN ? LN : LT, v = L[k];
+      if (onN && k === s0 && poly.length) break;
+      poly.push(v.p);
+      if (onN) used.add(k);
+      if (v.x && poly.length > 1) {
+        // Switch outlines at a crossing: onto T going backwards, or back onto N.
+        if (onN) { onN = false; k = (v.x.nT.k - 1 + LT.length) % LT.length; } else { onN = true; k = (v.x.nN.k + 1) % LN.length; }
+        continue;
+      }
+      k = onN ? (k + 1) % LN.length : (k - 1 + LT.length) % LT.length;
+    }
+    if (poly.length >= 3) pieces.push(poly);
+  }
+  if (!pieces.length) return null;
+  return pieces.reduce((a, b) => (Math.abs(area2(b)) > Math.abs(area2(a)) ? b : a));
+}
+
+// Where the line through o along d first meets the outline L: the crossing
+// nearest o, with the edge it is on and how far along it.
+function lineHit(o, d, L) {
+  let best = null;
+  L.forEach((a, j) => {
+    const b = L[(j + 1) % L.length], s = [b[0] - a[0], b[1] - a[1]];
+    const den = d[0] * s[1] - d[1] * s[0];
+    if (Math.abs(den) < 1e-12) return;
+    const t = ((a[0] - o[0]) * s[1] - (a[1] - o[1]) * s[0]) / den, u = ((a[0] - o[0]) * d[1] - (a[1] - o[1]) * d[0]) / den;
+    if (u < 0 || u >= 1) return;
+    if (!best || Math.abs(t) < Math.abs(best.t)) best = { t, j, u, p: [o[0] + d[0] * t, o[1] + d[1] * t] };
+  });
+  return best;
+}
+
+// Where a side running on from corner o meets the outline L; a side that
+// misses it, or meets it far off, goes to its nearest point instead.
+function meet(o, d, L) {
+  const h = lineHit(o, d, L);
+  let best = null, bd = Infinity;
+  L.forEach((a, j) => {
+    const b = L[(j + 1) % L.length], ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy || 1;
+    const u = Math.max(0, Math.min(1 - 1e-9, ((o[0] - a[0]) * ux + (o[1] - a[1]) * uy) / l2));
+    const p = [a[0] + ux * u, a[1] + uy * u], dd = Math.hypot(p[0] - o[0], p[1] - o[1]);
+    if (dd < bd) { bd = dd; best = { t: -1, j, u, p }; }
+  });
+  return h && Math.abs(h.t) <= bd * 2 + 3 ? h : best;
+}
+
+// True if no two sides of the outline cross.
+function simple(poly) {
+  const n = poly.length;
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+    if (i === 0 && j === n - 1) continue;
+    if (segX(poly[i], poly[(i + 1) % n], poly[j], poly[(j + 1) % n])) return false;
+  }
+  return true;
+}
+
+/**
+ * Every piece next to a curved panel follows it with a few straight sides,
+ * in place: the sides it shares with the panel's traced outline are swapped
+ * for the panel's outline, grown by half the gap and simplified within the
+ * fit tolerance (looseOutline). Between neighbours, the gap round the curve
+ * is split along lines out from the panel's middle. Where that can't be
+ * done, the piece is only trimmed back. Returns the pieces that still reach
+ * into a curved panel.
+ */
+export function trimToCurves(mesh, pieces, glass) {
+  const tol = glass.fit ?? 1.5, g = glass.gap;
+  const misfit = new Set();
+  mesh.faces.forEach((f, fi) => {
+    const P = pieces[fi];
+    if (!f.touch || !f.touch.length) return;
+    const n = f.v.length, G = P.frame, R = P.ref;
+    const toP = (F, [x, y]) => { const d = sub(F.c.map((c, k) => c + F.e1[k] * x + F.e2[k] * y), G.c); return [dot(d, G.e1), dot(d, G.e2)]; };
+    const swaps = [], outs = [];
+    let bad = false;
+    for (const si of f.touch) {
+      const S = pieces[si], T = mesh.faces[si].trace || [];
+      const grown = offsetPolygon(S.ref, S.ref.map(() => -g / 2)) || S.ref;
+      const K = grown.map((q) => toP(S.frame, q)), L = looseOutline(K, tol);
+      outs.push({ K, L });
+      // This piece's sides along the panel: b to a runs round its trace.
+      const pairs = new Set(T.map((v, k) => `${T[(k + 1) % T.length]},${v}`));
+      const along = f.v.map((v, i) => pairs.has(`${v},${f.v[(i + 1) % n]}`));
+      if (!along.some(Boolean)) continue;
+      if (along.every(Boolean)) { bad = true; break; }
+      for (let i = 0; i < n && !bad; i++) {
+        if (!along[i] || along[(i + n - 1) % n]) continue;
+        let j = i;
+        while (along[(j + 1) % n]) j = (j + 1) % n;
+        const e = (j + 1) % n;
+        // The sides either side run on (or stop short) to meet the curve, so
+        // the gap to the next piece along stays as it was.
+        const dir = (k, o) => { const a = R[o], b = R[k], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+        const ha = meet(R[i], dir(i, (i + n - 1) % n), L), hb = meet(R[e], dir(e, (e + 1) % n), L);
+        if (!ha || !hb) { bad = true; break; }
+        // Clockwise round L from a's crossing to b's.
+        const path = [ha.p];
+        if (!(ha.j === hb.j && hb.u < ha.u)) {
+          const m = L.length, stop = (hb.j + 1) % m;
+          let k = ha.j, guard = 0;
+          for (;;) { path.push(L[k]); if (k === stop || guard++ > m) break; k = (k - 1 + m) % m; }
+          if (guard > m) { bad = true; break; }
+        }
+        // Corners of the curve right by either end would leave a side too
+        // short to cut back.
+        const far = (q, r) => Math.hypot(q[0] - r[0], q[1] - r[1]) > 1;
+        const mid = path.slice(1).filter((q) => far(q, ha.p) && far(q, hb.p));
+        swaps.push({ i, e, path: [ha.p, ...mid, hb.p] });
+      }
+      if (bad) break;
+    }
+    let cut = null;
+    if (!bad && swaps.length) {
+      // The new outline, each corner with the inset of the side it starts:
+      // none along the curve, as before on the sides that run on to it.
+      const drop = new Set(), at = new Map();
+      for (const { i, e, path } of swaps) {
+        for (let k = i; k !== e; k = (k + 1) % n) drop.add(k);
+        drop.add(e);
+        at.set((i + n - 1) % n, { path, last: P.insets[e] });
+      }
+      const O = [], I = [];
+      R.forEach((q, k) => {
+        if (!drop.has(k)) { O.push(q); I.push(P.insets[k]); }
+        const w = at.get(k);
+        if (w) w.path.forEach((p2, m) => { O.push(p2); I.push(m === w.path.length - 1 ? w.last : 0); });
+      });
+      const keep = O.map((q, k) => Math.hypot(q[0] - O[(k + 1) % O.length][0], q[1] - O[(k + 1) % O.length][1]) > 1e-6);
+      const O2 = O.filter((_, k) => keep[k]), I2 = I.filter((_, k) => keep[k]);
+      if (O2.length >= 3 && area2(O2) > 0 && simple(O2)) cut = offsetPolygon(O2, I2);
+      if (cut && !simple(cut)) cut = null;
+    }
+    if (cut) {
+      // A side that runs on beside the curve before meeting it is trimmed
+      // back too (from just inside the outline, which the new sides follow).
+      for (const { L } of outs) {
+        const L2 = offsetPolygon(L, L.map(() => 0.05));
+        if (L2 && cut) cut = subtractPoly(cut, L2);
+      }
+      P.cut = cut;
+    } else {
+      // Otherwise only trimmed back from the curve.
+      P.cut = offsetPolygon(R, P.insets);
+      for (const { L } of outs) { if (P.cut) P.cut = subtractPoly(P.cut, L); }
+    }
+    P.trimmed = true;
+    if (P.cut && outs.some(({ K }) => K.some(([x, y]) => inPolygon(P.cut, x, y)))) misfit.add(fi);
+  });
+  return misfit;
 }
 
 // Points along an arc round centre c from a to b, the way that passes
@@ -231,6 +465,9 @@ export function roundInsideCorners(mesh, pieces, glass) {
     const poly = A.cut;
     if (!poly) return;
     const n = poly.length, ang = angles(poly);
+    // A curved panel's neighbours don't meet it at corners; a sharp inside
+    // corner drawn into it is only flagged.
+    if (mesh.faces[fi].loose) { if (ang.some((a) => a > 190)) tight.add(fi); return; }
     for (let i = 0; i < n; i++) {
       // A corner a few degrees past straight cuts as one gentle curve anyway.
       if (ang[i] <= 190) continue;
@@ -240,8 +477,22 @@ export function roundInsideCorners(mesh, pieces, glass) {
       const half = ((360 - ang[i]) * Math.PI) / 360;
       // As round as asked, but leaving most of each edge straight.
       const R = Math.min(R0, 0.4 * Math.min(la, lb) * Math.tan(half));
-      if (R0 <= 0) { tight.add(fi); continue; }
-      if (R < Math.min(R0, 1.5) || R <= glass.gap + 0.3 || half < Math.PI / 6) { tight.add(fi); continue; }
+      // One that can't be rounded is flagged, unless it only just bends.
+      const flag = () => { if (ang[i] > 200) tight.add(fi); };
+      if (R0 <= 0) { flag(); continue; }
+      if ((!A.trimmed && (R < Math.min(R0, 1.5) || R <= glass.gap + 0.3)) || half < Math.PI / 6) { flag(); continue; }
+      // A trimmed piece's corners aren't the mesh's: rounded on its own, adding
+      // no more glass into the notch than the gap can spare.
+      if (A.trimmed) {
+        const spare = Math.min(glass.fit ?? 1.5, glass.gap) / 2, grow = 1 / Math.sin(half) - 1;
+        const r = Math.min(R, grow > 1e-6 ? spare / grow : R);
+        if (r < 0.3) continue;
+        const tt = r / Math.tan(half), mm = Math.hypot(u[0] + w[0], u[1] + w[1]);
+        const cc = [p[0] + (((u[0] + w[0]) / mm) * r) / Math.sin(half), p[1] + (((u[1] + w[1]) / mm) * r) / Math.sin(half)];
+        const T1 = [p[0] + u[0] * tt, p[1] + u[1] * tt], T2 = [p[0] + w[0] * tt, p[1] + w[1] * tt];
+        repl[fi].set(i, [T1, ...arcPoints(cc, r, T1, T2, p), T2]);
+        continue;
+      }
       const t = R / Math.tan(half), m = Math.hypot(u[0] + w[0], u[1] + w[1]);
       const bis = [(u[0] + w[0]) / m, (u[1] + w[1]) / m];
       const c = [p[0] + (bis[0] * R) / Math.sin(half), p[1] + (bis[1] * R) / Math.sin(half)];
@@ -262,7 +513,7 @@ export function roundInsideCorners(mesh, pieces, glass) {
         if (!P1 || !P2) { ok = false; break; }
         others.push([gi, j, [P1, ...arcPoints(cb, r, P1, P2, q), P2]]);
       }
-      if (!ok) { tight.add(fi); continue; }
+      if (!ok) { flag(); continue; }
       repl[fi].set(i, own);
       for (const [gi, j, pts] of others) repl[gi].set(j, pts);
     }

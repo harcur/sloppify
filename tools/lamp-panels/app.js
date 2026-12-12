@@ -37,9 +37,10 @@ const DEFAULTS = {
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true },
   hole: false,
+  curve: false,
   sculpt: { mode: 'raise', radius: 60, strength: 2 },
   erase: { radius: 30 },
-  glass: { thickness: 3, gap: 1, ref: 'inner', round: 4 },
+  glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
 };
 const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
 function cleanSettings(s) {
@@ -65,11 +66,13 @@ function cleanSettings(s) {
     },
     erase: { radius: num((o.erase || {}).radius, 5, 300, DEFAULTS.erase.radius) },
     hole: o.hole === true,
+    curve: o.curve === true,
     glass: {
       thickness: num(g.thickness, 0, 20, DEFAULTS.glass.thickness),
       gap: num(g.gap, 0, 10, DEFAULTS.glass.gap),
       ref: ['inner', 'middle', 'outer'].includes(g.ref) ? g.ref : DEFAULTS.glass.ref,
       round: num(g.round, 0, 20, DEFAULTS.glass.round),
+      fit: num(g.fit, 0, 5, DEFAULTS.glass.fit),
     },
   };
 }
@@ -265,7 +268,9 @@ const toolOpts = {
     keep(sliderField(T('width'), () => settings.stamp.width, (v) => { settings.stamp.width = v; save(); }, { min: 8, max: 400 })),
     keep(sliderField(T('turnBy'), () => settings.stamp.turn, (v) => { settings.stamp.turn = v; save(); }, { min: -180, max: 180, step: 5 })),
     keep(checkField(T('follow'), () => settings.stamp.follow, (v) => { settings.stamp.follow = v; save(); }))),
-  draw: h('div', {}, h('p', { class: 'lp-help' }, T('help.draw')), makesField(), h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
+  draw: h('div', {}, h('p', { class: 'lp-help' }, T('help.draw')), makesField(),
+    keep(segField(T('outline'), [[false, T('outline.corners')], [true, T('outline.curves')]], () => settings.curve, (v) => { settings.curve = v; save(); drawOverlay(); })),
+    h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
   sculpt: h('div', {},
     h('p', { class: 'lp-help' }, T('help.sculpt')),
     keep(segField(T('sculpt.mode'), SCULPT_MODES.map((k) => [k, T(`sculpt.${k}`)]), () => settings.sculpt.mode, (v) => { settings.sculpt.mode = v; save(); })),
@@ -446,7 +451,8 @@ const patternTab = h('div', {},
     h('div', { class: 'lp-row' },
       keep(numberField(T('thickness'), () => settings.glass.thickness, (v) => { settings.glass.thickness = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.1 })),
       keep(numberField(T('gap'), () => settings.glass.gap, (v) => { settings.glass.gap = v; recomputeSetting(); }, { min: 0, max: 10, step: 0.1 }, T('gapHelp'))),
-      keep(numberField(T('round'), () => settings.glass.round, (v) => { settings.glass.round = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.5 }, T('roundHelp')))),
+      keep(numberField(T('round'), () => settings.glass.round, (v) => { settings.glass.round = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.5 }, T('roundHelp'))),
+      keep(numberField(T('fit'), () => settings.glass.fit, (v) => { settings.glass.fit = v; recomputeSetting(); }, { min: 0, max: 5, step: 0.5 }, T('fitHelp')))),
     h('fieldset', { class: 'lp-radios' }, h('legend', {}, T('ref')), refRadios, h('p', { class: 'lp-help' }, T('refHelp')))),
   h('h2', { class: 'lp-h2' }, T('totals')), totals,
   h('h2', { class: 'lp-h2' }, T('check')), checks,
@@ -1146,6 +1152,11 @@ function drawOverlay() {
   const pts = drawPts.map((q) => shape.point(q.th, q.t));
   const out = pts.map((p, k) => ({ dot: p, active: k === 0 && drawPts.length >= 3 }));
   if (pts.length) out.unshift({ pts: drawHover ? [...pts, shape.point(drawHover.th, drawHover.t)] : pts, open: true });
+  // The curve it will make, closed.
+  if (settings.curve && drawPts.length >= 3) {
+    const P = E.drawnPanel(shape, drawPts, true, settings.size * 0.16);
+    if (P) out.unshift({ pts: buildPanel(shape, P).corners, dash: true });
+  }
   view.setOverlays(out);
   drawFinish.disabled = drawPts.length < 3;
   drawBack.disabled = !drawPts.length;
@@ -1164,7 +1175,7 @@ function addDrawPoint(hit) {
 }
 function finishDraw() {
   if (drawPts.length < 3) return;
-  const P = E.drawnPanel(shape, drawPts);
+  const P = E.drawnPanel(shape, drawPts, settings.curve, settings.size * 0.16);
   drawPts = [];
   drawHover = null;
   drawOverlay();

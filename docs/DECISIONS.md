@@ -238,6 +238,7 @@ The site itself has no build step and no dependencies. Test tooling is dev-only 
 - **Sculpting.** A brush (raise, lower, smooth, with every symmetric copy alike) pushes the surface in and out on a 96 × 48 grid around the profile, smoothed with Catmull-Rom; panels sit at shape coordinates, so they follow the surface.
 - **3D view.** Shows every piece as glass of its real thickness, cut back for the gap, so the result looks like the finished lamp; the gaps (where lead or foil goes) are amber, the one colour that carries meaning there. A setting switches back to bare panels.
 - **Pattern.** Pieces are cut back from the lead line's centre by half the gap, plus the glass thickness where panels meet at an angle on the side that closes up. Shown full size, seen from outside, with edge lengths and a 50 mm scale bar. Inside corners are cut round (4 mm by default), and the pieces pointing into them are rounded to match so the gap stays even, because a sharp inside corner cracks when the solder around it heats; only notches too tight to round are flagged.
+- **Curves.** Panels next to a curved panel don't follow it exactly: their side along it becomes a few straight sides within a fit tolerance (1.5 mm by default), and the solder fills the extra gap. That uses the tolerance the craft already has (solder closes gaps up to about 3 mm) to keep neighbours simple to cut, instead of forcing a perfect fit that left invalid shapes. The curved panel itself is cut exactly, and its plane doesn't move its neighbours' corners.
 
 ## Contributions
 
