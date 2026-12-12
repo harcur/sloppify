@@ -304,6 +304,30 @@ test('a panel can be drawn corner by corner', async ({ page }) => {
   await expect(status(page)).not.toHaveText(before);
 });
 
+test('a panel can be drawn as a curve, and its neighbours follow it', async ({ page, isMobile }) => {
+  await page.goto('./tools/lamp-panels/');
+  const first = await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  await openOptions(page);
+  await page.getByRole('radio', { name: 'Curves' }).check();
+  await expect(page.getByRole('radio', { name: 'Curves' })).toBeChecked();
+  if (isMobile) await page.keyboard.press('Escape');
+  const box = await canvas(page).boundingBox();
+  const cx = box.width / 2, cy = box.height * 0.55, r = Math.min(box.width, box.height) * 0.12;
+  for (let k = 0; k < 6; k++) {
+    const a = (k * Math.PI) / 3;
+    await canvas(page).click({ position: { x: cx + r * Math.cos(a), y: cy + r * 0.8 * Math.sin(a) } });
+  }
+  await page.keyboard.press('Enter');
+  await ready(page, first);
+  await expect(status(page)).toContainText('pieces');
+  await page.reload();
+  await ready(page);
+  await openOptions(page);
+  await expect(page.getByRole('radio', { name: 'Curves' })).toBeChecked();
+});
+
 for (const scheme of ['light', 'dark']) {
   test(`no accessibility violations (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });

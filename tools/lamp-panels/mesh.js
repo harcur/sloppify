@@ -40,6 +40,23 @@ export const insideStamp = (B, p, n) => {
 };
 
 /**
+ * A curved stamped panel (mostly short sides: a curve drawn, or a stamp of
+ * many sides, away from the rims) is cut exactly as it is and shares no
+ * corners. Its neighbours only roughly follow it: each side along it becomes
+ * a few straight ones within the fit tolerance (see pattern.js), leaving a
+ * little more gap than usual for the solder to fill. Its plane places no
+ * corners, and its short sides take
+ * no edge orbs.
+ */
+export function isLoose(shape, B, size) {
+  if (B.hole || B.frozen) return false;
+  const m = B.corners.length;
+  // Mostly short sides: a curve, not a polygon with one short side.
+  if (m < 6 || B.corners.filter((a, i) => dist(a, B.corners[(i + 1) % m]) < size * 0.3).length < m / 2) return false;
+  return B.corners.every((C) => { const loc = shape.locate(C, B.th, B.t); return loc && loc.t > 0.01 && loc.t < 0.99; });
+}
+
+/**
  * One orb just outside each stamped edge (built: from buildPanel). Edges
  * shared with another stamped panel get none; orbs of different stamped
  * panels that would crowd one gap become one orb serving both edges.
@@ -49,13 +66,13 @@ export function edgeOrbs(shape, built, size) {
   built.forEach((B, k) => {
     // A frozen panel (a filled panel made fixed) keeps the panels it had round it.
     if (B.frozen) return;
-    const m = B.corners.length;
+    const m = B.corners.length, loose = isLoose(shape, B, size);
     for (let i = 0; i < m; i++) {
       const a = B.corners[i], b = B.corners[(i + 1) % m];
       const l = dist(a, b);
       // A hole's short sides (a round hole, a scalloped edge) take no orb
       // of their own: the panels round it meet along them, at its corners.
-      if (l < size * (B.hole ? 0.6 : 0.2)) continue;
+      if (l < size * (B.hole || loose ? 0.6 : 0.2)) continue;
       const mid = mul(add(a, b), 0.5);
       if (built.some((O, j) => j !== k && outlineDist(O, mid) < Math.max(0.5, size * 0.03))) continue;
       const o = norm(cross(sub(b, a), B.n));
@@ -196,8 +213,9 @@ export function sampleGrid(shape, res) {
 export function resolution(shape, size, built) {
   let small = size;
   for (const B of built) {
-    // A frozen panel was traced on the grid already, so it needs no finer one.
-    if (B.frozen) continue;
+    // A frozen panel was traced on the grid already, and a curved one is cut
+    // as drawn, so neither needs a finer grid.
+    if (B.frozen || isLoose(shape, B, size)) continue;
     B.corners.forEach((a, i) => { small = Math.min(small, Math.max(size * 0.3, dist(a, B.corners[(i + 1) % B.corners.length]))); });
   }
   let res = Math.max(2, Math.min(8, small / 5));
@@ -219,6 +237,7 @@ export function buildMesh(shape, built, orbs, opts = {}) {
   const res = opts.res || resolution(shape, size, built);
   const { W, H, P, N, A } = sampleGrid(shape, res);
   const nd = built.length, no = orbs.length;
+  const loose = built.map((B) => isLoose(shape, B, size));
   const eo = opts.edgeOrbs || edgeOrbs(shape, built, size);
   const ne = eo.length, nl0 = nd + no + ne;
   let nl = nl0;
@@ -555,9 +574,14 @@ export function buildMesh(shape, built, orbs, opts = {}) {
       for (let guard = 0; guard <= m.size && !seen.has(p); guard++) { seen.add(p); loop.push(p); p = m.get(p); if (p === undefined) break; }
       if (!best || loop.length > best.length) best = loop;
     }
-    const v = [];
-    for (const k of best) { const [i, j] = coords(k); const c = cornerAt(i, j); if (c >= 0) v.push(c); }
-    if (v.length >= 3) loops.push({ l, v });
+    const v = [], touch = new Set();
+    for (const k of best) {
+      const [i, j] = coords(k), c = cornerAt(i, j);
+      if (c >= 0) v.push(c);
+      // The curved panels it borders, to be trimmed back from.
+      for (const x of around(i, j)) if (x >= 0 && x < nd && x !== l && loose[x]) touch.add(x);
+    }
+    if (v.length >= 3 || (l < nd && loose[l])) loops.push({ l, v, touch: [...touch] });
   }
 
   // 5. Shape: corners go where their panels' planes meet; each free panel's
@@ -614,6 +638,8 @@ export function buildMesh(shape, built, orbs, opts = {}) {
       let b0 = lamC * qx, b1 = lamC * qy, b2 = lamC * qz, wmin = Infinity;
       for (let m = CO[k]; m < CO[k + 1]; m++) {
         const l = CL[m], w = PW[l];
+        // A curved panel shares no corners, so its plane places none.
+        if (l < nd && loose[l]) continue;
         wmin = Math.min(wmin, w);
         const n0 = PN[l * 3], n1 = PN[l * 3 + 1], n2 = PN[l * 3 + 2], wd = w * PD[l];
         a00 += w * n0 * n0; a01 += w * n0 * n1; a02 += w * n0 * n2;
@@ -704,10 +730,10 @@ export function buildMesh(shape, built, orbs, opts = {}) {
   // Every outline is traced the same way round, so one test orients them all.
   const out = [];
   let turn = 0;
-  for (const { l, v: v0 } of loops) {
+  for (const { l, v: v0, touch } of loops) {
     let v = v0.map((k) => target[k]);
     v = v.filter((x, i) => x !== v[(i + 1) % v.length]);
-    if (v.length < 3 || (l < nd && built[l].hole)) continue;
+    if ((v.length < 3 && !(l < nd && loose[l])) || (l < nd && built[l].hole)) continue;
     const pl = plane(l), src = l >= nl0 ? parts[l - nl0].from : l;
     const pts = v.map((k) => [X[k * 3], X[k * 3 + 1], X[k * 3 + 2]]);
     let nw = [0, 0, 0];
@@ -719,15 +745,36 @@ export function buildMesh(shape, built, orbs, opts = {}) {
     out.push({
       v, n: pl.n, c, dev, label: l,
       kind: l < nd ? l : -1, seed: src >= nd && src < nd + no ? src - nd : -1, edge: src >= nd + no ? src - nd - no : -1,
+      touch,
     });
   }
   // Counter-clockwise seen from outside.
   if (turn < 0) for (const f of out) f.v.reverse();
-  // Only corners in use, numbered in order.
+  // Only corners in use, numbered in order; a curved panel's own corners,
+  // exactly, which no other panel shares.
   const used = new Map(), XV = [], XL = [];
-  for (const f of out) f.v = f.v.map((k) => { if (!used.has(k)) { used.set(k, XV.length / 3); XV.push(X[k * 3], X[k * 3 + 1], X[k * 3 + 2]); XL.push(cls[k]); } return used.get(k); });
+  for (const f of out) {
+    if (f.kind >= 0 && loose[f.kind]) {
+      const B = built[f.kind];
+      // The traced outline its neighbours share, for them to grow out from.
+      f.trace = f.v.map((k) => { if (!used.has(k)) { used.set(k, XV.length / 3); XV.push(X[k * 3], X[k * 3 + 1], X[k * 3 + 2]); XL.push(cls[k]); } return used.get(k); });
+      let pts = B.corners;
+      let nw = [0, 0, 0];
+      pts.forEach((p2, i) => { nw = add(nw, cross(p2, pts[(i + 1) % pts.length])); });
+      if (dot(nw, f.n) < 0) pts = pts.slice().reverse();
+      f.v = pts.map((p2) => { XV.push(...p2); XL.push([f.label]); return XV.length / 3 - 1; });
+      f.c = pts.reduce((s2, p2) => add(s2, p2), [0, 0, 0]).map((x) => x / pts.length);
+      f.dev = 0;
+      f.loose = true;
+      continue;
+    }
+    f.v = f.v.map((k) => { if (!used.has(k)) { used.set(k, XV.length / 3); XV.push(X[k * 3], X[k * 3 + 1], X[k * 3 + 2]); XL.push(cls[k]); } return used.get(k); });
+  }
   // Panels in a stable order: stamped first, then orbs, then edge orbs.
   out.sort((a, b) => a.label - b.label);
+  // touch: the faces of the curved panels each face borders.
+  const faceOf = new Map(out.map((f, i) => [f.label, i]));
+  for (const f of out) f.touch = (f.touch || []).map((l) => faceOf.get(l)).filter((i) => i !== undefined);
   const maxDev = out.reduce((m, f) => Math.max(m, f.dev), 0);
   return { verts: Float64Array.from(XV), faces: out, edgeOrbs: eo, maxDev, res, W, H, labels: lab, vertLabels: XL };
 }

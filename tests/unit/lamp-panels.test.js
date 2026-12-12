@@ -7,7 +7,7 @@ import {
   PRESETS, MIN_RADIUS, SCULPT, cleanProfile, buildShape, buildPanel, regularPolygon, polyArea, sculptAt, dist, dot, sub, TAU,
 } from '../../tools/lamp-panels/shape.js';
 import { buildMesh, edgeOrbs, faceNeighbours } from '../../tools/lamp-panels/mesh.js';
-import { insetFor, offsetPolygon, angles, groupLabel, buildPattern, sheetSVG } from '../../tools/lamp-panels/pattern.js';
+import { insetFor, offsetPolygon, angles, groupLabel, buildPattern, sheetSVG, looseOutline } from '../../tools/lamp-panels/pattern.js';
 import * as E from '../../tools/lamp-panels/edit.js';
 import { compute } from '../../tools/lamp-panels/compute.js';
 
@@ -564,4 +564,68 @@ test('deleting an orb takes its copies too, even after saving rounds them', () =
   const n = E.images(q.th, settings.sym).length;
   const next = E.removeSeed(d, shape, i, settings.sym, SIZE);
   assert.equal(d.seeds.length - next.seeds.length, n);
+});
+
+test('a loose outline stays outside the curve, within the tolerance, with fewer sides', () => {
+  const K = Array.from({ length: 48 }, (_, i) => [30 * Math.cos((i * TAU) / 48), 20 * Math.sin((i * TAU) / 48)]);
+  const L = looseOutline(K, 1.5);
+  assert.ok(L.length < K.length / 2, `${L.length} sides`);
+  const segD = (p, a, b) => {
+    const u = [b[0] - a[0], b[1] - a[1]], l2 = u[0] * u[0] + u[1] * u[1];
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1]) / l2));
+    return Math.hypot(p[0] - a[0] - u[0] * t, p[1] - a[1] - u[1] * t);
+  };
+  for (const p of K) {
+    const d = Math.min(...L.map((a, i) => segD(p, a, L[(i + 1) % L.length])));
+    assert.ok(d <= 1.5 + 1e-6, `${d.toFixed(2)} mm from the curve`);
+  }
+  assert.ok(polyArea(L) > polyArea(K));
+});
+
+test('a curved panel is cut exactly; its neighbours follow it with straight sides and a small gap', () => {
+  const glass = { ...GLASS, fit: 1.5 };
+  for (const name of ['drum', 'dome']) {
+    const shape = buildShape(PRESETS[name]);
+    const settings = { size: SIZE, sym: sym(6, true), glass };
+    const f = shape.frame(0, 0.5);
+    const pts = [[0, -45], [28, -10], [22, 30], [0, 42], [-22, 30], [-28, -10]]
+      .map(([x, y]) => shape.locate([0, 1, 2].map((k) => f.p[k] + f.e1[k] * x + f.e2[k] * y), 0, 0.5));
+    assert.equal(E.drawnPanel(shape, pts).poly.length, 6, 'corners as drawn');
+    const P = E.drawnPanel(shape, pts, true, 7.2);
+    assert.ok(P.poly.length > 20 && polyArea(P.poly) > 0, 'smoothed into a curve');
+    let d = E.fill({ shape: PRESETS[name], panels: [], seeds: [] }, shape, settings);
+    d = E.stamp(d, shape, P, { ...settings, ring: true });
+    d = E.fill(d, shape, settings, { around: E.images(0, settings.sym).map((im) => shape.point(im.th, 0.5)) });
+    const out = compute(E.compact(d), settings), pcs = out.pattern.pieces;
+    const curved = out.faces.map((F, i) => i).filter((i) => out.faces[i].loose);
+    assert.equal(curved.length, 6, `${name}: the curve and its copies`);
+    for (const si of curved) {
+      assert.ok(out.faces[si].v.length > 20, `${name}: the curve's own corners`);
+      assert.equal(out.faces[si].dev, 0);
+      const S = pcs[si];
+      const toS = (Q, [x, y]) => {
+        const q = Q.frame.c.map((c, k) => c + Q.frame.e1[k] * x + Q.frame.e2[k] * y), e = sub(q, S.frame.c);
+        return [dot(e, S.frame.e1), dot(e, S.frame.e2)];
+      };
+      const nbs = out.faces.map((F, i) => i).filter((i) => out.faces[i].touch.includes(si));
+      assert.ok(nbs.length >= 4, 'neighbours');
+      for (const i of nbs) {
+        assert.ok(pcs[i].cut, `${name}: neighbour ${i} has glass`);
+        assert.ok(!pcs[i].warn.includes('fit'), `${name}: neighbour ${i} reaches into the curve`);
+      }
+      // Round the curve, the nearest glass is never more than the gap and
+      // the fit tolerance away (and a little for the panels' angles).
+      const N = nbs.map((i) => pcs[i].cut.map((q) => toS(pcs[i], q)));
+      S.cut.forEach((p) => {
+        let m = Infinity;
+        for (const C of N) C.forEach((a, j) => {
+          const b = C[(j + 1) % C.length], u = [b[0] - a[0], b[1] - a[1]], l2 = u[0] * u[0] + u[1] * u[1] || 1;
+          const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1]) / l2));
+          m = Math.min(m, Math.hypot(p[0] - a[0] - u[0] * t, p[1] - a[1] - u[1] * t));
+        });
+        assert.ok(m < glass.gap + glass.fit + 0.6, `${name}: ${m.toFixed(1)} mm gap`);
+      });
+    }
+    if (name === 'drum') assert.equal(out.pattern.totals.warnings, 0, 'nothing to check');
+  }
 });

@@ -682,12 +682,28 @@ export function hull(pts) {
   return lo.slice(0, -1).concat(up.slice(0, -1));
 }
 
+// A smooth closed curve through the corners of a polygon (centripetal-free
+// Catmull-Rom), as short straight pieces about `step` long.
+export function smoothPoly(poly, step) {
+  const n = poly.length, out = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = poly[(i + n - 1) % n], p1 = poly[i], p2 = poly[(i + 1) % n], p3 = poly[(i + 2) % n];
+    const k = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / step));
+    for (let s = 0; s < k; s++) {
+      const u = s / k, u2 = u * u, u3 = u2 * u;
+      const f = (a, b, c, d) => 0.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u2 + (3 * b - a - 3 * c + d) * u3);
+      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  return out;
+}
+
 /**
  * A panel drawn as corners on the surface ({th, t} points): the outline in
  * the tangent plane at their middle, counter-clockwise, or null if it's too
- * small or folds over itself.
+ * small or folds over itself. With smooth, a curve through the corners.
  */
-export function drawnPanel(shape, pts) {
+export function drawnPanel(shape, pts, smooth = false, step = 7.2) {
   if (pts.length < 3) return null;
   const P = pts.map((q) => shape.point(q.th, q.t));
   const c = P.reduce((a, p) => add(a, mul(p, 1 / P.length)), [0, 0, 0]);
@@ -707,6 +723,7 @@ export function drawnPanel(shape, pts) {
     if (cross2(poly[i], poly[(i + 1) % m], poly[j], poly[(j + 1) % m])) { crossed = true; break; }
   }
   if (crossed) poly = hull(poly);
+  if (smooth && poly.length >= 3) poly = smoothPoly(poly, step);
   const a = polyArea(poly);
   if (poly.length < 3 || Math.abs(a) < 20) return null;
   if (a < 0) poly = poly.reverse();
