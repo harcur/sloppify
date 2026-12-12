@@ -241,9 +241,9 @@ export function createView(canvas) {
         // stamped edge, square for a stamped panel; hidden round the back.
         if (ov.n && dot(ov.n, sub(B.eye, ov.orb)) < 0) continue;
         const [x, y] = project(ov.orb);
-        const r = (ov.style === 'edge' ? 3 : ov.style === 'stamp' ? 4.5 : 5.5) * dpr * (ov.active ? 1.5 : 1);
+        const r = (ov.style === 'edge' ? 3 : ov.style === 'stamp' || ov.style === 'hole' ? 4.5 : 5.5) * dpr * (ov.active ? 1.5 : 1);
         ctx.beginPath();
-        if (ov.style === 'stamp') ctx.rect(x - r, y - r, 2 * r, 2 * r);
+        if (ov.style === 'stamp' || ov.style === 'hole') ctx.rect(x - r, y - r, 2 * r, 2 * r);
         else ctx.arc(x, y, r, 0, TAU);
         ctx.fillStyle = ov.style === 'fixed' || ov.style === 'stamp' || ov.active ? colors.sel : colors.bg;
         ctx.fill();

@@ -253,6 +253,43 @@ test('a filled panel can be frozen into a stamped one', async ({ page }) => {
   await expect(freeze).toBeHidden();
 });
 
+test('stamping a hole leaves no glass there', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await page.keyboard.press('s');
+  await page.keyboard.press('h');
+  const status = page.locator('#lp-status, [role=status]').first();
+  await expect(status).toContainText('cut holes');
+  const box = await canvas(page).boundingBox();
+  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  await expect(status).toContainText('pieces');
+  await page.keyboard.press('v');
+  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  await expect(page.locator('.lp-ctx-info')).toContainText('Hole');
+  await page.keyboard.press('h');
+  await expect(page.locator('#lp-status, [role=status]').first()).toContainText('make glass');
+});
+
+test('several orbs can be selected and deleted together', async ({ page, isMobile }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await page.keyboard.press('v');
+  const box = await canvas(page).boundingBox();
+  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  if (isMobile) {
+    const more = page.getByRole('button', { name: /Select more/ });
+    await more.click();
+    await expect(more).toHaveAttribute('aria-pressed', 'true');
+    await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.7 } });
+  } else {
+    await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.7 }, modifiers: ['ControlOrMeta'] });
+  }
+  await expect(page.locator('.lp-ctx-info')).toHaveText('2 selected');
+  await expectAccessible(page, 'lamp panels, several selected');
+  await page.getByRole('button', { name: /^Delete/ }).click();
+  await expect(page.locator('.lp-ctx')).toBeHidden();
+});
+
 test('a panel can be drawn corner by corner', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);

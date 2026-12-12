@@ -202,7 +202,7 @@ export function buildPanel(shape, panel) {
   h /= poly.length || 1;
   // depth pushes the panel out (or in, below zero) along the surface normal.
   const c = add(sub(f.p, mul(f.n, h / 2)), mul(f.n, panel.depth || 0));
-  return { c, n: f.n, e1: f.e1, e2: f.e2, poly, r, corners: poly.map(([x, y]) => at(x, y, c)), th: panel.th, t: panel.t };
+  return { c, n: f.n, e1: f.e1, e2: f.e2, poly, r, corners: poly.map(([x, y]) => at(x, y, c)), th: panel.th, t: panel.t, hole: !!panel.hole, frozen: !!panel.frozen };
 }
 
 // Regular polygon with flat-to-flat width w; one edge faces direction a (radians in the e1/e2 frame).
