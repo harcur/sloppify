@@ -278,7 +278,7 @@ test('several things can be selected and deleted together', async ({ page, isMob
   const box = await canvas(page).boundingBox();
   await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
   if (isMobile) {
-    const more = page.getByRole('button', { name: /Select more/ });
+    const more = page.getByRole('button', { name: /Add to the selection/ });
     await more.click();
     await expect(more).toHaveAttribute('aria-pressed', 'true');
     await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.7 } });
@@ -304,28 +304,85 @@ test('an outline can be drawn point by point', async ({ page }) => {
   await expect(status(page)).not.toHaveText(before);
 });
 
-test('an outline can be drawn as a curve', async ({ page, isMobile }) => {
+test('the pen: a click puts a corner, a drag a smooth node, the first node closes', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('d');
-  await openOptions(page);
-  await page.getByRole('radio', { name: 'Curves' }).check();
-  await expect(page.getByRole('radio', { name: 'Curves' })).toBeChecked();
-  if (isMobile) await page.keyboard.press('Escape');
   const box = await canvas(page).boundingBox();
-  const cx = box.width / 2, cy = box.height * 0.55, r = Math.min(box.width, box.height) * 0.12;
-  for (let k = 0; k < 6; k++) {
-    const a = (k * Math.PI) / 3;
-    await canvas(page).click({ position: { x: cx + r * Math.cos(a), y: cy + r * 0.8 * Math.sin(a) } });
-  }
-  await canvas(page).click({ position: { x: cx + r, y: cy } });
+  const cx = box.x + box.width / 2, cy = box.y + box.height * 0.55, r = Math.min(box.width, box.height) * 0.12;
+  const bar = page.getByRole('toolbar', { name: 'Line being drawn' });
+  await expect(bar).toBeHidden();
+  await page.mouse.click(cx - r, cy - r * 0.6);
+  await expect(bar).toBeVisible();
+  // A drag puts a node and pulls out its handles; the view doesn't turn.
+  await page.mouse.move(cx + r, cy - r * 0.6);
+  await page.mouse.down();
+  for (let k = 1; k <= 6; k++) await page.mouse.move(cx + r + k * 4, cy - r * 0.6 + k * 5);
+  await page.mouse.up();
+  await expect(page.getByRole('status').first()).toHaveText(/Smooth node/);
+  await page.mouse.click(cx, cy + r);
+  await expect(page.getByRole('status').first()).toHaveText('3 points');
+  // Backspace takes a node back; put it again, then close on the first.
+  await page.keyboard.press('Backspace');
+  await expect(page.getByRole('status').first()).toHaveText('2 points');
+  await page.mouse.click(cx, cy + r);
+  await page.mouse.click(cx - r, cy - r * 0.6);
   await ready(page, first);
-  await expect(status(page)).toContainText('pieces');
-  await page.reload();
+  await expect(bar).toBeHidden();
+  await expect(page.getByRole('button', { name: /^Undo/ }).first()).toBeEnabled();
+});
+
+test('a click just off the lamp lands on its rim; far off, nothing', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
   await ready(page);
-  await openOptions(page);
-  await expect(page.getByRole('radio', { name: 'Curves' })).toBeChecked();
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  const box = await canvas(page).boundingBox();
+  // The lamp's lowest point in the middle column, from the drawn pixels.
+  const bottom = await canvas(page).evaluate((c) => {
+    const ctx = c.getContext('2d'), x = Math.round(c.width / 2);
+    const col = ctx.getImageData(x, 0, 1, c.height).data, bg = ctx.getImageData(2, c.height - 2, 1, 1).data;
+    let last = -1;
+    for (let y = 0; y < c.height; y++) {
+      const d = Math.abs(col[y * 4] - bg[0]) + Math.abs(col[y * 4 + 1] - bg[1]) + Math.abs(col[y * 4 + 2] - bg[2]);
+      if (d > 30) last = y;
+    }
+    return (last / c.height) * c.getBoundingClientRect().height;
+  });
+  const live = page.getByRole('status').first();
+  await page.mouse.click(box.x + box.width / 2, box.y + bottom + 12);
+  await expect(live).toHaveText('1 points');
+  if (box.height - bottom > 110) {
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 4);
+    await expect(live).toHaveText('1 points');
+  }
+});
+
+test('pieces can be merged', async ({ page, isMobile }) => {
+  await page.goto('./tools/lamp-panels/');
+  const first = await ready(page);
+  const before = await pieces(page);
+  await page.keyboard.press('v');
+  const box = await canvas(page).boundingBox();
+  const merge = page.getByRole('button', { name: /^Merge/ });
+  // Two pieces next to each other, one above the other.
+  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  // With one piece, Merge says what it needs.
+  await merge.click();
+  await expect(page.getByRole('status').first()).toHaveText(/Select two pieces or more/);
+  const p2 = { x: box.width / 2, y: box.height * 0.45 };
+  if (isMobile) {
+    await page.getByRole('button', { name: /Add to the selection/ }).click();
+    await canvas(page).click({ position: p2 });
+  } else {
+    await canvas(page).click({ position: p2, modifiers: ['ControlOrMeta'] });
+  }
+  await expect(page.locator('.lp-ctx-info')).toHaveText('2 selected');
+  await merge.click();
+  await ready(page, first);
+  expect(await pieces(page)).toBeLessThan(before);
+  await expect(page.getByRole('button', { name: /^Undo/ }).first()).toBeEnabled();
 });
 
 for (const scheme of ['light', 'dark']) {

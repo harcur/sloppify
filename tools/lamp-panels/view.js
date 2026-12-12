@@ -12,6 +12,10 @@ export function createView(canvas) {
   const cam = { yaw: 0.6, pitch: 0.35, dist: 900, target: [0, 100, 0] };
   let shape = null, surf = null, mesh = null;
   let overlays = [], labels = null, selected = -1, focusMark = false, colors = {};
+  // Bare: the shape's own surface, finely and strongly shaded, with the lead
+  // lines drawn on it as wires (for sculpting, where pieces would hide the
+  // bumps being made).
+  let bare = false, wires = null;
   let frame = 0, W = 1, H = 1, dpr = 1;
 
   const readColors = () => {
@@ -135,15 +139,15 @@ export function createView(canvas) {
 
   function polys() {
     const out = [];
-    if (mesh?.solids) return solidPolys();
-    if (mesh) {
+    if (mesh?.solids && !bare) return solidPolys();
+    if (mesh && !bare) {
       const V = mesh.verts;
       mesh.faces.forEach((f, i) => out.push({ pts: f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]), face: f, i }));
     } else if (surf) {
-      const { P, nu, nv } = surf;
-      for (let j = 0; j < nv; j += 2) for (let i = 0; i < nu; i += 3) {
+      const { P, nu, nv } = surf, si = bare ? 1 : 3, sj = bare ? 1 : 2;
+      for (let j = 0; j < nv; j += sj) for (let i = 0; i < nu; i += si) {
         const q = (a, b) => P[Math.min(nv, b) * (nu + 1) + Math.min(nu, a)].p;
-        out.push({ pts: [q(i, j), q(i + 3, j), q(i + 3, j + 2), q(i, j + 2)] });
+        out.push({ pts: [q(i, j), q(i + si, j), q(i + si, j + sj), q(i, j + sj)] });
       }
     }
     return out;
@@ -170,8 +174,9 @@ export function createView(canvas) {
       return { ...o, sp, z: sp.reduce((a, q) => a + q[2], 0) / sp.length, front, lit: Math.abs(dot(n, light)), c: o.c || c };
     }).filter((o) => o.sp.every((q) => q[2] > 1));
     ctx.lineJoin = 'round';
-    if (mesh?.solids) drawLabels(drawSolid(list, light).filter((o) => o.part === 'cap' && dot(o.n, o.face.n) > 0));
+    if (mesh?.solids && !bare) drawLabels(drawSolid(list, light).filter((o) => o.part === 'cap' && dot(o.n, o.face.n) > 0));
     else drawFlat(list);
+    if (bare && wires) drawWires();
     drawTop();
   }
 
@@ -202,6 +207,19 @@ export function createView(canvas) {
           ctx.stroke();
           ctx.restore();
         }
+      } else if (bare) {
+        // Fine cells, shaded hard so bumps show; outlined in their own
+        // shade so no seams show between them.
+        ctx.fillStyle = o.front ? colors.glass : colors.back;
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 0.6 * dpr;
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = ctx.strokeStyle = '#000';
+        ctx.globalAlpha = o.front ? 0.6 * (1 - o.lit) ** 1.5 : 0.15;
+        ctx.fill();
+        ctx.stroke();
+        ctx.globalAlpha = 1;
       } else {
         ctx.fillStyle = o.front ? colors.glass : colors.back;
         ctx.fill();
@@ -215,6 +233,27 @@ export function createView(canvas) {
       }
     }
     drawLabels(list.filter((o) => o.front && o.face));
+  }
+
+  // The lead lines over the bare surface: each a run of points on it, with
+  // the surface normal at each, hidden where it faces away.
+  function drawWires() {
+    ctx.strokeStyle = colors.lead;
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (const w of wires) {
+      let pen = false;
+      w.pts.forEach((p, k) => {
+        if (dot(w.n[k], sub(B.eye, p)) < 0) { pen = false; return; }
+        const [x, y, z] = project(p);
+        if (z <= 1) { pen = false; return; }
+        if (pen) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+        pen = true;
+      });
+    }
+    ctx.stroke();
+    ctx.lineCap = 'butt';
   }
 
   function drawLabels(list) {
@@ -318,6 +357,9 @@ export function createView(canvas) {
       redraw();
     },
     setMesh(m) { mesh = m; redraw(); },
+    setBare(on) { if (bare !== on) { bare = on; redraw(); } },
+    // Lines drawn on the bare surface: [{pts, n}] (points and their normals).
+    setWires(list) { wires = list; redraw(); },
     setOverlays(list) { overlays = list; redraw(); },
     setLabels(l) { labels = l; redraw(); },
     setSelected(i) { selected = i; redraw(); },
@@ -338,6 +380,43 @@ export function createView(canvas) {
       return pick((clientX - r.left) * dpr, (clientY - r.top) * dpr);
     },
     pickCentre() { return pick(W / 2, H / 2); },
+    // Like pickClient, but a point just off the lamp lands on its nearest
+    // visible edge or rim (within maxPx CSS pixels), so nothing is placed off
+    // the shade. Points past a rim come back with t exactly 0 or 1.
+    pickNear(clientX, clientY, maxPx = 80) {
+      const r = canvas.getBoundingClientRect();
+      const sx = (clientX - r.left) * dpr, sy = (clientY - r.top) * dpr;
+      const hit = pick(sx, sy);
+      if (hit || !surf) return hit;
+      B = basis();
+      const lim = (maxPx * dpr) ** 2, cand = [];
+      surf.P.forEach((q, k) => {
+        const [x, y, z] = project(q.p);
+        const d = (x - sx) ** 2 + (y - sy) ** 2;
+        if (z > 0 && d < lim) cand.push([d, x, y, k]);
+      });
+      cand.sort((a, b) => a[0] - b[0]);
+      const cell = (TAU / surf.nu) * 2.5, row = 2.5 / surf.nv;
+      for (const [, x, y, k] of cand.slice(0, 40)) {
+        const q = surf.P[k], l = Math.hypot(sx - x, sy - y) || 1;
+        // Seen at all: a step into the lamp, away from the pointer, hits near it.
+        let ix = x - ((sx - x) / l) * 2 * dpr, iy = y - ((sy - y) / l) * 2 * dpr;
+        let best = pick(ix, iy);
+        if (!best) continue;
+        const dth = Math.abs(((best.th - q.th + TAU * 1.5) % TAU) - Math.PI);
+        if (dth > cell || Math.abs(best.t - q.t) > row) continue;
+        // Then the edge between there and the pointer.
+        let ox = sx, oy = sy;
+        for (let n = 0; n < 16; n++) {
+          const mx = (ix + ox) / 2, my = (iy + oy) / 2, m = pick(mx, my);
+          if (m) { best = m; ix = mx; iy = my; } else { ox = mx; oy = my; }
+        }
+        if (best.t < 0.02) best.t = 0;
+        else if (best.t > 0.98) best.t = 1;
+        return best;
+      }
+      return null;
+    },
     // A 3D point in client coordinates (CSS pixels).
     toClient(p) {
       B = basis();
