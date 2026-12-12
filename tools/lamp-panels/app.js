@@ -39,8 +39,7 @@ const DEFAULTS = {
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true },
   hole: false,
-  curve: false,
-  sculpt: { mode: 'raise', radius: 60, strength: 2 },
+  sculpt: { mode: 'raise', radius: 60, strength: 4 },
   erase: { radius: 10 },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
 };
@@ -67,7 +66,6 @@ function cleanSettings(s) {
     },
     erase: { radius: num((o.erase || {}).radius, 2, 100, DEFAULTS.erase.radius) },
     hole: o.hole === true,
-    curve: o.curve === true,
     glass: {
       thickness: num(g.thickness, 0, 20, DEFAULTS.glass.thickness),
       gap: num(g.gap, 0, 10, DEFAULTS.glass.gap),
@@ -209,6 +207,7 @@ const ICONS = {
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   done: '<path d="M5 12l5 5 9-10"/>',
   multi: '<path d="M3 3h8v8H3zM13 13h8v8h-8z"/><path d="M17 3v6M14 6h6"/>',
+  merge: '<path d="M3 5h8v14H3zM13 5h8v14h-8z" stroke-dasharray="3 2"/><path d="M8 12h8M13 9l3 3-3 3"/>',
   keys: '<path d="M2 6h20v12H2z"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" stroke-linecap="round"/>',
 };
 const ico = (n) => {
@@ -221,9 +220,11 @@ const ico = (n) => {
 const toolBtn = (n, cap, title, keys, attrs = {}) => h('button', {
   type: 'button', class: 'lp-tool', title, 'aria-label': title, 'aria-keyshortcuts': keys, ...attrs,
 }, ico(n), h('span', { class: 'lp-cap', 'aria-hidden': 'true' }, cap));
-const ctxBtn = (n, label, keys, onclick) => h('button', {
+// A button of the selection's toolbar: icon over a one-word caption, the
+// full name and key on hover.
+const ctxBtn = (n, cap, label, keys, onclick) => h('button', {
   type: 'button', class: 'lp-ctx-btn', 'aria-label': label, title: label, 'aria-keyshortcuts': keys, onclick,
-}, ico(n));
+}, ico(n), h('span', { class: 'lp-ctx-cap', 'aria-hidden': 'true' }, cap));
 
 // View and tools
 const canvas = h('canvas', {
@@ -248,31 +249,37 @@ document.body.append(optSheet.sheet);
 // kinds of selection it works on.
 const ctxInfo = h('span', { class: 'lp-ctx-info' });
 const CTX = [
-  ['in', T('ctx.in'), 'PageDown', ['node', 'line', 'piece'], () => pushSel(-1)],
-  ['out', T('ctx.out'), 'PageUp', ['node', 'line', 'piece'], () => pushSel(1)],
-  ['split', T('ctx.split'), 'N', ['line'], () => splitSel()],
-  ['curve', T('ctx.curve'), 'U', ['line'], () => curveSel(1)],
-  ['hole', T('ctx.hole'), 'H', ['piece'], () => holeSel()],
-  ['fill', T('ctx.fill'), 'F', ['piece'], () => fillSel()],
-  ['relax', T('ctx.relax'), 'R', ['node', 'line', 'piece'], () => relaxSel()],
-].map(([n, label, keys, kinds, fn]) => { const b = ctxBtn(n, label, keys, fn); b.kinds = kinds; return b; });
-const ctxMulti = ctxBtn('multi', T('ctx.multi'), 'Control+Click', () => { multiMode = !multiMode; showSelection(); announce(T(multiMode ? 'multiOn' : 'multiOff')); });
+  ['merge', 'merge', ['piece'], () => mergeSel(), 'J'],
+  ['split', 'split', ['line'], () => splitSel(), 'N'],
+  ['curve', 'curve', ['line'], () => curveSel(1), 'U'],
+  ['hole', 'hole', ['piece'], () => holeSel(), 'H'],
+  ['fill', 'fill', ['piece'], () => fillSel(), ''],
+  ['relax', 'relax', ['node', 'line', 'piece'], () => relaxSel(), 'R'],
+  ['in', 'in', ['node', 'line', 'piece'], () => pushSel(-1), 'PageDown'],
+  ['out', 'out', ['node', 'line', 'piece'], () => pushSel(1), 'PageUp'],
+].map(([k, n, kinds, fn, keys]) => { const b = ctxBtn(n, T(`ctxcap.${k}`), T(`ctx.${k}`), keys, fn); b.kinds = kinds; b.key = k; return b; });
+const ctxMulti = ctxBtn('multi', T('ctxcap.multi'), T('ctx.multi'), 'Control+Click', () => { multiMode = !multiMode; showSelection(); announce(T(multiMode ? 'multiOn' : 'multiOff')); });
 const ctxBar = h('div', { class: 'lp-ctx', role: 'toolbar', 'aria-label': T('ctx.label'), hidden: true },
   ctxInfo, CTX, ctxMulti,
-  ctxBtn('trash', T('ctx.delete'), 'Delete', () => deleteSel()),
-  ctxBtn('done', T('ctx.done'), 'Escape', () => { multiMode = false; select([]); canvas.focus(); }));
+  ctxBtn('trash', T('ctxcap.delete'), T('ctx.delete'), 'Delete', () => deleteSel()),
+  ctxBtn('done', T('ctxcap.done'), T('ctx.done'), 'Escape', () => { multiMode = false; select([]); canvas.focus(); }));
 
 // What the current tool does, and its settings.
 const fields = [];
 const keep = (el) => { fields.push(el); return el; };
 const drawFinish = btn(T('draw.finish'), () => finishDraw(), 'btn btn-primary');
-const drawBack = btn(T('draw.back'), () => { drawPts.pop(); drawOverlay(); });
+const drawBack = btn(T('draw.back'), () => drawBackStep());
 const drawCancel = btn(T('draw.cancel'), () => cancelDraw());
+// The same three as a bar over the view while a line is being drawn.
+const penFinish = ctxBtn('done', T('ctxcap.finish'), T('draw.finish'), 'Enter', () => finishDraw());
+const penBack = ctxBtn('undo', T('ctxcap.back'), T('draw.back'), 'Backspace', () => drawBackStep());
+const penCancel = ctxBtn('trash', T('ctxcap.cancel'), T('draw.cancel'), 'Escape', () => cancelDraw());
+const penBar = h('div', { class: 'lp-pen', role: 'toolbar', 'aria-label': T('draw.bar'), hidden: true },
+  h('span', { class: 'lp-pen-info' }, T('draw.barInfo')), penFinish, penBack, penCancel);
 const makesField = () => keep(segField(T('makes'), [[false, T('makes.glass')], [true, T('makes.hole')]], () => settings.hole, (v) => setHole(v)));
 const toolOpts = {
   select: h('div', {}, h('p', { class: 'lp-help' }, T('help.select'))),
   draw: h('div', {}, h('p', { class: 'lp-help' }, T('help.draw')),
-    keep(segField(T('outline'), [[false, T('outline.corners')], [true, T('outline.curves')]], () => settings.curve, (v) => { settings.curve = v; save(); drawOverlay(); })),
     makesField(),
     h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
   stamp: h('div', {},
@@ -307,6 +314,7 @@ function setTool(k) {
   for (const [n, el] of Object.entries(toolOpts)) el.hidden = n !== k;
   toolTitle.textContent = T(`tool.${k}`);
   canvas.dataset.tool = k;
+  showBare();
   view.setOverlays(restOverlays());
   showSelection();
   save();
@@ -501,7 +509,7 @@ tablist.addEventListener('keydown', (e) => {
 });
 
 // Keyboard shortcuts, listed in a dialog (? opens it).
-const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'move', 'push', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
+const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
 const keysDialog = h('dialog', { class: 'dialog lp-keys', 'aria-labelledby': 'lp-keys-title' },
   h('h2', { class: 'dialog-title', id: 'lp-keys-title' }, T('keys.title')),
   h('dl', { class: 'lp-keys-list' }, KEYS.flatMap((k) => [h('dt', {}, T(`kk.${k}`)), h('dd', {}, T(`kd.${k}`))])),
@@ -513,7 +521,7 @@ const introEl = h('p', { class: 'lp-help lp-intro' }, T('intro'));
 const side = h('div', { class: 'lp-side' });
 const settingsEl = h('section', { class: 'lp-settings', 'aria-label': T('tabs') }, tablist, tabPanels);
 const stage = h('section', { class: 'lp-stage', 'aria-label': T('view') },
-  h('div', { class: 'lp-canvas-wrap' }, canvas, ctxBar), viewHelp);
+  h('div', { class: 'lp-canvas-wrap' }, canvas, ctxBar, penBar), viewHelp);
 main.classList.add('lp-main');
 main.append(h('h1', { class: 'tool-title' }, name), status, h('div', { class: 'lp' }, side, stage), printArea);
 
@@ -554,6 +562,25 @@ function flattenSculpt() {
 function setShape() {
   shape = buildShape(design.shape);
   view.setShape(shape);
+  showBare();
+}
+// Sculpting shows the bare shape, shaded, with the lead lines drawn on it:
+// the pieces would hide the bumps. The pieces come back with any other tool.
+let wiresFor = null;
+function showBare() {
+  const on = settings.tool === 'sculpt';
+  view.setBare(on);
+  if (!on) { view.setWires(null); return; }
+  const net = design.net;
+  if (wiresFor?.net !== net || wiresFor.shape !== shape) {
+    const list = net.edges.map((e) => {
+      const a = net.nodes[e.a], b = net.nodes[e.b], dth = N.wpi(b.th - a.th), n = 6;
+      const Q = Array.from({ length: n + 1 }, (_, k) => ({ th: a.th + (dth * k) / n, t: a.t + ((b.t - a.t) * k) / n }));
+      return { pts: Q.map(surf), n: Q.map((q) => shape.frame(q.th, Math.min(1, Math.max(0, q.t))).n) };
+    });
+    wiresFor = { net, shape, list };
+  }
+  view.setWires(wiresFor.list);
 }
 
 function refreshFields() {
@@ -574,6 +601,7 @@ function commit(next, base = design) {
   changed();
 }
 function changed() {
+  showBare();
   refreshFields();
   save();
   requestCompute();
@@ -783,22 +811,29 @@ function applyAt(d, hit, dir) {
   const tool = settings.tool, sym = settings.sym;
   if (tool === 'stamp') return { ...d, net: N.stampOutline(d.net, shape, stampOutline(hit, dir), { sym, hole: settings.hole, minArea: minArea() }) };
   if (tool === 'erase') return { ...d, net: N.eraseAt(d.net, shape, hit, eraseRadius(), sym) };
-  if (tool === 'sculpt') return { ...d, shape: E.sculptDab(d.shape, shape, hit.th, hit.t, settings.sculpt, sym) };
+  if (tool === 'sculpt') return { ...d, shape: E.sculptDab(d.shape, shape, hit.th, hit.t, { ...settings.sculpt, strength: settings.sculpt.strength * dabShare }, sym) };
   return d;
 }
 
 let stroke = null;
+// Sculpt dabs go down a quarter of the brush apart and add up along a
+// stroke; each adds its share, so one stroke (or one click) raises the
+// middle by about the strength set.
+const DAB = 0.25;
+const dabShare = DAB / (16 / 15);
 function startStroke(hit) {
   stroke = { base: design, pts: [settings.tool === 'stamp' ? snap(hit) : hit] };
   design = applyAt(design, stroke.pts[0], null);
-  if (settings.tool === 'sculpt') setShape();
   view.setOverlays(previewAt(stroke.pts[0]));
-  requestCompute();
+  // While sculpting the view shows the bare shape: the pieces are worked out
+  // once the stroke ends.
+  if (settings.tool === 'sculpt') setShape();
+  else requestCompute();
 }
 function extendStroke(hit) {
   const last = stroke.pts[stroke.pts.length - 1];
   const P = shape.point(last.th, last.t), Q = shape.point(hit.th, hit.t), d = dist(P, Q);
-  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'sculpt' ? settings.sculpt.radius * 0.25 : eraseRadius() * 0.5;
+  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'sculpt' ? settings.sculpt.radius * DAB : eraseRadius() * 0.5;
   if (d < spacing) return;
   const f = spacing / d;
   let next = { th: wrap(last.th + N.wpi(hit.th - last.th) * f), t: last.t + (hit.t - last.t) * f };
@@ -812,13 +847,17 @@ function extendStroke(hit) {
     const prev = stroke.pts[stroke.pts.length - 2];
     design = applyAt(design, next, sub(shape.point(next.th, next.t), shape.point(prev.th, prev.t)));
   }
-  if (settings.tool === 'sculpt') setShape();
   view.setOverlays(previewAt(next));
-  requestCompute();
+  if (settings.tool === 'sculpt') setShape();
+  else requestCompute();
   if (d - spacing >= spacing) extendStroke(hit);
 }
 function endStroke() {
-  const { base } = stroke;
+  const { base, pts } = stroke;
+  // A click is a stroke of one dab: the rest of its share goes on now.
+  if (settings.tool === 'sculpt' && pts.length === 1 && settings.sculpt.mode !== 'smooth') {
+    design = { ...design, shape: E.sculptDab(design.shape, shape, pts[0].th, pts[0].t, { ...settings.sculpt, strength: settings.sculpt.strength * (1 - dabShare) }, settings.sym) };
+  }
   stroke = null;
   view.setOverlays(restOverlays());
   if (design === base) return;
@@ -978,9 +1017,26 @@ function pieceCopies(net, fi) {
 const pieceOutline = (net, fi) => N.faces(net, shape)[fi].v.map((v) => (net === design.net ? nodePos(v) : surf(net.nodes[v])));
 
 // Every node as a small ring; selected ones filled.
+// Nodes along a curve (two lines, nearly straight through) get no ring, so
+// a curve reads as a line; they can still be picked.
+const curveCache = new WeakMap();
+function curveNodes(net) {
+  if (curveCache.has(net)) return curveCache.get(net);
+  const A = N.adjacency(net), out = new Set();
+  net.nodes.forEach((n, i) => {
+    if (n.rim >= 0 || A[i].length !== 2) return;
+    const m = N.metric(shape, n);
+    const [p, q] = A[i].map((k) => { const e = net.edges[k]; return m(net.nodes[e.a === i ? e.b : e.a]); });
+    const cos = (p[0] * q[0] + p[1] * q[1]) / (Math.hypot(...p) * Math.hypot(...q) || 1);
+    if (cos < -Math.cos((25 * Math.PI) / 180)) out.add(i);
+  });
+  curveCache.set(net, out);
+  return out;
+}
 function nodeOverlays(active = new Set()) {
-  const Nn = normals();
-  return design.net.nodes.map((_, i) => ({ node: nodePos(i), n: Nn[i], active: active.has(i) }));
+  const Nn = normals(), skip = curveNodes(design.net), out = [];
+  design.net.nodes.forEach((_, i) => { if (active.has(i) || !skip.has(i)) out.push({ node: nodePos(i), n: Nn[i], active: active.has(i) }); });
+  return out;
 }
 // Holes have no glass, so their outlines are drawn.
 function holeOverlays() {
@@ -1070,6 +1126,16 @@ function moveNodes(net, ids, start, dth, dt) {
   return N.moveNodes(net, shape, [...moves]);
 }
 
+function mergeSel() {
+  const net = design.net, pieces = resolved().filter((r) => r.kind === 'piece');
+  if (pieces.length < 2) { announce(T('mergeTwo')); return; }
+  const keep = sel.find((r) => r.kind === 'piece');
+  const next = N.mergeFaces(net, shape, pieces.map((r) => r.i), settings.sym);
+  if (next === net) { announce(T('mergeApart')); return; }
+  commit({ ...design, net: next });
+  select([{ kind: 'piece', q: keep.q }], true);
+  announce(T('merged'));
+}
 function splitSel() {
   const net = design.net, lines = resolved().filter((r) => r.kind === 'line');
   if (!lines.length) return;
@@ -1163,62 +1229,163 @@ function stepFrom(th, t, move) {
   return [q.th, q.t];
 }
 
-// Draw: points clicked one by one become a lead line, or a closed outline.
+// Draw works like a vector pen: a click puts down a corner, a click and
+// drag puts down a smooth node and pulls its handles out (the line bends
+// through it), and clicking the first node closes the outline. Each node is
+// {th, t, h}: h is its forward handle in mm on the shade's tangent plane.
 let drawPts = [];
 let drawHover = null;
-const drawStep = () => Math.max(3, settings.size * 0.12);
-const drawPath = (pts, closed) => (settings.curve && pts.length >= 3 ? N.smoothPath(shape, pts, closed, drawStep()) : pts);
+let pen = null;
+const drawStep = () => Math.max(3, settings.size * 0.08);
+// The points of the line from a to b: a cubic through their handles, in
+// short straight steps, or just the two ends.
+function penSegment(a, b, last) {
+  if (!a.h && !b.h) return last ? [a, b] : [a];
+  const m = N.metric(shape, a), [, B] = m.seg(a, b);
+  const ha = a.h || [0, 0], hb = b.h || [0, 0];
+  const c1 = ha, c2 = [B[0] - hb[0], B[1] - hb[1]];
+  const len = Math.hypot(c1[0], c1[1]) + Math.hypot(c2[0] - c1[0], c2[1] - c1[1]) + Math.hypot(B[0] - c2[0], B[1] - c2[1]);
+  const n = Math.min(64, Math.max(2, Math.ceil(len / drawStep())));
+  const out = [];
+  for (let k = 0; k < (last ? n + 1 : n); k++) {
+    const s = k / n, r = 1 - s;
+    const x = 3 * r * r * s * c1[0] + 3 * r * s * s * c2[0] + s * s * s * B[0];
+    const y = 3 * r * r * s * c1[1] + 3 * r * s * s * c2[1] + s * s * s * B[1];
+    const q = k === 0 ? a : k === n ? b : tangentToShape(a, x, y);
+    out.push({ th: q.th, t: Math.min(1, Math.max(0, q.t)) });
+  }
+  return out;
+}
+function drawPath(pts, closed) {
+  if (pts.length < 2) return pts.map((q) => ({ th: q.th, t: q.t }));
+  const out = [];
+  const n = closed ? pts.length : pts.length - 1;
+  for (let k = 0; k < n; k++) out.push(...penSegment(pts[k], pts[(k + 1) % pts.length], !closed && k === n - 1));
+  return out;
+}
+const handleEnd = (q, sgn) => tangentToShape(q, sgn * q.h[0], sgn * q.h[1]);
 function drawOverlays() {
   const out = nodeOverlays();
   if (drawPts.length) {
-    const pts = drawHover ? [...drawPts, drawHover] : drawPts;
-    out.push({ pts: drawPath(pts, false).map(surf), open: true });
-    drawPts.forEach((q, k) => out.push({ dot: surf(q), active: k === 0 && drawPts.length >= 3 }));
+    const pts = drawHover && !pen?.moved ? [...drawPts, drawHover] : drawPts;
+    if (pts.length >= 2) out.push({ pts: drawPath(pts, false).map(surf), open: true });
+    drawPts.forEach((q, k) => {
+      out.push({ dot: surf(q), active: k === 0 && drawPts.length >= 2 });
+      if (q.h && k >= drawPts.length - 2) {
+        const a = handleEnd(q, -1), b = handleEnd(q, 1);
+        out.push({ pts: [surf(a), surf(q), surf(b)], open: true, dash: true }, { node: surf(a) }, { node: surf(b) });
+      }
+    });
   }
   return out;
 }
 function drawOverlay() {
   if (settings.tool === 'draw') view.setOverlays(drawOverlays());
-  drawFinish.disabled = drawPts.length < 2;
-  drawBack.disabled = !drawPts.length;
-  drawCancel.disabled = !drawPts.length;
+  const n = drawPts.length;
+  for (const b of [drawFinish, penFinish]) b.disabled = n < 2;
+  for (const b of [drawBack, penBack]) b.disabled = !n;
+  for (const b of [drawCancel, penCancel]) b.disabled = !n;
+  penBar.hidden = settings.tool !== 'draw' || !n;
 }
-// A point under the pointer, on a node if one is close on screen.
-function drawSnap(hit, x, y) {
+// The point under the pointer: on a node if one is close on screen, on the
+// lamp's edge or rim if the pointer is just off it.
+function drawSnap(x, y) {
   const pick = pickAt(x, y, false);
-  return pick?.kind === 'node' ? pos(design.net.nodes[pick.i]) : hit;
+  if (pick?.kind === 'node') return pos(design.net.nodes[pick.i]);
+  return view.pickNear(x, y);
 }
+const nearFirst = (q) => {
+  if (drawPts.length < 2) return false;
+  const [x0, y0] = view.toClient(surf(drawPts[0])), [x1, y1] = view.toClient(surf(q));
+  return Math.hypot(x1 - x0, y1 - y0) < 14;
+};
+// Closing needs a piece with some area: three nodes, or two with a bend.
+const canClose = () => drawPts.length >= 3 || (drawPts.length === 2 && drawPts.some((q) => q.h));
 function addDrawPoint(hit) {
-  if (drawPts.length >= 3) {
-    // Back on the first point closes the outline.
-    const [x0, y0] = view.toClient(surf(drawPts[0])), [x1, y1] = view.toClient(surf(hit));
-    if (Math.hypot(x1 - x0, y1 - y0) < 14) { finishDraw(true); return; }
+  if (nearFirst(hit)) {
+    if (canClose()) finishDraw(true);
+    return false;
   }
-  if (drawPts.length >= 40) return;
+  if (drawPts.length >= 60) return false;
   const last = drawPts[drawPts.length - 1];
-  if (last && Math.abs(N.wpi(last.th - hit.th)) < 1e-9 && Math.abs(last.t - hit.t) < 1e-9) return;
-  drawPts.push(hit);
+  // A second click on the same spot (as in a double-click) adds nothing.
+  if (last) {
+    const [x0, y0] = view.toClient(surf(last)), [x1, y1] = view.toClient(surf(hit));
+    if (Math.hypot(x1 - x0, y1 - y0) < 6) return false;
+  }
+  drawPts.push({ th: hit.th, t: hit.t, h: null });
   announce(T('draw.count', { n: drawPts.length }));
+  drawOverlay();
+  return true;
+}
+// Pen pointer: down puts the node, a drag pulls its handles out.
+function penDown(e) {
+  const at = drawSnap(e.clientX, e.clientY);
+  if (!at) return;
+  if (nearFirst(at)) {
+    pen = { closing: true, x: e.clientX, y: e.clientY, moved: false };
+    return;
+  }
+  if (!addDrawPoint(at)) return;
+  pen = { x: e.clientX, y: e.clientY, moved: false };
+}
+function penMove(e) {
+  if (Math.hypot(e.clientX - pen.x, e.clientY - pen.y) < 4 && !pen.moved) return;
+  pen.moved = true;
+  const q = pen.closing ? drawPts[0] : drawPts[drawPts.length - 1];
+  const to = view.pickNear(e.clientX, e.clientY, 400);
+  if (!to) return;
+  const [u, v] = N.metric(shape, q)(to);
+  const f = shape.frame(q.th, q.t);
+  // Metric mm to tangent-plane mm (the same up to the slant of the side).
+  const gth = dot(shape.dth(q.th, q.t), f.e1) || 1, gt = dot(shape.dt(q.th, q.t), f.e2) || 1;
+  const R = Math.max(1, shape.radius(q.th, q.t));
+  const h = [(u / R) * gth, (v / shape.L) * gt];
+  // Closing on the first node pulls its back handle: the line comes in smooth.
+  q.h = pen.closing ? [-h[0], -h[1]] : h;
+  drawOverlay();
+}
+function penUp() {
+  const p = pen;
+  pen = null;
+  if (p.closing) { if (canClose()) finishDraw(true); return; }
+  if (p.moved) announce(T('draw.smooth'));
   drawOverlay();
 }
 function finishDraw(closed = false) {
-  if (drawPts.length < (closed ? 3 : 2)) return;
+  if (closed ? !canClose() : drawPts.length < 2) return;
   const pts = drawPath(drawPts, closed), sym = settings.sym;
-  const snapMm = Math.min(8, 10 * mmPerPx(pts[0]));
+  if (closed && pts.length > 2) {
+    const a = pts[0], b = pts[pts.length - 1];
+    if (Math.abs(N.wpi(a.th - b.th)) < 1e-9 && Math.abs(a.t - b.t) < 1e-9) pts.pop();
+  }
+  // Nodes went down exactly where they were put (on a node when the pointer
+  // was on one), so little snapping: 1.5 mm, enough that no line comes out
+  // too short to cut, more at an open line's ends to land on the line
+  // clicked. Snapping more pulls a curve onto lines it passes near.
+  const endSnap = Math.min(4, 5 * mmPerPx(pts[0])), attract = Math.min(4, 0.06 * settings.size);
   const net = closed
-    ? N.stampOutline(design.net, shape, ccw(pts), { sym, hole: settings.hole, snap: snapMm, attract: snapMm, minArea: minArea() })
-    : N.addLines(design.net, shape, pts, { sym, snap: snapMm, attract: 0.12 * settings.size, minArea: minArea() });
+    ? N.stampOutline(design.net, shape, ccw(pts), { sym, hole: settings.hole, snap: 1.5, attract, minArea: minArea() })
+    : N.addLines(design.net, shape, pts, { sym, snap: 1.5, endSnap, attract, minArea: minArea() });
   drawPts = [];
   drawHover = null;
+  pen = null;
   drawOverlay();
   if (net.edges.length === design.net.edges.length && N.faces(net, shape).length === N.faces(design.net, shape).length) {
     announce(T('draw.loose'));
     return;
   }
   commit({ ...design, net });
-  announce(T('draw.done'));
+  announce(T(closed ? 'draw.closed' : 'draw.done'));
+}
+function drawBackStep() {
+  if (!drawPts.length) return;
+  drawPts.pop();
+  announce(T('draw.count', { n: drawPts.length }));
+  drawOverlay();
 }
 function cancelDraw(quiet = false) {
+  pen = null;
   if (!drawPts.length) return;
   drawPts = [];
   drawHover = null;
@@ -1288,6 +1455,9 @@ canvas.addEventListener('pointerdown', (e) => {
   if (pointers.size >= 2) {
     cancelStroke();
     cancelDrag();
+    // A second finger turns the view instead: the pen's last node stays, as
+    // a corner.
+    if (pen) { if (drawPts.length && !pen.closing) drawPts[drawPts.length - 1].h = null; pen = null; drawOverlay(); }
     const [a, b] = [...pointers.values()];
     orbit = { pinch: true, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
     return;
@@ -1307,8 +1477,11 @@ canvas.addEventListener('pointerdown', (e) => {
     orbit = { x: e.clientX, y: e.clientY, moved: 0 };
     return;
   }
-  if (tool === 'draw' || tool === 'fill') {
-    orbit = { x: e.clientX, y: e.clientY, moved: 0, tap: hit && (tool === 'draw' ? drawSnap(hit, e.clientX, e.clientY) : hit) };
+  // The pen never turns the view on its own: right-drag, Shift-drag or two
+  // fingers do.
+  if (tool === 'draw') { penDown(e); return; }
+  if (tool === 'fill') {
+    orbit = { x: e.clientX, y: e.clientY, moved: 0, tap: hit };
     return;
   }
   if (hit) startStroke(hit);
@@ -1327,6 +1500,8 @@ canvas.addEventListener('pointermove', (e) => {
     orbit.moved += Math.abs(e.clientX - orbit.x) + Math.abs(e.clientY - orbit.y);
     orbit.x = e.clientX; orbit.y = e.clientY;
     view.setOverlays(restOverlays());
+  } else if (pen) {
+    penMove(e);
   } else if (drag) {
     moveDrag(e);
   } else if (stroke) {
@@ -1335,7 +1510,7 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (e.pointerType !== 'touch') {
     const hit = view.pickClient(e.clientX, e.clientY);
     if (settings.tool === 'draw') {
-      drawHover = hit && drawSnap(hit, e.clientX, e.clientY);
+      drawHover = drawSnap(e.clientX, e.clientY);
       if (drawPts.length) drawOverlay();
     } else if (settings.tool !== 'select') view.setOverlays(previewAt(hit));
   }
@@ -1343,21 +1518,19 @@ canvas.addEventListener('pointermove', (e) => {
 const pointerEnd = (e) => {
   pointers.delete(e.pointerId);
   if (stroke) endStroke();
+  if (pen) penUp();
   if (drag) {
     const moved = drag.moved;
     endDrag();
     if (!moved) announce(selText());
   }
-  if (orbit && !orbit.pinch && orbit.moved < 4 && orbit.tap) {
-    if (settings.tool === 'draw') addDrawPoint(orbit.tap);
-    else if (settings.tool === 'fill') fillAt(orbit.tap);
-  }
+  if (orbit && !orbit.pinch && orbit.moved < 4 && orbit.tap && settings.tool === 'fill') fillAt(orbit.tap);
   if (!pointers.size) orbit = null;
 };
 canvas.addEventListener('pointerup', pointerEnd);
-canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pointerEnd(e); });
+canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pen = null; pointerEnd(e); });
 canvas.addEventListener('pointerleave', (e) => {
-  if (e.pointerType === 'touch' || stroke || drag) return;
+  if (e.pointerType === 'touch' || stroke || drag || pen) return;
   if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else view.setOverlays(restOverlays());
 });
 canvas.addEventListener('dblclick', () => { if (settings.tool === 'draw') finishDraw(); });
@@ -1383,7 +1556,7 @@ function useAtCentre(key, add = false) {
   }
   if (settings.tool === 'draw') {
     if (key === 'Enter' && drawPts.length >= 2) finishDraw();
-    else if (hit) addDrawPoint(drawSnap(hit, cx, cy));
+    else { const at = drawSnap(cx, cy); if (at) addDrawPoint(at); }
     return;
   }
   if (settings.tool === 'fill') { fillAt(hit); return; }
@@ -1423,7 +1596,7 @@ document.addEventListener('keydown', (e) => {
     if (settings.tool === 'draw' && drawPts.length) cancelDraw();
     else if (R.length) { select([], true); announce(T('sel.none')); } else return;
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && !onButton) {
-    if (settings.tool === 'draw' && drawPts.length) { drawPts.pop(); drawOverlay(); } else if (R.length) deleteSel(); else return;
+    if (settings.tool === 'draw' && drawPts.length) drawBackStep(); else if (R.length) deleteSel(); else return;
   } else if ((e.key === 'PageUp' || e.key === 'PageDown') && R.length && !onButton) {
     pushSel(e.key === 'PageUp' ? 1 : -1, e.shiftKey);
   } else if (onButton && (e.key === 'Enter' || e.key === ' ')) {
@@ -1433,6 +1606,8 @@ document.addEventListener('keydown', (e) => {
     announce(T('toolNow', { tool: T(`tool.${settings.tool}`) }));
   } else if (k === 'h' && !e.shiftKey) {
     if (has('piece')) holeSel(); else setHole(!settings.hole);
+  } else if (k === 'j' && has('piece')) {
+    mergeSel();
   } else if (k === 'n' && has('line')) {
     splitSel();
   } else if (k === 'u' && has('line')) {

@@ -229,7 +229,7 @@ function finish(w) {
     const a = map[e.a], b = map[e.b], key = a < b ? `${a},${b}` : `${b},${a}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    edges.push(e.fresh ? { a, b, fresh: true } : { a, b });
+    edges.push(e.fresh || e.path ? { a, b, ...(e.fresh ? { fresh: true } : {}), ...(e.path ? { path: true } : {}) } : { a, b });
   }
   return { nodes, edges, holes: w.holes };
 }
@@ -238,6 +238,9 @@ const hasEdge = (w, a, b) => w.edges.some((e) => !e.dead && ((e.a === a && e.b =
 function addEdge(w, a, b) {
   if (a === b || hasEdge(w, a, b)) return;
   w.edges.push({ a, b, fresh: true });
+}
+function markPath(w, a, b) {
+  for (const e of w.edges) if (!e.dead && ((e.a === a && e.b === b) || (e.a === b && e.b === a))) e.path = true;
 }
 function addNode(w, q) {
   w.nodes.push({ th: wrap(q.th), t: q.rim === 0 ? 0 : q.rim === 1 ? 1 : q.t, rim: q.rim ?? -1, ...(q.d ? { d: q.d } : {}) });
@@ -253,7 +256,7 @@ function along(w, e, s) {
 function splitEdge(w, k, s) {
   const e = w.edges[k], i = addNode(w, along(w, e, s));
   e.dead = true;
-  w.edges.push({ a: e.a, b: i, fresh: e.fresh }, { a: i, b: e.b, fresh: e.fresh });
+  w.edges.push({ a: e.a, b: i, fresh: e.fresh, path: e.path }, { a: i, b: e.b, fresh: e.fresh, path: e.path });
   return i;
 }
 
@@ -428,20 +431,26 @@ function attractTo(net, shape, paths, closed, d, sym = {}) {
 }
 
 /** Several lines (each a list of points) at once, as addLines. */
-export function addPaths(net, shape, paths, { sym = {}, snap = 4, closed = false, maps = null, attract = 0, attractSym = null, minArea = 0, removeNew = false, keep = false } = {}) {
+export function addPaths(net, shape, paths, { sym = {}, snap = 4, closed = false, maps = null, attract = 0, attractSym = null, minArea = 0, removeNew = false, keep = false, endSnap = snap } = {}) {
   const F = maps || transforms(sym).map((g) => g.f);
   // Nodes near any of the new lines (every copy) move onto them first.
   let w = work(attract > 0 ? attractTo(net, shape, F.flatMap((f) => paths.map((pts) => pts.map(f))), closed, attract, attractSym || (maps ? {} : sym)) : net);
   for (const f of F) {
     for (const pts of paths) {
       const P = pts.map(f);
-      let prev = nodeFor(w, shape, P[0], snap);
+      // An open line's ends may snap further, onto the lines they start and
+      // end on.
+      const sn = (k) => (!closed && (k === 0 || k === P.length - 1) ? Math.max(snap, endSnap) : snap);
+      let prev = nodeFor(w, shape, P[0], sn(0));
       const first = prev;
+      // With keep, the lines the path runs along are marked: they are it,
+      // even where snapping moved them off the exact path.
+      const along = (path) => { if (keep) for (let k = 1; k < path.length; k++) markPath(w, path[k - 1], path[k]); return path; };
       for (let k = 1; k < P.length; k++) {
-        const next = nodeFor(w, shape, P[k], snap);
-        if (next !== prev) prev = lineBetween(w, shape, prev, next, snap).pop();
+        const next = nodeFor(w, shape, P[k], sn(k));
+        if (next !== prev) prev = along(lineBetween(w, shape, prev, next, snap)).pop();
       }
-      if (closed && prev !== first) lineBetween(w, shape, prev, first, snap);
+      if (closed && prev !== first) along(lineBetween(w, shape, prev, first, snap));
     }
   }
   prune(w);
@@ -453,7 +462,7 @@ export function addPaths(net, shape, paths, { sym = {}, snap = 4, closed = false
 
 // Drops the marks on lines just added.
 export function strip(net) {
-  return net.edges.some((e) => e.fresh) ? { ...net, edges: net.edges.map(({ a, b }) => ({ a, b })) } : net;
+  return net.edges.some((e) => e.fresh || e.path) ? { ...net, edges: net.edges.map(({ a, b }) => ({ a, b })) } : net;
 }
 
 // The inside angles of a face, degrees.
@@ -583,6 +592,41 @@ export function removeNodes(net, shape, list, sym = {}) {
   }
   prune(w);
   return finish(w);
+}
+
+/**
+ * Joins pieces (face indices) into one, with their copies: the lines
+ * between any two of them go, and a node left between two lines that
+ * run nearly straight on goes too. Pieces that don't touch stay as they
+ * are.
+ */
+export function mergeFaces(net, shape, list, sym = {}) {
+  const F = faces(net, shape), chosen = new Set(list.filter((fi) => F[fi]));
+  // Which piece is on each side of every line.
+  const side = new Map();
+  F.forEach((f, fi) => f.he.forEach((h) => side.set(h, fi)));
+  const gone = [];
+  net.edges.forEach((e, k) => {
+    const a = side.get(k * 2), b = side.get(k * 2 + 1);
+    if (a !== undefined && b !== undefined && a !== b && chosen.has(a) && chosen.has(b)) gone.push(k);
+  });
+  if (!gone.length) return net;
+  const deg = (n) => adjacency(n).map((x) => x.length);
+  const was = deg(net);
+  let out = removeLines(net, shape, gone, sym);
+  // Nodes the merge left between two lines that run nearly straight on
+  // join those lines into one.
+  const A = adjacency(out), straight = [];
+  out.nodes.forEach((n, i) => {
+    if (n.rim >= 0 || A[i].length !== 2) return;
+    const j = nodeAt(net, n, 1e-9);
+    if (j < 0 || was[j] <= 2) return;
+    const m = metric(shape, n), p = m(out.nodes[other(out.edges[A[i][0]], i)]), q = m(out.nodes[other(out.edges[A[i][1]], i)]);
+    const cos = (p[0] * q[0] + p[1] * q[1]) / (Math.hypot(...p) * Math.hypot(...q) || 1);
+    if (cos < -Math.cos((15 * Math.PI) / 180)) straight.push(i);
+  });
+  if (straight.length) out = removeNodes(out, shape, straight, {});
+  return out;
 }
 
 /**
@@ -846,7 +890,15 @@ function clipWedge(P, sym) {
     });
     return out;
   };
-  return clip(clip(P, (p) => p[0] >= lo - 1e-12, lo), (p) => p[0] <= hi + 1e-12, hi);
+  const out = clip(clip(P, (p) => p[0] >= lo - 1e-12, lo), (p) => p[0] <= hi + 1e-12, hi);
+  // Which sides are cuts along the wedge's edges, not the outline's own.
+  const at = (x, y) => Math.abs(x - lo) < 1e-9 ? lo : Math.abs(x - hi) < 1e-9 ? hi : null;
+  out.cut = out.map((p, i) => { const q = out[(i + 1) % out.length], a = at(p[0]); return a !== null && a === at(q[0]); });
+  // Cut on both sides, the copies join all the way round the lamp: the cuts
+  // stay as lines then, or the pieces would be one ring.
+  const sides = new Set(out.flatMap((p, i) => (out.cut[i] ? [at(p[0])] : [])));
+  if (sides.size > 1) out.cut = out.map(() => false);
+  return out;
 }
 
 /**
@@ -863,6 +915,7 @@ export function stampOutline(net, shape, pts, { sym = {}, hole = false, snap = 3
   // meet edge to edge instead.
   poly = clipWedge(poly, sym);
   if (poly.length < 3) return net;
+  const cut = poly.cut || poly.map(() => false);
   const base = poly.map(([th, t]) => ({ th: wrap(th), t, rim: t <= 1e-9 ? 0 : t >= 1 - 1e-9 ? 1 : -1 }));
   // Every copy goes in first, then lines inside any of them go, so copies
   // that touch or overlap come out alike whichever went in first.
@@ -881,7 +934,8 @@ export function stampOutline(net, shape, pts, { sym = {}, hole = false, snap = 3
         }
         return ins;
       },
-      on(q) { const p = m0(q); return S.some(([a, b]) => segDist(p, a, b).d < 0.05); },
+      on(q) { const p = m0(q); return S.some(([a, b], i) => !cut[i] && segDist(p, a, b).d < 0.05); },
+      onCut(q) { const p = m0(q); return S.some(([a, b], i) => cut[i] && segDist(p, a, b).d < 0.5); },
     };
   });
   const lines = addPaths(out, shape, copies.map((c) => c.P), { maps: [(q) => q], closed: true, snap, attract, attractSym: sym, keep: true });
@@ -889,7 +943,11 @@ export function stampOutline(net, shape, pts, { sym = {}, hole = false, snap = 3
   w.edges.forEach((e) => {
     if (isRimEdge(w, e)) return;
     const mid = along(w, e, 0.5);
-    if (copies.some((c) => c.inside(mid)) && !copies.some((c) => c.on(mid))) e.dead = true;
+    if (copies.some((c) => c.on(mid))) return;
+    // Where the outline crossed into a neighbour's share, both copies were
+    // cut along the same line: inside the two together, so it goes.
+    if (copies.filter((c) => c.onCut(mid)).length >= 2) e.dead = true;
+    else if (!e.path && copies.some((c) => c.inside(mid))) e.dead = true;
   });
   prune(w);
   out = finish(w);

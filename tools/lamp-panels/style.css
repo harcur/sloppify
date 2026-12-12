@@ -80,13 +80,14 @@ body {
 .lp-keys-list dd { margin: 0; color: var(--muted); }
 
 /* The selected panel's toolbar, over the view. */
-.lp-ctx {
+.lp-ctx, .lp-pen {
   position: absolute; left: 8px; top: 8px; right: 8px; z-index: 2;
   display: flex; flex-wrap: wrap; align-items: center; gap: 2px; width: max-content; max-width: calc(100% - 16px);
   padding: 3px; background: var(--surface); border: 1px solid var(--text);
 }
-.lp-ctx-info { padding: 0 8px; font-family: var(--mono); font-size: 13px; }
-.lp-ctx-btn { width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--text); }
+.lp-ctx-info, .lp-pen-info { padding: 0 8px; font-family: var(--mono); font-size: 13px; }
+.lp-ctx-btn { min-width: 44px; height: 44px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 0 4px; border: 0; background: transparent; color: var(--text); }
+.lp-ctx-cap { font-size: 11px; line-height: 1; white-space: nowrap; }
 .lp-ctx-btn:hover { background: var(--bg); }
 .lp-ctx-btn:disabled { color: var(--muted); cursor: default; }
 .lp-ctx-btn .lp-ico { width: 20px; height: 20px; }
@@ -213,9 +214,10 @@ body {
   .lp-main > .lp-tools .lp-tool { min-height: 52px; border: 0; }
   .lp-main > .lp-tools .lp-mob { display: flex; }
   .lp-cap { font-size: 10px; }
-  .lp-ctx { left: 4px; top: 4px; max-width: calc(100% - 8px); padding: 1px; }
-  .lp-ctx-info { display: none; }
-  .lp-ctx-btn { width: 35px; height: 40px; }
+  .lp-ctx, .lp-pen { left: 4px; top: 4px; max-width: calc(100% - 8px); padding: 1px; }
+  .lp-ctx-info, .lp-pen-info { display: none; }
+  .lp-ctx-btn { min-width: 36px; height: 44px; padding: 0 2px; }
+  .lp-ctx-cap { font-size: 10px; }
   .sheet .lp-tool-opts { padding-top: 0; }
 }
 

@@ -10,6 +10,7 @@ import * as N from '../../tools/lamp-panels/net.js';
 import { solveNet } from '../../tools/lamp-panels/solve.js';
 import { layoutNet, netFromDesign } from '../../tools/lamp-panels/convert.js';
 import { compute } from '../../tools/lamp-panels/compute.js';
+import { buildPattern } from '../../tools/lamp-panels/pattern.js';
 import * as E from '../../tools/lamp-panels/edit.js';
 
 const SIZE = 45;
@@ -167,6 +168,67 @@ test('a stamp becomes a piece of its own in every copy, and can be a hole', () =
   // And back to glass.
   const glass = N.setHole(hole, shape, N.faceAt(hole, shape, at), false, SYM);
   assert.equal(N.holeFaces(glass, shape).size, 0);
+});
+
+test('a curved outline drawn across a mirror line is one piece, the same in every copy', () => {
+  const { shape, net } = start();
+  // A circle of short straight steps, just off the mirror line at 30°.
+  const c = { th: Math.PI / 6 + 0.06, t: 0.5 }, R = shape.radius(c.th, c.t);
+  const outline = Array.from({ length: 48 }, (_, k) => {
+    const a = (k * 2 * Math.PI) / 48;
+    return { th: wrap(c.th + (28 * Math.cos(a)) / R), t: c.t + (28 * Math.sin(a)) / shape.L };
+  });
+  const st = N.stampOutline(net, shape, outline, { sym: SYM, snap: 1.5, attract: 2.7, minArea: 0.06 * SIZE * SIZE });
+  checkSound(st, shape, 'curve');
+  checkSymmetric(st, 'curve');
+  const F = N.faces(st, shape), here = N.faceAt(st, shape, c);
+  // Both sides of the mirror line are the same piece: the circle and its
+  // mirror image, merged, and no line down the middle.
+  assert.equal(N.faceAt(st, shape, { th: Math.PI / 6 - 0.06, t: 0.5 }), here, 'one piece across the mirror line');
+  const areas = N.transforms(SYM).map((g) => F[N.faceAt(st, shape, g.f(c))].area);
+  assert.ok(Math.max(...areas) - Math.min(...areas) < 1, `copies alike: ${areas.map((a) => a.toFixed(0)).join(' ')}`);
+  assert.ok(areas[0] > Math.PI * 28 * 28, 'at least the circle');
+  // No line too short to cut: every piece has its cut outline.
+  const pat = buildPattern(solveNet(st, shape), GLASS);
+  assert.ok(pat.pieces.every((p) => p.cut), 'every piece can be cut');
+});
+
+test('pieces next to each other merge into one, copies and all; apart they stay', () => {
+  const { shape, net } = start();
+  const F = N.faces(net, shape), side = new Map();
+  F.forEach((f, fi) => f.he.forEach((h) => side.set(h, fi)));
+  // Two pieces with a line between them, away from the rims.
+  const k = net.edges.findIndex((e, j) => {
+    const a = side.get(j * 2), b = side.get(j * 2 + 1);
+    return a !== undefined && b !== undefined && a !== b && net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0 && net.nodes[e.a].t > 0.3 && net.nodes[e.a].t < 0.7;
+  });
+  const a = side.get(k * 2), b = side.get(k * 2 + 1);
+  const pa = N.insidePoint(net, shape, a), pb = N.insidePoint(net, shape, b);
+  const merged = N.mergeFaces(net, shape, [a, b], SYM);
+  checkSound(merged, shape, 'merge');
+  checkSymmetric(merged, 'merge');
+  assert.equal(N.faceAt(merged, shape, pa), N.faceAt(merged, shape, pb), 'one piece');
+  assert.ok(pieces(merged, shape) < pieces(net, shape));
+  // Pieces that don't touch don't merge.
+  const far = N.faceAt(net, shape, { th: wrap(pa.th + 1), t: 0.2 });
+  assert.equal(N.mergeFaces(net, shape, [a, far], SYM), net);
+});
+
+test('an open line snaps at its ends only, onto the lines it starts and ends on', () => {
+  const { shape, net } = start();
+  // A line across a piece whose ends stop 2 mm short of its sides.
+  const fi = N.faceAt(net, shape, { th: 0.3, t: 0.5 }), f = N.faces(net, shape)[fi];
+  const p = N.insidePoint(net, shape, fi), m = N.metric(shape, p), R = shape.radius(p.th, p.t);
+  // Its widest span along th through p.
+  const xs = f.v.map((v) => m(net.nodes[v])[0]);
+  const lo = Math.min(...xs), hi = Math.max(...xs);
+  const line = [lo * 0.6, 0, hi * 0.6].map((x) => ({ th: wrap(p.th + x / R), t: p.t }));
+  const short = N.addLines(net, shape, line, { sym: SYM, snap: 0.5 });
+  assert.equal(pieces(short, shape), pieces(net, shape), 'ends in the middle: dropped');
+  const reach = Math.max(-lo, hi) * 0.5;
+  const snapped = N.addLines(net, shape, line, { sym: SYM, snap: 0.5, endSnap: reach });
+  assert.ok(pieces(snapped, shape) > pieces(net, shape), 'ends reach the sides');
+  checkSound(snapped, shape, 'end snap');
 });
 
 test('filling a piece cuts it into smaller ones, the same every time, in every copy', () => {
