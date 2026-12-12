@@ -209,6 +209,50 @@ test('sculpting pushes the shape out, and undo takes it back', async ({ page }) 
   await ready(page, id);
 });
 
+test('on a phone, holding a tool opens its settings in a popup', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'phones only: wider screens show the settings beside the lamp');
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  const sculpt = page.getByRole('button', { name: 'Sculpt the shape (B)' });
+  const box = await sculpt.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(600);
+  await page.mouse.up();
+  const pop = page.getByRole('dialog', { name: 'Sculpt the shape (B)' });
+  await expect(pop).toBeVisible();
+  await expect(sculpt).toHaveAttribute('aria-pressed', 'true');
+  await expectAccessible(page, 'lamp panels, tool popup');
+  await pop.getByText('Lower', { exact: true }).click();
+  await pop.getByLabel('Brush size (mm)').fill('120');
+  await expect(pop.locator('output').first()).toHaveText('120');
+  await page.keyboard.press('Escape');
+  await expect(pop).toBeHidden();
+  // Tapping the tool in use opens it again, with the choices kept.
+  await sculpt.click();
+  await expect(pop).toBeVisible();
+  await expect(pop.getByRole('radio', { name: 'Lower' })).toBeChecked();
+  await canvas(page).click({ position: { x: 20, y: 20 } });
+  await expect(pop).toBeHidden();
+});
+
+test('a filled panel can be frozen into a stamped one', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await page.keyboard.press('v');
+  const box = await canvas(page).boundingBox();
+  const freeze = page.getByRole('button', { name: 'Freeze as a stamped panel (K)' });
+  let found = false;
+  for (const [fx, fy] of [[0.5, 0.5], [0.45, 0.4], [0.55, 0.6], [0.4, 0.55], [0.6, 0.4]]) {
+    await canvas(page).click({ position: { x: box.width * fx, y: box.height * fy } });
+    if (await freeze.isVisible()) { found = true; break; }
+  }
+  expect(found).toBe(true);
+  await freeze.click();
+  await expect(page.locator('.lp-ctx-info')).toContainText('corners');
+  await expect(freeze).toBeHidden();
+});
+
 test('a panel can be drawn corner by corner', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);

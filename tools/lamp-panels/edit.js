@@ -493,6 +493,33 @@ export function editPanel(design, shape, i, change, opts) {
   return stamp(rest, shape, next, { ...opts, ring: false });
 }
 
+/**
+ * Freezes seed i: its panel as it is now (outline, 3D points, from the last
+ * panelizing) becomes a stamped panel, with its symmetric copies, so filling
+ * never moves it again. The seed and its copies go.
+ */
+export function freezeSeed(design, shape, i, outline, opts) {
+  const q = design.seeds[i];
+  if (!q || outline.length < 3) return design;
+  const f = shape.frame(q.th, q.t);
+  let poly = outline.map((p) => { const v = sub(p, f.p); return [dot(v, f.e1), dot(v, f.e2)]; });
+  if (polyArea(poly) < 0) poly = poly.reverse();
+  if (Math.abs(polyArea(poly)) < 20) return design;
+  const reach = (opts.size || 45) * 0.3;
+  const spots = images(q.th, opts.sym).map((im) => shape.point(im.th, q.t));
+  const seeds = design.seeds.filter((s, j) => j !== i && !spots.some((p) => dist(shape.point(s.th, s.t), p) < reach));
+  const panel = { th: q.th, t: q.t, poly, ...(q.depth ? { depth: q.depth } : {}) };
+  const d = stamp({ shape: design.shape, panels: design.panels, seeds }, shape, panel, { ...opts, ring: false });
+  // Each edge of the new panel gets its own orb just outside (see mesh.js),
+  // about where the neighbour across it already is: that neighbour gives
+  // way to it, so the panels round it stay as they were.
+  const size = opts.size || 45;
+  const near = edgeOrbs(shape, d.panels.map((P) => buildPanel(shape, P)), size)
+    .filter((e) => spots.some((p) => dist(e.p, p) < size * 1.5));
+  d.seeds = d.seeds.filter((s) => s.fixed || !near.some((e) => dist(e.p, shape.point(s.th, s.t)) < size * 0.5));
+  return d;
+}
+
 /** Removes stamped panel i and its copies. */
 export function removePanel(design, i, sym) {
   const drop = new Set(orbitOf(design, i, sym));

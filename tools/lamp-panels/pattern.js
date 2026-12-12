@@ -15,6 +15,11 @@
 //   thickness / 2 * tan(a / 2)              if the reference is the middle of the glass.
 // Edges on the top opening or bottom rim are not cut back.
 //
+// Sharp inside corners crack when the lead or solder around them heats and
+// expands, so each one is cut as a curve (glass.round, the radius in mm),
+// filling a little into the notch, and every piece whose point sits in that
+// notch is rounded to match, so the gap between them keeps its width.
+//
 // No DOM access, so it runs under Node.
 
 import { cross, dot, sub, norm, len } from './shape.js';
@@ -103,7 +108,7 @@ export function groupLabel(i) {
 }
 
 /**
- * mesh: from buildMesh (mesh.js). glass: { thickness, gap, ref: 'inner' | 'outer' | 'middle' }.
+ * mesh: from buildMesh (mesh.js). glass: { thickness, gap, ref: 'inner' | 'outer' | 'middle', round }.
  * Returns pieces (one per panel, same order as mesh.faces), groups of identical
  * pieces, and totals.
  */
@@ -132,18 +137,20 @@ export function buildPattern(mesh, glass) {
       return insetFor(ang, convex, glass);
     });
     const cut = offsetPolygon(ref, insets);
-    const warn = [];
-    const ang = angles(cut || ref);
-    // A corner a few degrees past straight still cuts as one gentle curve.
-    if (ang.some((a) => a > 190)) warn.push(WARN.corner);
-    if (ang.some((a) => a < 25)) warn.push(WARN.sharp);
-    const area = cut ? area2(cut) : 0;
-    if (!cut || area < 100) warn.push(WARN.small);
-    if (f.dev > 0.5) warn.push(WARN.flat);
     let lead = 0;
     pts.forEach((p, i) => { if (nb[fi][i] >= 0) lead += len(sub(pts[(i + 1) % pts.length], p)); });
     const cy = c[1], th = Math.atan2(c[2], c[0]);
-    return { face: fi, ref, cut, area, warn, lead: lead / 2, drawn: f.kind >= 0, y: cy, th, frame: { c, e1, e2, n }, sig: signature(cut || ref) };
+    return { face: fi, ref, cut, warn: [], lead: lead / 2, drawn: f.kind >= 0, y: cy, th, frame: { c, e1, e2, n } };
+  });
+  const tight = roundInsideCorners(mesh, pieces, glass);
+  pieces.forEach((p, fi) => {
+    const poly = p.cut || p.ref;
+    if (tight.has(fi)) p.warn.push(WARN.corner);
+    if (angles(poly).some((a) => a < 25)) p.warn.push(WARN.sharp);
+    p.area = p.cut ? area2(p.cut) : 0;
+    if (!p.cut || p.area < 100) p.warn.push(WARN.small);
+    if (mesh.faces[fi].dev > 0.5) p.warn.push(WARN.flat);
+    p.sig = signature(poly);
   });
 
   // Identical pieces (same edge lengths and angles in the same order) are cut from one template.
@@ -172,6 +179,99 @@ export function buildPattern(mesh, glass) {
     warnings: pieces.filter((p) => p.warn.length).length,
   };
   return { pieces, groups, totals };
+}
+
+// Points along an arc round centre c from a to b, the way that passes
+// nearer `side`, without a or b themselves.
+function arcPoints(c, r, a, b, side) {
+  const a0 = Math.atan2(a[1] - c[1], a[0] - c[0]);
+  let sweep = Math.atan2(b[1] - c[1], b[0] - c[0]) - a0;
+  sweep = ((sweep + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+  const mid = (sw) => [c[0] + r * Math.cos(a0 + sw / 2), c[1] + r * Math.sin(a0 + sw / 2)];
+  const d = (q) => Math.hypot(q[0] - side[0], q[1] - side[1]);
+  const other = sweep > 0 ? sweep - 2 * Math.PI : sweep + 2 * Math.PI;
+  if (d(mid(other)) < d(mid(sweep))) sweep = other;
+  const k = Math.max(2, Math.ceil(Math.abs(sweep) / (Math.PI / 24)));
+  const out = [];
+  for (let i = 1; i < k; i++) out.push([c[0] + r * Math.cos(a0 + (sweep * i) / k), c[1] + r * Math.sin(a0 + (sweep * i) / k)]);
+  return out;
+}
+
+// Where the edge from p to q (q the corner) leaves the circle, nearest q; a
+// line that only just misses (an edge running along the gap) touches at its
+// nearest point.
+function leaveCircle(p, q, c, r) {
+  const dx = q[0] - p[0], dy = q[1] - p[1], fx = p[0] - c[0], fy = p[1] - c[1];
+  const A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - r * r;
+  const disc = B * B - 4 * A * C;
+  if (A < 1e-9) return null;
+  let s;
+  if (disc >= 0) s = (-B + Math.sqrt(disc)) / (2 * A);
+  else {
+    s = -B / (2 * A);
+    const x = p[0] + dx * s - c[0], y = p[1] + dy * s - c[1];
+    if (Math.hypot(x, y) > r * 1.08 + 0.3) return null;
+  }
+  if (s < 0 || s > 1) return null;
+  return [p[0] + dx * s, p[1] + dy * s];
+}
+
+/**
+ * Rounds every inside corner of the cut outlines (see the top of this file),
+ * in place. Returns the pieces whose inside corner is too tight to round.
+ */
+export function roundInsideCorners(mesh, pieces, glass) {
+  const R0 = glass.round ?? 4;
+  const tight = new Set();
+  // The pieces at each mesh vertex, with the corner they have there.
+  const at = new Map();
+  mesh.faces.forEach((f, fi) => f.v.forEach((v, i) => { if (!at.has(v)) at.set(v, []); at.get(v).push([fi, i]); }));
+  const repl = pieces.map(() => new Map());
+  pieces.forEach((A, fi) => {
+    const poly = A.cut;
+    if (!poly) return;
+    const n = poly.length, ang = angles(poly);
+    for (let i = 0; i < n; i++) {
+      // A corner a few degrees past straight cuts as one gentle curve anyway.
+      if (ang[i] <= 190) continue;
+      const p = poly[i], a = poly[(i + n - 1) % n], b = poly[(i + 1) % n];
+      const la = Math.hypot(a[0] - p[0], a[1] - p[1]), lb = Math.hypot(b[0] - p[0], b[1] - p[1]);
+      const u = [(a[0] - p[0]) / la, (a[1] - p[1]) / la], w = [(b[0] - p[0]) / lb, (b[1] - p[1]) / lb];
+      const half = ((360 - ang[i]) * Math.PI) / 360;
+      // As round as asked, but leaving most of each edge straight.
+      const R = Math.min(R0, 0.4 * Math.min(la, lb) * Math.tan(half));
+      if (R0 <= 0) { tight.add(fi); continue; }
+      if (R < Math.min(R0, 1.5) || R <= glass.gap + 0.3 || half < Math.PI / 6) { tight.add(fi); continue; }
+      const t = R / Math.tan(half), m = Math.hypot(u[0] + w[0], u[1] + w[1]);
+      const bis = [(u[0] + w[0]) / m, (u[1] + w[1]) / m];
+      const c = [p[0] + (bis[0] * R) / Math.sin(half), p[1] + (bis[1] * R) / Math.sin(half)];
+      const T1 = [p[0] + u[0] * t, p[1] + u[1] * t], T2 = [p[0] + w[0] * t, p[1] + w[1] * t];
+      const own = [T1, ...arcPoints(c, R, T1, T2, p), T2];
+      // The pieces with a point in this notch give way by as much.
+      const F = A.frame, C3 = F.c.map((x, k) => x + F.e1[k] * c[0] + F.e2[k] * c[1]);
+      const others = [];
+      let ok = true;
+      for (const [gi, j] of at.get(mesh.faces[fi].v[i]) || []) {
+        if (gi === fi) continue;
+        const B = pieces[gi];
+        if (!B.cut) continue;
+        const G = B.frame, d = sub(C3, G.c), cb = [dot(d, G.e1), dot(d, G.e2)], r = R - glass.gap;
+        const m2 = B.cut.length, q = B.cut[j];
+        if (Math.hypot(q[0] - cb[0], q[1] - cb[1]) <= r) continue;
+        const P1 = leaveCircle(B.cut[(j + m2 - 1) % m2], q, cb, r), P2 = leaveCircle(B.cut[(j + 1) % m2], q, cb, r);
+        if (!P1 || !P2) { ok = false; break; }
+        others.push([gi, j, [P1, ...arcPoints(cb, r, P1, P2, q), P2]]);
+      }
+      if (!ok) { tight.add(fi); continue; }
+      repl[fi].set(i, own);
+      for (const [gi, j, pts] of others) repl[gi].set(j, pts);
+    }
+  });
+  pieces.forEach((P, fi) => {
+    if (!repl[fi].size) return;
+    P.cut = P.cut.flatMap((q, i) => repl[fi].get(i) || [q]);
+  });
+  return tight;
 }
 
 // Packs one template per group into rows on sheets `width` mm wide and at
