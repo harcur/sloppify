@@ -547,7 +547,7 @@ tablist.addEventListener('keydown', (e) => {
 });
 
 // Keyboard shortcuts, listed in a dialog (? opens it).
-const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'band', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
+const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'band', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'pan', 'zoom', 'toggles', 'undo', 'help'];
 // On wide screens the page fills the window, so the footer's text and
 // source link are here instead.
 const keysFoot = h('div', { class: 'sheet-foot lp-keys-foot' },
@@ -909,11 +909,28 @@ function snap(hit, width = settings.stamp.width) {
 function applyAt(d, hit, dir) {
   const tool = settings.tool, sym = settings.sym;
   if (tool === 'stamp') return { ...d, net: N.stampOutline(d.net, shape, stampOutline(hit, dir), { sym, hole: settings.hole, minArea: minArea() }) };
-  if (tool === 'erase') return { ...d, net: N.eraseAt(d.net, shape, hit, eraseRadius(), sym) };
+  if (tool === 'erase') { markErase(hit); return d; }
   if (tool === 'sculpt') return { ...d, shape: E.sculptDab(d.shape, shape, hit.th, hit.t, { ...settings.sculpt, strength: settings.sculpt.strength * dabShare }, sym) };
   return d;
 }
 
+// Erase marks the nodes its brush passes over (and their copies) and they
+// go when it's let go, so what goes shows first: each as deleting a node
+// does (the lines either side become one, as in a vector drawing app, or
+// it joins its nearest neighbour). Points inside a curve aren't nodes.
+function eraseHits(hit) {
+  const net = design.net, inner = N.runs(net).at, r = eraseRadius(), out = [];
+  for (const g of N.transforms(settings.sym)) {
+    const c = surf(g.f(hit));
+    net.nodes.forEach((n, i) => { if (inner[i] < 0 && dist(nodePos(i), c) < r) out.push(i); });
+  }
+  return out;
+}
+function markErase(hit) {
+  if (!stroke) return;
+  for (const i of eraseHits(hit)) stroke.erase.add(i);
+}
+const eraseOverlays = () => (stroke?.erase ? [...stroke.erase].map((i) => ({ node: nodePos(i), active: true })) : []);
 let stroke = null;
 // Sculpt dabs go down a quarter of the brush apart and add up along a
 // stroke; each adds its share, so one stroke (or one click) raises the
@@ -921,7 +938,7 @@ let stroke = null;
 const DAB = 0.25;
 const dabShare = DAB / (16 / 15);
 function startStroke(hit) {
-  stroke = { base: design, pts: [settings.tool === 'stamp' ? snap(hit) : hit] };
+  stroke = { base: design, pts: [settings.tool === 'stamp' ? snap(hit) : hit], erase: settings.tool === 'erase' ? new Set() : null };
   design = applyAt(design, stroke.pts[0], null);
   view.setOverlays(previewAt(stroke.pts[0]));
   // While sculpting the view shows the bare shape: the pieces are worked out
@@ -953,6 +970,17 @@ function extendStroke(hit) {
 }
 function endStroke() {
   const { base, pts } = stroke;
+  if (stroke.erase) {
+    const ids = [...stroke.erase];
+    stroke = null;
+    view.setOverlays(restOverlays());
+    if (!ids.length) return;
+    const next = N.dissolveNodes(base.net, shape, ids, settings.sym);
+    if (next === base.net) { announce(T('deleteNo')); return; }
+    commit({ ...base, net: next });
+    announce(T('erased', { n: ids.length }));
+    return;
+  }
   // A click is a stroke of one dab: the rest of its share goes on now.
   if (settings.tool === 'sculpt' && pts.length === 1 && settings.sculpt.mode !== 'smooth') {
     design = { ...design, shape: E.sculptDab(design.shape, shape, pts[0].th, pts[0].t, { ...settings.sculpt, strength: settings.sculpt.strength * (1 - dabShare) }, settings.sym) };
@@ -982,8 +1010,13 @@ function previewAt(hit) {
     const pts = stampOutline(snap(hit), null);
     return G.map((g, k) => ({ pts: pts.map((q) => surf(g.f(q))), dash: k > 0 }));
   }
-  if (tool === 'erase' || tool === 'sculpt') {
-    const r = tool === 'erase' ? eraseRadius() : settings.sculpt.radius;
+  if (tool === 'erase') {
+    // The brush, and the nodes it would take (or has marked so far).
+    const marked = stroke?.erase ? eraseOverlays() : eraseHits(hit).map((i) => ({ node: nodePos(i), active: true }));
+    return [...nodeOverlays(), ...marked, ...G.map((g) => { const q = g.f(hit); return { pts: circle(q.th, q.t, eraseRadius()), dash: true }; })];
+  }
+  if (tool === 'sculpt') {
+    const r = settings.sculpt.radius;
     return G.map((g) => { const q = g.f(hit); return { pts: circle(q.th, q.t, r), dash: true }; });
   }
   if (tool === 'fill') {
@@ -1169,6 +1202,8 @@ function restOverlays() {
   if (settings.tool === 'select') return selectionOverlays();
   if (settings.tool === 'draw') return drawOverlays();
   if (settings.tool === 'cut') return cutOverlays();
+  // Erase works on nodes, so they show.
+  if (settings.tool === 'erase') return nodeOverlays();
   return [];
 }
 function selectionOverlays() {
@@ -2003,7 +2038,12 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
   const selecting = settings.tool === 'select' && e.pointerType !== 'touch';
-  if (e.button === 1 || e.button === 2 || e.altKey || (e.shiftKey && !selecting)) {
+  // Middle-drag pans, as in a CAD program; right-drag turns.
+  if (e.button === 1) {
+    orbit = { x: e.clientX, y: e.clientY, moved: 0, pan: true };
+    return;
+  }
+  if (e.button === 2 || e.altKey || (e.shiftKey && !selecting)) {
     orbit = { x: e.clientX, y: e.clientY, moved: 0 };
     return;
   }
@@ -2048,7 +2088,8 @@ canvas.addEventListener('pointermove', (e) => {
     if (orbit.d > 10 && d > 10) view.zoom(orbit.d / d);
     Object.assign(orbit, { x, y, d });
   } else if (orbit) {
-    view.orbit((e.clientX - orbit.x) * 0.008, (e.clientY - orbit.y) * 0.008);
+    if (orbit.pan) view.pan(e.clientX - orbit.x, e.clientY - orbit.y);
+    else view.orbit((e.clientX - orbit.x) * 0.008, (e.clientY - orbit.y) * 0.008);
     orbit.moved += Math.abs(e.clientX - orbit.x) + Math.abs(e.clientY - orbit.y);
     orbit.x = e.clientX; orbit.y = e.clientY;
     view.setOverlays(restOverlays());
@@ -2094,6 +2135,9 @@ canvas.addEventListener('pointerleave', (e) => {
 });
 canvas.addEventListener('dblclick', () => { if (settings.tool === 'draw') finishDraw(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// No autoscroll or paste on a middle click: it pans.
+canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.zoom(Math.exp(e.deltaY * 0.0015)); }, { passive: false });
 
 const centreOverlay = () => {
@@ -2219,6 +2263,9 @@ document.addEventListener('keydown', (e) => {
     save();
     announce(T('turnNow', { v: settings.stamp.turn }));
     centreOverlay();
+  } else if (k === 'Home') {
+    view.resetPan();
+    announce(T('viewCentred'));
   } else if (k === '+' || k === '=') {
     view.zoom(0.85);
   } else if (k === '-' || k === '_') {
