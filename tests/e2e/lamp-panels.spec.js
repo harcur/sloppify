@@ -19,10 +19,40 @@ async function ready(page, previous) {
   await expect(canvas(page)).toHaveAttribute('data-ready', previous === undefined ? /\d+/ : new RegExp(`^(?!${previous}$)\\d+$`), { timeout: 20000 });
   return canvas(page).getAttribute('data-ready');
 }
-// Phones keep the settings in the options sheet.
-async function openOptions(page) {
+// Phones keep the settings in the options sheet, behind tabs; wider screens
+// open them in a floating box from the top bar.
+async function openPanel(page, name = 'Panels') {
   const more = page.getByRole('button', { name: 'Options' });
-  if (await more.isVisible()) await more.click();
+  if (await more.isVisible()) {
+    const sheet = page.getByRole('dialog', { name: 'Options' });
+    if (!(await sheet.isVisible())) await more.click();
+    await page.getByRole('tab', { name }).click();
+    return;
+  }
+  const btn = page.getByRole('button', { name, exact: true });
+  if (await btn.getAttribute('aria-expanded') !== 'true') await btn.click();
+  await expect(page.getByRole('region', { name })).toBeVisible();
+}
+const openOptions = (page) => openPanel(page, 'Panels');
+// A point on the lamp, as fractions across and down a box round it: the
+// lamp is sized by the view's height, and on wide screens the view is
+// wider than the lamp.
+// The canvas's box, plus `mid`: where the lamp's middle is across it. On
+// desktop the lamp centres between the floating boxes, like the app does.
+async function lampBox(page) {
+  const box = await canvas(page).boundingBox();
+  const [l, r] = await page.evaluate(() => {
+    const c = document.querySelector('.lp-canvas-wrap canvas').getBoundingClientRect();
+    const at = (s) => { const el = document.querySelector(s); return el && !el.hidden && el.isConnected ? el.getBoundingClientRect() : null; };
+    const t = at('.lp-float-tool'), b = at('.lp-float-panel');
+    return [t ? t.right - c.left : 0, b ? c.right - b.left : 0];
+  });
+  return { ...box, mid: l + r < box.width * 0.6 ? (box.width + l - r) / 2 : box.width / 2 };
+}
+
+function onLamp(box, fx, fy) {
+  const s = Math.min(box.width, box.height * 1.6);
+  return { x: box.mid + (fx - 0.5) * s, y: box.height * fy };
 }
 const pieces = async (page) => Number((await status(page).textContent()).match(/^(\d+) pieces/)[1]);
 
@@ -53,8 +83,8 @@ test('clicking the lamp stamps a piece', async ({ page }) => {
   const first = await ready(page);
   const before = await status(page).textContent();
   await page.keyboard.press('s');
-  const box = await canvas(page).boundingBox();
-  await canvas(page).click({ position: { x: box.width / 2, y: box.height / 2 } });
+  const box = await lampBox(page);
+  await canvas(page).click({ position: { x: box.mid, y: box.height / 2 } });
   await ready(page, first);
   await expect(status(page)).not.toHaveText(before);
 });
@@ -75,9 +105,8 @@ test('the design is kept across reloads', async ({ page }) => {
 test('changing the shape recomputes the panels', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
-  await openOptions(page);
-  await page.getByRole('tab', { name: 'Shape' }).click();
-  await expect(page.getByRole('tabpanel', { name: 'Shape' })).toBeVisible();
+  await openPanel(page, 'Shape');
+  await expect(page.getByRole('button', { name: 'Drum' })).toBeVisible();
   await page.getByRole('button', { name: 'Drum' }).click();
   await ready(page, first);
   await expect(page.getByRole('group', { name: 'Profile, top opening to bottom rim' })).toBeVisible();
@@ -86,8 +115,7 @@ test('changing the shape recomputes the panels', async ({ page }) => {
 test('the pattern tab shows the cutting pattern and downloads it', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);
-  await openOptions(page);
-  await page.getByRole('tab', { name: 'Pattern' }).click();
+  await openPanel(page, 'Pattern');
   const sheet = page.getByRole('img', { name: 'Cutting pattern' });
   await expect(sheet).toBeVisible();
   expect(await sheet.locator('polygon').count()).toBeGreaterThan(2);
@@ -101,7 +129,8 @@ test('the pattern tab shows the cutting pattern and downloads it', async ({ page
   expect(svg).toMatch(/^<svg[^>]*width="[\d.]+mm"/);
 });
 
-test('tabs work with the arrow keys', async ({ page }) => {
+test('tabs work with the arrow keys', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'phones only: wider screens open each from the top bar');
   await page.goto('./tools/lamp-panels/');
   await openOptions(page);
   await page.getByRole('tab', { name: 'Panels' }).focus();
@@ -168,8 +197,8 @@ test('dragging moves the lines but keeps every piece', async ({ page }) => {
   let id = await ready(page);
   const n = await pieces(page);
   await page.keyboard.press('v');
-  const box = await canvas(page).boundingBox();
-  const cx = box.x + box.width / 2, cy = box.y + box.height * 0.55;
+  const box = await lampBox(page);
+  const cx = box.x + box.mid, cy = box.y + box.height * 0.55;
   for (const [dx, dy] of [[60, 10], [-80, 40], [10, -90]]) {
     await page.mouse.move(cx, cy);
     await page.mouse.down();
@@ -181,8 +210,7 @@ test('dragging moves the lines but keeps every piece', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
   // Stretched pieces may come out not quite flat, but never with needle
   // points or inside corners too tight to cut.
-  await openOptions(page);
-  await page.getByRole('tab', { name: 'Pattern' }).click();
+  await openPanel(page, 'Pattern');
   await expect(page.locator('.lp-checks')).not.toContainText(/sharp|too tight/);
 });
 
@@ -192,8 +220,8 @@ test('sculpting pushes the shape out, and undo takes it back', async ({ page }) 
   await canvas(page).focus();
   await page.keyboard.press('b');
   await expect(page.getByRole('button', { name: 'Sculpt the shape (B)' })).toHaveAttribute('aria-pressed', 'true');
-  const box = await canvas(page).boundingBox();
-  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  const box = await lampBox(page);
+  const cx = box.x + box.mid, cy = box.y + box.height / 2;
   await page.mouse.move(box.x + 2, box.y + 2);
   await page.waitForTimeout(100);
   const before = await canvas(page).screenshot();
@@ -249,8 +277,8 @@ test('a piece can be filled with a number of smaller pieces', async ({ page }) =
   await page.keyboard.press('[');
   await page.keyboard.press('[');
   await expect(page.getByRole('status').first()).toHaveText('Fill with 3 pieces');
-  const box = await canvas(page).boundingBox();
-  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  const box = await lampBox(page);
+  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
   await ready(page, first);
   // Each copy (6, or 12 with mirror images) becomes 3: 2 more each.
   expect([12, 24]).toContain(await pieces(page) - n);
@@ -281,11 +309,11 @@ test('stamping a hole leaves no glass there', async ({ page }) => {
   await page.keyboard.press('h');
   const status = page.locator('#lp-status, [role=status]').first();
   await expect(status).toContainText('cut holes');
-  const box = await canvas(page).boundingBox();
-  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  const box = await lampBox(page);
+  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
   await expect(status).toContainText('pieces');
   await page.keyboard.press('v');
-  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
   await expect(page.locator('.lp-ctx-info')).toContainText('Hole');
   await page.keyboard.press('h');
   await expect(page.locator('.lp-ctx-info')).toContainText('Piece');
@@ -295,15 +323,15 @@ test('several things can be selected and deleted together', async ({ page, isMob
   await page.goto('./tools/lamp-panels/');
   await ready(page);
   await page.keyboard.press('v');
-  const box = await canvas(page).boundingBox();
-  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  const box = await lampBox(page);
+  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
   if (isMobile) {
     const more = page.getByRole('button', { name: /Add to the selection/ });
     await more.click();
     await expect(more).toHaveAttribute('aria-pressed', 'true');
-    await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.7 } });
+    await canvas(page).click({ position: { x: box.mid, y: box.height * 0.7 } });
   } else {
-    await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.7 }, modifiers: ['ControlOrMeta'] });
+    await canvas(page).click({ position: { x: box.mid, y: box.height * 0.7 }, modifiers: ['ControlOrMeta'] });
   }
   await expect(page.locator('.lp-ctx-info')).toHaveText('2 selected');
   await expectAccessible(page, 'lamp panels, several selected');
@@ -317,8 +345,8 @@ test('an outline can be drawn point by point', async ({ page }) => {
   const before = await status(page).textContent();
   await canvas(page).focus();
   await page.keyboard.press('d');
-  const box = await canvas(page).boundingBox();
-  const cx = box.width / 2, cy = box.height / 2, r = Math.min(box.width, box.height) * 0.1;
+  const box = await lampBox(page);
+  const cx = box.mid, cy = box.height / 2, r = Math.min(box.width, box.height) * 0.1;
   for (const [x, y] of [[-r, -r], [r, -r], [r, r], [-r, r], [-r, -r]]) await canvas(page).click({ position: { x: cx + x, y: cy + y } });
   await ready(page, first);
   await expect(status(page)).not.toHaveText(before);
@@ -329,8 +357,8 @@ test('the pen: a click puts a corner, a drag a smooth node, the first node close
   const first = await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('d');
-  const box = await canvas(page).boundingBox();
-  const cx = box.x + box.width / 2, cy = box.y + box.height * 0.55, r = Math.min(box.width, box.height) * 0.12;
+  const box = await lampBox(page);
+  const cx = box.x + box.mid, cy = box.y + box.height * 0.55, r = Math.min(box.width, box.height) * 0.12;
   const bar = page.getByRole('toolbar', { name: 'Line being drawn' });
   await expect(bar).toBeHidden();
   await page.mouse.click(cx - r, cy - r * 0.6);
@@ -358,7 +386,7 @@ test('a click just off the lamp lands on its rim; far off, nothing', async ({ pa
   await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('d');
-  const box = await canvas(page).boundingBox();
+  const box = await lampBox(page);
   // The lamp's lowest point in the middle column, from the drawn pixels.
   const bottom = await canvas(page).evaluate((c) => {
     const ctx = c.getContext('2d'), x = Math.round(c.width / 2);
@@ -371,10 +399,10 @@ test('a click just off the lamp lands on its rim; far off, nothing', async ({ pa
     return (last / c.height) * c.getBoundingClientRect().height;
   });
   const live = page.getByRole('status').first();
-  await page.mouse.click(box.x + box.width / 2, box.y + bottom + 12);
+  await page.mouse.click(box.x + box.mid, box.y + bottom + 12);
   await expect(live).toHaveText('1 points');
   if (box.height - bottom > 110) {
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 4);
+    await page.mouse.click(box.x + box.mid, box.y + box.height - 4);
     await expect(live).toHaveText('1 points');
   }
 });
@@ -384,14 +412,14 @@ test('pieces can be merged', async ({ page, isMobile }) => {
   const first = await ready(page);
   const before = await pieces(page);
   await page.keyboard.press('v');
-  const box = await canvas(page).boundingBox();
+  const box = await lampBox(page);
   const merge = page.getByRole('button', { name: /^Merge/ });
   // Two pieces next to each other, one above the other.
-  await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
+  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
   // With one piece, Merge says what it needs.
   await merge.click();
   await expect(page.getByRole('status').first()).toHaveText(/Select two pieces or more/);
-  const p2 = { x: box.width / 2, y: box.height * 0.45 };
+  const p2 = { x: box.mid, y: box.height * 0.45 };
   if (isMobile) {
     await page.getByRole('button', { name: /Add to the selection/ }).click();
     await canvas(page).click({ position: p2 });
@@ -411,10 +439,10 @@ test('the cut tool splits pieces along a line between two clicks', async ({ page
   const before = await pieces(page);
   await page.keyboard.press('k');
   await expect(page.getByRole('button', { name: 'Cut pieces (K)' })).toHaveAttribute('aria-pressed', 'true');
-  const box = await canvas(page).boundingBox();
-  await canvas(page).click({ position: { x: box.width * 0.35, y: box.height * 0.78 } });
+  const box = await lampBox(page);
+  await canvas(page).click({ position: onLamp(box, 0.35, 0.78) });
   await expect(page.getByRole('status').first()).toHaveText(/click where the cut ends/);
-  await canvas(page).click({ position: { x: box.width * 0.65, y: box.height * 0.78 } });
+  await canvas(page).click({ position: onLamp(box, 0.65, 0.78) });
   await ready(page, first);
   expect(await pieces(page)).toBeGreaterThan(before);
 });
@@ -425,12 +453,13 @@ test('a box selects nodes; they merge into one, and deleted nodes keep the piece
   let ready0 = await ready(page);
   const before = await pieces(page);
   await page.keyboard.press('v');
-  const box = await canvas(page).boundingBox();
+  const box = await lampBox(page);
   const band = async (x0, y0, x1, y1, modifiers = []) => {
     for (const m of modifiers) await page.keyboard.down(m);
-    await page.mouse.move(box.x + box.width * x0, box.y + box.height * y0);
+    const a = onLamp(box, x0, y0), b = onLamp(box, x1, y1);
+    await page.mouse.move(box.x + a.x, box.y + a.y);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width * x1, box.y + box.height * y1, { steps: 8 });
+    await page.mouse.move(box.x + b.x, box.y + b.y, { steps: 8 });
     await page.mouse.up();
     for (const m of modifiers) await page.keyboard.up(m);
   };
@@ -441,7 +470,7 @@ test('a box selects nodes; they merge into one, and deleted nodes keep the piece
   const n = Number((await info.textContent()).match(/\d+/)[0]);
   expect(n).toBeGreaterThan(1);
   // Shift adds another box to it.
-  await band(0.30, 0.98, 0.36, 0.80, ['Shift']);
+  await band(0.38, 0.98, 0.45, 0.74, ['Shift']);
   await expect(info).not.toHaveText(`${n} selected`);
   await page.keyboard.press('Escape');
   await band(0.47, 0.98, 0.56, 0.74);
@@ -465,11 +494,11 @@ for (const scheme of ['light', 'dark']) {
     await page.goto('./tools/lamp-panels/');
     await ready(page);
     await expectAccessible(page, `lamp panels, ${scheme}, editor`);
-    await openOptions(page);
+    await openPanel(page, 'Panels');
     await expectAccessible(page, `lamp panels, ${scheme}, panels tab`);
-    await page.getByRole('tab', { name: 'Shape' }).click();
+    await openPanel(page, 'Shape');
     await expectAccessible(page, `lamp panels, ${scheme}, shape tab`);
-    await page.getByRole('tab', { name: 'Pattern' }).click();
+    await openPanel(page, 'Pattern');
     await expect(page.getByRole('img', { name: 'Cutting pattern' })).toBeVisible();
     await expectAccessible(page, `lamp panels, ${scheme}, pattern tab`);
   });

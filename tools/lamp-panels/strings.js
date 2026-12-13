@@ -7,6 +7,7 @@ export const strings = {
     'lamp-panels.intro': 'Shape a lamp shade, draw its lead lines, and print the flat glass pieces to cut. The pieces are the spaces between the lines: drag nodes to reshape them, draw or stamp new lines, fill a piece with smaller ones.',
     'lamp-panels.view': '3D view of the lamp',
     'lamp-panels.viewHelp': 'Drag to use the tool. On a phone, hold a tool (or tap it again) for its settings. Drag off the lamp, with two fingers or with the right mouse button to turn it; scroll or pinch to zoom. Press ? for keyboard shortcuts.',
+    'lamp-panels.viewHelpWide': 'Drag to use the tool. Drag off the lamp or with the right mouse button to turn it; scroll to zoom. Press ? for keyboard shortcuts.',
     'lamp-panels.failed': 'Could not work out the pieces: {error}',
     'lamp-panels.status': '{pieces} pieces, {shapes} different shapes, {warnings} to check',
     'lamp-panels.statusNone': 'No pieces yet',
@@ -199,6 +200,10 @@ export const strings = {
     'lamp-panels.tab.shape': 'Shape',
     'lamp-panels.tab.pattern': 'Pattern',
     'lamp-panels.tabs': 'Settings',
+    'lamp-panels.toolSettings': 'Tool settings',
+    'lamp-panels.closeSettings': 'Close settings',
+    'lamp-panels.help': 'Help',
+    'lamp-panels.howItWorks': 'How it works',
 
     'lamp-panels.sides': 'Sides',
     'lamp-panels.width': 'Width across (mm)',

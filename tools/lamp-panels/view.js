@@ -22,6 +22,9 @@ export function createView(canvas) {
   // A selection box being dragged, in client coordinates.
   let band = null;
   let frame = 0, W = 1, H = 1, dpr = 1;
+  let inset = [0, 0];
+  // The middle of the part of the view that isn't covered.
+  const CX = () => { const l = inset[0] * dpr, r = inset[1] * dpr; return l + r < W * 0.6 ? (W + l - r) / 2 : W / 2; };
 
   const readColors = () => {
     const cs = getComputedStyle(canvas);
@@ -42,7 +45,7 @@ export function createView(canvas) {
   let B = null;
   const project = (p) => {
     const v = sub(p, B.eye), z = dot(v, B.f);
-    return [W / 2 + (dot(v, B.r) * B.focal) / z, H / 2 - (dot(v, B.u) * B.focal) / z, z];
+    return [CX() + (dot(v, B.r) * B.focal) / z, H / 2 - (dot(v, B.u) * B.focal) / z, z];
   };
 
   // Display and picking mesh of the bare shape.
@@ -60,7 +63,7 @@ export function createView(canvas) {
   function pick(sx, sy) {
     if (!surf) return null;
     B = basis();
-    const d = norm(add(B.f, add(mul(B.r, (sx - W / 2) / B.focal), mul(B.u, -(sy - H / 2) / B.focal))));
+    const d = norm(add(B.f, add(mul(B.r, (sx - CX()) / B.focal), mul(B.u, -(sy - H / 2) / B.focal))));
     let best = null;
     for (const tri of surf.T) {
       const [a, b, c] = tri.map((k) => surf.P[k]);
@@ -388,8 +391,8 @@ export function createView(canvas) {
       ctx.lineWidth = 2 * dpr;
       const s = 10 * dpr;
       ctx.beginPath();
-      ctx.moveTo(W / 2 - s, H / 2); ctx.lineTo(W / 2 + s, H / 2);
-      ctx.moveTo(W / 2, H / 2 - s); ctx.lineTo(W / 2, H / 2 + s);
+      ctx.moveTo(CX() - s, H / 2); ctx.lineTo(CX() + s, H / 2);
+      ctx.moveTo(CX(), H / 2 - s); ctx.lineTo(CX(), H / 2 + s);
       ctx.stroke();
     }
   }
@@ -434,7 +437,10 @@ export function createView(canvas) {
       const r = canvas.getBoundingClientRect();
       return pick((clientX - r.left) * dpr, (clientY - r.top) * dpr);
     },
-    pickCentre() { return pick(W / 2, H / 2); },
+    pickCentre() { return pick(CX(), H / 2); },
+    // Parts of the view covered by floating boxes (CSS pixels from the left
+    // and right edges): the lamp centres in what's left.
+    setInsets(left, right) { inset = [left, right]; redraw(); },
     // Like pickClient, but a point just off the lamp lands on its nearest
     // visible edge or rim (within maxPx CSS pixels), so nothing is placed off
     // the shade. Points past a rim come back with t exactly 0 or 1.
@@ -480,7 +486,7 @@ export function createView(canvas) {
     },
     // Whether a point with normal n faces the camera.
     facing(p, n) { B = basis(); return dot(n, sub(B.eye, p)) > 0; },
-    centreClient() { const r = canvas.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; },
+    centreClient() { const r = canvas.getBoundingClientRect(); return [r.left + CX() / dpr, r.top + r.height / 2]; },
     // Face index under a client position.
     faceAt(clientX, clientY) {
       if (!mesh) return -1;
