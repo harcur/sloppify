@@ -12,6 +12,7 @@ Shape a lamp shade, draw its lead lines, and print the flat glass pieces to cut.
 - `convert.js`, `mesh.js`, `edit.js`: the layouts (rows, columns, scattered), worked out from evenly spread points as before lead lines and turned into lines once; the same turns designs saved before lead lines into lines when they're opened. `edit.js` also has the sculpting brush.
 - `tint.js`: glass colours: the palette, and the colour of each piece, kept as points like holes and carried across edits.
 - `render.js`: the finished lamp, drawn with WebGL (see below).
+- `jig.js`: the piece holder: a 3D printed jig under the seams, as STL (see below).
 - `view.js`: the 3D view for editing (2D canvas). By default every piece is drawn as glass of its real thickness, cut back for the gap, with the gaps between pieces in amber; a setting switches to the bare pieces.
 - `profile.js`: the profile editor.
 - `app.js`, `strings.js`, `style.css`, `index.html`: the page.
@@ -49,9 +50,15 @@ A design keeps its colours as points, one well inside each coloured piece with i
 
 ## The finished lamp
 
-While the Pattern panel is open (on a phone, while Pattern is the tab picked), the view shows the lamp as it will look, drawn with WebGL on a canvas under the editing one, so every tool still works on it and the selection and tool marks still show. Each piece is glass of its real thickness, cut back for the gap, in its colour (uncoloured is clear); along every seam runs a rounded solder bead, an ellipse across, 2.2 mm wider than the gap either side and standing 1.1 mm proud of both faces, with a blob at every node so the beads meet smoothly, as in copper foil work. A bulb sits inside. "Light on" darkens the room and lights the glass from the bulb, with a halo behind the lamp; off, it's seen in a bright studio. The solder can be silver, black (patina) or copper.
+While the Pattern panel is open (on a phone, while Pattern is the tab picked), the view shows the lamp as it will look, drawn with WebGL on a canvas under the editing one, so every tool still works on it and the selection and tool marks still show. Each piece is glass of its real thickness, cut back for the gap, glowing in its colour (uncoloured is clear) with a little unevenness, as real glass has, against a dark room with a soft halo behind the lamp. Along every seam a plain, flat, dark lead line lies on both faces, 1.6 mm wider than the gap either side, with a round patch at every node so the lines meet cleanly. No lighting model beyond that: it's meant to show the colours and the lines. Where WebGL isn't there (or the context is lost) the Pattern panel says so and the view stays as it is.
 
-The shading is the usual physically based set, written here from the published formulas rather than taken from a library: Schlick's Fresnel approximation, the GGX microfacet highlight, a procedural studio to reflect (a gradient, a big soft key light and a strip light), value noise bending the glass's normal for a hammered surface and varying its density in streaks, light from the bulb through the glass falling off with distance and angle, and Narkowicz's fit of the ACES filmic tone curve. One draw call, no textures, drawn only when something changes. Where WebGL isn't there (or the context is lost) the Pattern panel says so and the view stays as it is.
+## The piece holder
+
+"Piece holder" on the Pattern panel makes a jig to 3D print (STL, in millimetres): the pieces are laid in it and tacked together at the nodes. Under every seam runs a rib that holds the two pieces either side by their edges: its top follows each piece's inside face, so the glass rests on it, with an optional locating ridge up the middle, as wide as most of the gap, that the pieces butt against. A seam on the rim gets a lip on its open side so the piece can't slide off.
+
+The nodes are where the solder goes, and printed plastic softens long before glass gets hot, so the ribs keep away from them: within "Clear round nodes" (9 mm by default) of every node where three or more pieces meet, the rib's top drops "Air gap" (4 mm) below the glass, then ramps back up at 45°. The glass there is held by nothing, and the air between it and the plastic keeps the heat of a tack off the jig. Where the ribs meet under a node a post ties them together, kept below the air gap.
+
+The jig is ribs and posts only, every one a closed solid; a slicer joins the overlaps. "Parts" cuts it into slices round the lamp's axis (each rib and post goes whole into the slice its middle is in) to fit a printer; each part downloads on its own. The STL is stood up as the lamp stands, sitting on the bed; most shades print best upside down, and overhangs may want supports. "Show the holder under the glass" draws the jig in the finished lamp, with the glass see-through and no lead lines yet.
 
 ## How the glass is worked out
 

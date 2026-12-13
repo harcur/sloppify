@@ -19,6 +19,7 @@ import { sheetSVG, piecesSVG, buildPattern } from './pattern.js';
 import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { layoutNet, netFromDesign } from './convert.js';
+import { buildJig, stl, JIG_DEFAULTS } from './jig.js';
 import { PALETTE, setTint, carryTints, cleanTints, compactTints } from './tint.js';
 
 extendStrings(strings);
@@ -37,7 +38,6 @@ const saving = await guardStore(store, name);
 
 const TOOLS = ['select', 'draw', 'cut', 'stamp', 'fill', 'paint', 'sculpt', 'erase'];
 const COLOURS = PALETTE.map(([id]) => id);
-const SOLDERS = ['silver', 'black', 'copper'];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
   tool: 'select', size: 45, labels: false, solid: true, ghost: true, magnet: true,
@@ -47,7 +47,8 @@ const DEFAULTS = {
   sculpt: { mode: 'raise', radius: 60, strength: 4 },
   erase: { radius: 10 },
   paint: { colour: 'amber' },
-  render: { on: true, lit: true, solder: 'silver' },
+  render: { on: true },
+  jig: { ...JIG_DEFAULTS, parts: 1, show: false },
   fill: { by: 'count', count: 6 },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
 };
@@ -78,8 +79,15 @@ function cleanSettings(s) {
     paint: { colour: COLOURS.includes((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
     render: {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
-      lit: typeof (o.render || {}).lit === 'boolean' ? o.render.lit : DEFAULTS.render.lit,
-      solder: SOLDERS.includes((o.render || {}).solder) ? o.render.solder : DEFAULTS.render.solder,
+    },
+    jig: {
+      width: num((o.jig || {}).width, 2, 30, DEFAULTS.jig.width),
+      depth: num((o.jig || {}).depth, 5, 60, DEFAULTS.jig.depth),
+      clear: num((o.jig || {}).clear, 0, 40, DEFAULTS.jig.clear),
+      gap: num((o.jig || {}).gap, 0, 20, DEFAULTS.jig.gap),
+      ridge: typeof (o.jig || {}).ridge === 'boolean' ? o.jig.ridge : DEFAULTS.jig.ridge,
+      parts: Math.round(num((o.jig || {}).parts, 1, 24, DEFAULTS.jig.parts)),
+      show: (o.jig || {}).show === true,
     },
     fill: {
       by: ['count', 'size', 'flat'].includes((o.fill || {}).by) ? o.fill.by : DEFAULTS.fill.by,
@@ -538,9 +546,29 @@ const printArea = h('div', { class: 'lp-print', 'aria-hidden': 'true' });
 // The finished lamp: shown while the Pattern panel is open.
 const renderFields = [
   keep(checkField(T('render.on'), () => settings.render.on, (v) => { settings.render.on = v; save(); updateRender(); refreshFields(); })),
-  keep(checkField(T('render.lit'), () => settings.render.lit, (v) => { settings.render.lit = v; save(); updateRender(); })),
-  keep(segField(T('render.solder'), SOLDERS.map((k) => [k, T(`solder.${k}`)]), () => settings.render.solder, (v) => { settings.render.solder = v; save(); updateRender(); })),
 ];
+// The piece holder: a 3D printed jig the glass sits on while it's tacked.
+const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; updateRender(); if (k === 'parts') jigButtons(); };
+const jigParts = h('div', { class: 'lp-buttons' });
+function jigButtons() {
+  const n = settings.jig.parts;
+  jigParts.replaceChildren(
+    btn(T('jig.download'), () => downloadJig(-1), 'btn btn-primary'),
+    ...(n > 1 ? Array.from({ length: n }, (_, i) => btn(T('jig.part', { i: i + 1 }), () => downloadJig(i))) : []),
+  );
+}
+jigButtons();
+const jigFields = h('div', {},
+  keep(checkField(T('jig.show'), () => settings.jig.show, jigSet('show'))),
+  h('div', { class: 'lp-row' },
+    keep(numberField(T('jig.width'), () => settings.jig.width, jigSet('width'), { min: 2, max: 30, step: 0.5 })),
+    keep(numberField(T('jig.depth'), () => settings.jig.depth, jigSet('depth'), { min: 5, max: 60, step: 1 })),
+    keep(numberField(T('jig.clear'), () => settings.jig.clear, jigSet('clear'), { min: 0, max: 40, step: 0.5 }, T('jig.clearHelp'))),
+    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp'))),
+    keep(numberField(T('jig.parts'), () => settings.jig.parts, jigSet('parts'), { min: 1, max: 24 }, T('jig.partsHelp')))),
+  keep(checkField(T('jig.ridge'), () => settings.jig.ridge, jigSet('ridge'))),
+  jigParts,
+);
 const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
 const patternTab = h('div', {},
   fieldset(T('render'), h('p', { class: 'lp-help' }, T('render.help')), ...renderFields, renderNote),
@@ -560,6 +588,9 @@ const patternTab = h('div', {},
   h('h2', { class: 'lp-h2' }, T('outlines')),
   h('p', { class: 'lp-help' }, T('outlinesHelp')),
   h('div', { class: 'lp-buttons' }, btn(T('outlines.download'), () => downloadOutlines()), btn(T('outlines.open'), () => openInSvgPanels())),
+  h('h2', { class: 'lp-h2' }, T('jig')),
+  h('p', { class: 'lp-help' }, T('jig.help')),
+  jigFields,
 );
 
 // Tabs
@@ -586,7 +617,8 @@ function showTab(i, focus = false) {
 function updateRender() {
   const shown = tabs[currentTab][0] === 'pattern' && (narrow.matches || panelOpen);
   const on = settings.render.on && shown;
-  const ok = view.setRender(on, { lit: settings.render.lit, solder: settings.render.solder });
+  const ok = view.setRender(on);
+  view.setJig(on && ok && settings.jig.show ? jigTris() : null);
   renderNote.hidden = ok;
   canvas.dataset.render = String(on && ok);
 }
@@ -840,6 +872,7 @@ function showMesh() {
     });
   }
   view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass } });
+  if (settings.jig.show) updateRender();
 }
 
 function showLabels() {
@@ -908,8 +941,23 @@ async function openInSvgPanels() {
   const w = window.open(url, '_blank');
   if (w) w.opener = null; else location.assign(url);
 }
-function saveSvg(svg, file) {
-  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+// The jig for the lamp as it is, worked out again only when it changes.
+let jigCache = null, jigOf = null;
+function jigTris() {
+  if (!result) return null;
+  if (jigOf !== result || !jigCache) { jigCache = buildJig(result, result.pattern.pieces, settings.glass, settings.jig); jigOf = result; }
+  return jigCache;
+}
+function downloadJig(part) {
+  if (!result) return;
+  const { parts } = settings.jig;
+  const tris = part < 0 ? jigTris() : buildJig(result, result.pattern.pieces, settings.glass, settings.jig, parts, part);
+  if (!tris || !tris.length) { announce(T('jig.none')); return; }
+  saveFile(new Blob([stl(tris)], { type: 'model/stl' }), part < 0 ? 'lamp-jig.stl' : `lamp-jig-part-${part + 1}.stl`);
+}
+function saveSvg(svg, file) { saveFile(new Blob([svg], { type: 'image/svg+xml' }), file); }
+function saveFile(blob, file) {
+  const url = URL.createObjectURL(blob);
   const a = h('a', { href: url, download: file });
   document.body.append(a);
   a.click();

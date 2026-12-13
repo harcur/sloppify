@@ -23,8 +23,9 @@ export function createView(canvas) {
   let ghost = true, ghostCells = null;
   // Render: the finished lamp drawn with WebGL on a canvas behind this one
   // (made when first wanted), this one then showing only what's drawn over it.
-  let render = null, gl = null, glCanvas = null, sceneOf = null;
-  let look = { lit: true, solder: 'silver' };
+  let render = null, gl = null, glCanvas = null, sceneOf = null, sceneJig = null;
+  // The piece holder, shown under the glass: triangles, or null.
+  let jig = null;
   // A selection box being dragged, in client coordinates.
   let band = null;
   let frame = 0, W = 1, H = 1, dpr = 1;
@@ -209,8 +210,6 @@ export function createView(canvas) {
     drawTop();
   }
 
-  // Solder finishes: base reflectance (linear) and roughness.
-  const SOLDER = { silver: [[0.72, 0.72, 0.7], 0.28], black: [[0.05, 0.05, 0.05], 0.4], copper: [[0.6, 0.3, 0.17], 0.36] };
   function drawRender() {
     if (!gl) {
       glCanvas = document.createElement('canvas');
@@ -223,14 +222,9 @@ export function createView(canvas) {
     if (!gl.ok) { glCanvas.hidden = true; return false; }
     glCanvas.hidden = false;
     B = basis();
-    const bulb = [0, shape.minY + 0.45 * (shape.maxY - shape.minY), 0];
-    if (sceneOf !== mesh) { gl.setScene(buildScene(mesh, mesh.pieces, mesh.glass, bulb)); sceneOf = mesh; }
-    const [bx, by, bz] = project(bulb), size = Math.max(shape.maxR, (shape.maxY - shape.minY) / 2);
-    const [base, rough] = SOLDER[look.solder] || SOLDER.silver;
-    gl.draw({ ...B, W, H, cx: CX() }, {
-      lit: look.lit, solder: base, rough, bulb, power: 0.55 * size * size,
-      halo: bz > 1 ? [(bx / W) * 2 - 1, 1 - (by / H) * 2, (2.2 * size * B.focal) / bz / H] : [0, 0, 0.0001],
-    });
+    if (sceneOf !== mesh || sceneJig !== jig) { gl.setScene(buildScene(mesh, mesh.pieces, mesh.glass, jig)); sceneOf = mesh; sceneJig = jig; }
+    const mid = [0, (shape.minY + shape.maxY) / 2, 0], [bx, by, bz] = project(mid), size = Math.max(shape.maxR, (shape.maxY - shape.minY) / 2);
+    gl.draw({ ...B, W, H, cx: CX() }, bz > 1 ? [(bx / W) * 2 - 1, 1 - (by / H) * 2, (2.2 * size * B.focal) / bz / H] : [0, 0, 0.0001]);
     ctx.clearRect(0, 0, W, H);
     // The selected piece's outline, over the render.
     const s = selected >= 0 && mesh.solids?.[selected];
@@ -502,10 +496,11 @@ export function createView(canvas) {
     setBand(b) { band = b ? { ...b } : null; redraw(); },
     setBare(on) { if (bare !== on) { bare = on; redraw(); } },
     setGhost(on) { if (ghost !== on) { ghost = on; redraw(); } },
-    // The finished lamp (WebGL), or the editing view. look: { lit, solder }.
-    // False where WebGL isn't there.
-    setRender(on, l) {
-      if (l) look = { ...look, ...l };
+    // The piece holder to show with the finished lamp (triangles), or null.
+    setJig(tris) { jig = tris; redraw(); },
+    // The finished lamp (WebGL), or the editing view. False where WebGL
+    // isn't there.
+    setRender(on) {
       render = on;
       if (!on && glCanvas) glCanvas.hidden = true;
       draw();
