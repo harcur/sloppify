@@ -68,8 +68,12 @@ body {
 .lp-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .lp-pop-title { margin: 0; font-size: 15px; }
 .lp-pop-close { width: 44px; height: 44px; margin-right: -10px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--text); }
-.lp-pop .lp-help { display: none; }
-.lp-pop.lp-pop-plain .lp-help { display: block; }
+.lp-pop .lp-tool-help { display: none; }
+.lp-pop.lp-pop-plain .lp-tool-help { display: block; }
+.lp-tool-help { margin: 2px 0 4px; }
+.lp-tool-help summary { min-height: 32px; display: flex; align-items: center; font-size: 13px; color: var(--muted); cursor: pointer; }
+.lp-tool-help summary:focus-visible { outline-offset: 2px; }
+.lp-keys-foot { margin-top: 16px; }
 .lp-pop .lp-buttons { margin: 6px 0 2px; }
 .lp-tool-opts { padding: 12px 0 4px; border-bottom: 1px solid var(--line); }
 .lp-tool-title { margin: 0 0 4px; }
@@ -177,14 +181,62 @@ body {
 .lp-sheet svg { display: block; width: 100%; height: auto; }
 .lp-print { display: none; }
 
+/* Wide screens: an editor that fills the window under the site header, as
+   in a design app. The lamp is the background; the tools run down the left,
+   a bar along the top holds the state, undo and the settings buttons, and
+   settings float over the lamp in boxes. */
 @media (min-width: 720px) {
-  .lp { grid-template-columns: 300px minmax(0, 1fr); gap: 24px; align-items: start; }
-  .lp-side { position: sticky; top: calc(var(--header-h) + 16px); max-height: calc(100vh - var(--header-h) - 32px); overflow: auto; padding-right: 4px; }
-  .lp-stage { position: sticky; top: calc(var(--header-h) + 16px); }
-  .lp-canvas-wrap { height: calc(100vh - var(--header-h) - 120px); min-height: 420px; }
+  html:has(.lp-main), html:has(.lp-main) body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  body:has(.lp-main) .site-footer { display: none; }
+  .lp-main.tool-main {
+    position: fixed; z-index: 1; left: 0; right: 0; bottom: 0;
+    top: calc(var(--header-h) + 1px + env(safe-area-inset-top, 0px));
+    max-width: none; margin: 0; padding: 0;
+  }
+  .lp-main .tool-title {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  .lp, .lp-stage, .lp-canvas-wrap { position: absolute; inset: 0; display: block; height: auto; min-height: 0; }
+  .lp-side { display: none; }
+  .lp-canvas { border: 0; }
+  .lp-canvas:focus-visible { outline-offset: -3px; }
+
+  .lp-top, .lp-float, .lp-tools { position: absolute; z-index: 3; background: var(--surface); border: 1px solid var(--lp-edge); }
+  /* The top bar: state, undo and redo, the settings boxes, help. */
+  .lp-top { top: 8px; left: 80px; right: 8px; display: flex; align-items: center; gap: 2px; min-height: 46px; padding: 0 4px 0 12px; }
+  .lp-top .lp-state { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lp-top-gap { flex: 1 1 8px; }
+  .lp-top .lp-tool { flex: none; width: 52px; min-height: 44px; border: 0; }
+  .lp-top-sep { flex: none; width: 1px; height: 28px; margin: 0 6px; background: var(--line); }
+  .lp-top-btn { flex: none; min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: var(--text); font-family: var(--mono); font-size: 14px; }
+  .lp-top-btn:hover { background: var(--bg); }
+  .lp-top-btn[aria-expanded="true"] { background: var(--text); color: var(--surface); }
+  .lp-top-btn:focus-visible { outline-offset: -4px; }
+  .lp-top-btn[aria-expanded="true"]:focus-visible { outline-color: var(--surface); }
+  /* The tools, down the left. */
+  .lp-tools { top: 8px; left: 8px; width: 64px; display: flex; flex-direction: column; }
+  .lp-tools .lp-tool { min-height: 56px; border-right: 0; }
+  .lp-tools .lp-tool:last-child { border-bottom: 0; }
+  /* Floating settings: the tool's beside the tools, the panels on the right. */
+  .lp-float { top: 62px; max-height: calc(100% - 70px); overflow: auto; padding: 4px 14px 10px; }
+  .lp-float-tool { left: 80px; width: 268px; }
+  .lp-float-tool .lp-tool-opts { padding: 8px 0 0; border: 0; }
+  .lp-float-tool .lp-tool-title { margin-top: 4px; }
+  .lp-float-panel { right: 8px; width: 360px; padding-top: 0; }
+  .lp-float-panel .lp-settings { margin: 0; }
+  .lp-float-panel .lp-tablist { display: none; }
+  .lp-float-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: 0 -14px; padding: 2px 4px 2px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .lp-float-title { margin: 0; }
+  .lp-float-close { margin: 0; }
+  /* The selection's and the pen's bars at the top in the middle; the hint along the bottom. */
+  .lp-ctx, .lp-pen { top: 62px; left: 50%; right: auto; transform: translateX(-50%); max-width: calc(100% - 32px); z-index: 4; user-select: none; }
+  .lp-view-help { position: absolute; z-index: 2; left: 12px; bottom: 4px; max-width: min(60ch, 40%); margin: 0; font-size: 12px; pointer-events: none; }
+  .lp-intro { display: none; }
 }
-@media (min-width: 1100px) {
-  .lp { grid-template-columns: 340px minmax(0, 1fr); }
+@media (min-width: 720px) and (max-width: 1099px) {
+  .lp-float-panel { width: 320px; }
+  .lp-top .lp-state { font-size: 13px; }
 }
 
 /* Phones: an app screen. The state on top, the lamp in the middle, one row

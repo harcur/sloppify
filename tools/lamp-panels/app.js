@@ -8,6 +8,7 @@ import { openStore } from '../../shared/storage.js';
 import { confirmDialog } from '../../shared/dialog.js';
 import { optionsSheet } from '../../shared/sheet.js';
 import { icon } from '../../shared/icons.js';
+import { sourceUrl } from '../../shared/config.js';
 import { strings } from './strings.js';
 import { PRESETS, buildShape, cleanProfile, regularPolygon, TAU, wrap, dot, sub, add, mul, dist } from './shape.js';
 import * as E from './edit.js';
@@ -202,6 +203,7 @@ const ICONS = {
   draw: '<path d="M4 19L9 6l6 8 5-9"/><path d="M4 19h.01M9 6h.01M15 14h.01M20 5h.01" stroke-width="4" stroke-linecap="round"/>',
   erase: '<path d="M9 20h11M4 15l8-9 7 6-7 8H8z"/>',
   fill: '<path d="M3 3h18v18H3z"/><path d="M3 12h9l4-9M12 12l4 9M12 12l9-2" stroke-dasharray="2 2"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
   undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
   redo: '<path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/>',
@@ -293,32 +295,34 @@ const penBack = ctxBtn('undo', T('ctxcap.back'), T('draw.back'), 'Backspace', ()
 const penCancel = ctxBtn('trash', T('ctxcap.cancel'), T('draw.cancel'), 'Escape', () => cancelDraw());
 const penBar = h('div', { class: 'lp-pen', role: 'toolbar', 'aria-label': T('draw.bar'), hidden: true },
   h('span', { class: 'lp-pen-info' }, T('draw.barInfo')), penFinish, penBack, penCancel);
+// What a tool does: folded away under its settings, open where it has none.
+const toolHelp = (k) => h('details', { class: 'lp-tool-help' }, h('summary', {}, T('howItWorks')), h('p', { class: 'lp-help' }, T(`help.${k}`)));
 const makesField = () => keep(segField(T('makes'), [[false, T('makes.glass')], [true, T('makes.hole')]], () => settings.hole, (v) => setHole(v)));
 const toolOpts = {
-  select: h('div', {}, h('p', { class: 'lp-help' }, T('help.select'))),
-  cut: h('div', {}, h('p', { class: 'lp-help' }, T('help.cut'))),
-  draw: h('div', {}, h('p', { class: 'lp-help' }, T('help.draw')),
+  select: h('div', {}, toolHelp('select')),
+  cut: h('div', {}, toolHelp('cut')),
+  draw: h('div', {}, toolHelp('draw'),
     makesField(),
     h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
   stamp: h('div', {},
-    h('p', { class: 'lp-help' }, T('help.stamp')),
+    toolHelp('stamp'),
     makesField(),
     keep(segField(T('sides'), Array.from({ length: 10 }, (_, i) => [i + 3, String(i + 3)]), () => settings.stamp.sides, (v) => { settings.stamp.sides = v; save(); centreOverlay(); })),
     keep(sliderField(T('width'), () => settings.stamp.width, (v) => { settings.stamp.width = v; save(); }, { min: 8, max: 400 })),
     keep(sliderField(T('turnBy'), () => settings.stamp.turn, (v) => { settings.stamp.turn = v; save(); }, { min: -180, max: 180, step: 5 })),
     keep(checkField(T('follow'), () => settings.stamp.follow, (v) => { settings.stamp.follow = v; save(); }))),
-  fill: h('div', {}, h('p', { class: 'lp-help' }, T('help.fill')),
+  fill: h('div', {}, toolHelp('fill'),
     keep(segField(T('fill.by'), [['count', T('fill.byCount')], ['size', T('fill.bySize')], ['flat', T('fill.byFlat')]], () => settings.fill.by, (v) => { settings.fill.by = v; save(); refreshFields(); fillPreviewKey = ''; })),
     fillCountField,
     fillSizeField),
   sculpt: h('div', {},
-    h('p', { class: 'lp-help' }, T('help.sculpt')),
+    toolHelp('sculpt'),
     keep(segField(T('sculpt.mode'), SCULPT_MODES.map((k) => [k, T(`sculpt.${k}`)]), () => settings.sculpt.mode, (v) => { settings.sculpt.mode = v; save(); })),
     keep(sliderField(T('sculpt.radius'), () => settings.sculpt.radius, (v) => { settings.sculpt.radius = v; save(); }, { min: 10, max: 400, step: 5 })),
     keep(sliderField(T('sculpt.strength'), () => settings.sculpt.strength, (v) => { settings.sculpt.strength = v; save(); }, { min: 0.2, max: 20, step: 0.2 })),
     h('div', { class: 'lp-buttons' }, btn(T('sculpt.flatten'), () => flattenSculpt()))),
   erase: h('div', {},
-    h('p', { class: 'lp-help' }, T('help.erase')),
+    toolHelp('erase'),
     keep(sliderField(T('eraseSize'), () => settings.erase.radius, (v) => { settings.erase.radius = v; save(); }, { min: 2, max: 100, step: 1 }))),
 };
 const toolTitle = h('h2', { class: 'lp-h2 lp-tool-title' });
@@ -358,7 +362,9 @@ function openPop(k) {
   popTool = k;
   popHome = el.nextSibling;
   popTitle.textContent = T(`tool.${k}`);
-  pop.classList.toggle('lp-pop-plain', !el.querySelector('input, button'));
+  const plain = !el.querySelector('input, button');
+  pop.classList.toggle('lp-pop-plain', plain);
+  if (plain) el.querySelector('details').open = true;
   el.hidden = false;
   popBody.append(el);
   pop.hidden = false;
@@ -534,38 +540,97 @@ tablist.addEventListener('keydown', (e) => {
 
 // Keyboard shortcuts, listed in a dialog (? opens it).
 const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'band', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
+// On wide screens the page fills the window, so the footer's text and
+// source link are here instead.
+const keysFoot = h('div', { class: 'sheet-foot lp-keys-foot' },
+  h('p', {}, t('footer.text')),
+  h('p', {}, h('a', { href: sourceUrl(SOURCE_PATH), rel: 'noreferrer' }, icon('source'), t('footer.source'))));
 const keysDialog = h('dialog', { class: 'dialog lp-keys', 'aria-labelledby': 'lp-keys-title' },
   h('h2', { class: 'dialog-title', id: 'lp-keys-title' }, T('keys.title')),
+  h('p', { class: 'lp-help lp-keys-intro' }, T('intro')),
   h('dl', { class: 'lp-keys-list' }, KEYS.flatMap((k) => [h('dt', {}, T(`kk.${k}`)), h('dd', {}, T(`kd.${k}`))])),
-  h('div', { class: 'dialog-actions' }, h('span', { class: 'dialog-spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: () => keysDialog.close() }, T('keys.close'))));
+  h('div', { class: 'dialog-actions' }, h('span', { class: 'dialog-spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: () => keysDialog.close() }, T('keys.close'))),
+  keysFoot);
 document.body.append(keysDialog);
 const keysBtn = h('button', { type: 'button', class: 'btn lp-keys-btn', 'aria-keyshortcuts': '?', onclick: () => keysDialog.showModal() }, ico('keys'), T('keys.open'));
 
 const introEl = h('p', { class: 'lp-help lp-intro' }, T('intro'));
 const side = h('div', { class: 'lp-side' });
 const settingsEl = h('section', { class: 'lp-settings', 'aria-label': T('tabs') }, tablist, tabPanels);
-const stage = h('section', { class: 'lp-stage', 'aria-label': T('view') },
-  h('div', { class: 'lp-canvas-wrap' }, canvas, ctxBar, penBar), viewHelp);
+const canvasWrap = h('div', { class: 'lp-canvas-wrap' }, canvas, ctxBar, penBar);
+const stage = h('section', { class: 'lp-stage', 'aria-label': T('view') }, canvasWrap, viewHelp);
 main.classList.add('lp-main');
 main.append(h('h1', { class: 'tool-title' }, name), status, h('div', { class: 'lp' }, side, stage), printArea);
 
+// Wide screens: the lamp fills the window, as in a design app. The tools
+// run down the left, a bar along the top has the state, undo and the
+// settings, and settings float over the lamp: the tool's on the left, the
+// panels, shape and pattern on the right (opened from the top bar).
+const toolBox = h('section', { class: 'lp-float lp-float-tool', 'aria-label': T('toolSettings') });
+const boxBtns = tabs.map(([k], i) => h('button', {
+  type: 'button', class: 'lp-top-btn', 'aria-expanded': 'false', 'aria-controls': 'lp-panel-box',
+  onclick: () => togglePanel(i),
+}, T(`tab.${k}`)));
+const helpBtn = h('button', { type: 'button', class: 'lp-top-btn', 'aria-keyshortcuts': '?', 'aria-haspopup': 'dialog', onclick: () => keysDialog.showModal() }, T('help'));
+const panelClose = h('button', { type: 'button', class: 'lp-pop-close lp-float-close', 'aria-label': T('closeSettings'), onclick: () => togglePanel(-1, true) }, ico('close'));
+const panelTitle = h('h2', { class: 'lp-h2 lp-float-title', id: 'lp-panel-title' });
+const panelBox = h('section', { class: 'lp-float lp-float-panel', id: 'lp-panel-box', 'aria-labelledby': 'lp-panel-title', hidden: true });
+const topBar = h('div', { class: 'lp-top' });
+let panelOpen = false;
+function togglePanel(i, refocus = false, focus = true) {
+  const open = i >= 0 && !(panelOpen && currentTab === i);
+  panelOpen = open;
+  panelBox.hidden = !open;
+  if (open) { showTab(i); panelTitle.textContent = T(`tab.${tabs[i][0]}`); }
+  boxBtns.forEach((b, k) => b.setAttribute('aria-expanded', String(open && k === currentTab)));
+  // The box's own tabs are hidden here (the top bar has them): focus goes to its panel.
+  if (open && focus) tabPanels[currentTab].focus();
+  else if (refocus) boxBtns[currentTab].focus();
+  setInsets();
+}
+panelBox.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); togglePanel(-1, true); } });
+
 // Phones: the tools sit in a row at the bottom and everything else goes in the
-// options sheet; on wider screens it's all in the side panel.
+// options sheet.
 const narrow = matchMedia('(max-width: 719px)');
 function arrange() {
   if (narrow.matches) {
+    panelOpen = false;
+    toolbar.append(undoBtn, redoBtn, moreBtn);
+    main.insertBefore(status, main.querySelector('.lp'));
     optSheet.body.prepend(toolPanel, settingsEl, keysBtn, introEl);
     main.insertBefore(toolbar, printArea);
     main.insertBefore(pop, toolbar);
+    for (const el of [topBar, toolBox, panelBox]) el.remove();
   } else {
     closePop();
     pop.remove();
     optSheet.close();
-    side.append(toolbar, toolPanel, settingsEl, keysBtn, introEl);
+    moreBtn.remove();
+    topBar.replaceChildren(status, h('span', { class: 'lp-top-gap' }), undoBtn, redoBtn, h('span', { class: 'lp-top-sep', 'aria-hidden': 'true' }), ...boxBtns, helpBtn);
+    toolBox.replaceChildren(toolPanel);
+    panelBox.replaceChildren(h('div', { class: 'lp-float-head' }, panelTitle, panelClose), settingsEl);
+    panelBox.hidden = !panelOpen;
+    // Tab order: the bar, the tools and their settings, the lamp, then the panel.
+    canvasWrap.prepend(topBar, toolbar, toolBox);
+    canvasWrap.append(panelBox);
   }
 }
-narrow.addEventListener('change', arrange);
+narrow.addEventListener('change', () => { arrange(); setInsets(); });
+const helpText = () => { viewHelp.textContent = T(narrow.matches ? 'viewHelp' : 'viewHelpWide'); };
+narrow.addEventListener('change', helpText);
+helpText();
 arrange();
+// The lamp centres between the tool settings and the panel box.
+function setInsets() {
+  if (narrow.matches) { view.setInsets(0, 0); return; }
+  const w = canvas.getBoundingClientRect(), right = (el) => (el.isConnected && !el.hidden ? el.getBoundingClientRect() : null);
+  const tb = right(toolBox), pb = right(panelBox);
+  view.setInsets(tb ? tb.right - w.left : 0, pb ? w.right - pb.left : 0);
+}
+new ResizeObserver(setInsets).observe(canvas);
+// The panels open at the start where there's room for them beside the lamp.
+if (!narrow.matches && matchMedia('(min-width: 1200px)').matches) togglePanel(0, false, false);
 
 
 // Design changes --------------------------------------------------------
