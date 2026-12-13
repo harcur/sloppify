@@ -2,158 +2,216 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A piece holder (jig) to 3D print: the pieces sit on it in their places
- * while they're tacked together at the nodes.
+ * A piece holder (jig) to 3D print: the pieces lie in it, outside face
+ * down, in their places while they're tacked together from the inside at
+ * the nodes. Holding the outside face means the outside of the lamp comes
+ * out even when the glass varies in thickness.
  *
- * Under every seam runs a rib. Its top follows the inside face of the glass
- * on each side, so the edges of both pieces rest on it, and a low ridge
- * down its middle sits in the gap between them, so they can't slide. A seam
- * with glass on one side only (a rim, or beside a hole) has a lip on the
- * other side instead, as high as the glass, for the edge to sit against.
+ * Along every line runs a rib outside the glass, built as one piece from
+ * node to node where lines meet, so a curve is one smooth rib. A rib is a
+ * base, kept an air gap clear of the glass all along, and on it a strip
+ * that the glass rests on: its top follows the outside face of the glass
+ * on each side, with a low ridge in the gap between the pieces so they
+ * can't slide. A line with glass on one side only (a rim, or beside a
+ * hole) has a lip on the open side for the edge to sit against.
  *
- * Where three or more lines meet, the solder is tacked, and plastic melts
- * far below what glass takes: there the rib tops are cut away, in a radius
- * round the node, to a depth that leaves an air gap under the glass,
- * ramping back up at 45° (so nothing overhangs when it's printed). A post
- * under each such node, as high as the cut, ties its ribs together.
+ * Plastic melts far below what tacking takes, so the strip stops short of
+ * every node where three or more lines meet: there only the base is left,
+ * an air gap from the glass, and a round boss, as clear, joins the ribs.
  *
- * Coordinates are the lamp's (mm, y up). No DOM access, so it runs under
- * Node.
+ * Every rib, strip and boss is a closed solid; where they meet they
+ * overlap, which slicers join. Coordinates are the lamp's (mm, y up). No
+ * DOM access, so it runs under Node.
  */
 
 import { sub, dot, cross, norm, add, mul } from './shape.js';
 import { triangulate, glassFaces } from './render.js';
 
-export const JIG_DEFAULTS = { width: 6, depth: 14, clear: 9, gap: 4, ridge: true };
+export const JIG_DEFAULTS = { width: 6, depth: 10, clear: 9, gap: 3, ridge: true };
 
 /**
  * mesh: { verts, faces }; pieces: the pattern's pieces (insets per edge);
  * glass: { thickness, gap, ref }; opts: { width, depth, clear, gap, ridge }
- * (rib width and depth below the glass, the radius cleared round each node
- * and how far below the glass, and the locating ridge); parts: how many
- * slices round the axis, part: which (0 based) to keep, or -1 for all.
- * Returns triangles [[a, b, c], ...], each counter-clockwise seen from
- * outside the solid.
+ * (rib width, and how far it stands out from the glass; the radius kept
+ * clear round each node, and the air gap there; the locating ridge);
+ * parts: how many slices round the axis, part: which (0 based) to keep, or
+ * -1 for all. Returns triangles [[a, b, c], ...], each counter-clockwise
+ * seen from outside its solid.
  */
 export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
   const o = { ...JIG_DEFAULTS, ...opts };
   const V = mesh.verts, X = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
-  const [lo] = glassFaces(glass), t = glass.thickness || 0.5;
+  const [, hi] = glassFaces(glass), t = glass.thickness || 0.5, hw = o.width / 2;
   const tris = [];
-  // A triangle, turned to face the way given.
-  const tri = (a, b, c, out) => {
-    const n = cross(sub(b, a), sub(c, a));
-    if (dot(n, n) < 1e-14) return;
-    tris.push(dot(n, out) >= 0 ? [a, b, c] : [a, c, b]);
+  // One closed solid, its triangles all turned the same way; turned
+  // outwards if they came out inwards (its volume is then negative).
+  const solid = (list) => {
+    let v = 0;
+    for (const [a, b, c] of list) v += dot(a, cross(b, c));
+    for (const T of list) tris.push(v < 0 ? [T[0], T[2], T[1]] : T);
   };
-  // Which slice round the axis a point is in.
   const slice = (p) => {
     const a = (((Math.atan2(p[2], p[0]) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / ((2 * Math.PI) / parts);
     return Math.floor(a + 1e-6) % parts;
   };
   const keep = (p) => part < 0 || parts <= 1 || slice(p) === part;
+  // The outside face of a piece as a plane, and a plane's height over the
+  // point p, measured along m.
+  const plane = (f, inset) => ({ n: f.n, k: dot(f.n, f.c) + hi, inset });
+  const zOf = (pl, p, m) => (pl.k - dot(pl.n, p)) / dot(pl.n, m);
 
-  // Seams: their ends, the pieces either side (and how far each is cut
-  // back there), and each node's lines and normal.
-  const seams = new Map(), deg = new Map(), vn = new Map();
+  // Lines: their ends and the pieces either side; and round each node, its
+  // lines, pieces and normal.
+  const seams = new Map(), lines = new Map(), around = new Map(), vn = new Map();
   mesh.faces.forEach((f, fi) => f.v.forEach((a, k) => {
     const b = f.v[(k + 1) % f.v.length], key = a < b ? `${a},${b}` : `${b},${a}`;
-    if (!seams.has(key)) { seams.set(key, { a: Math.min(a, b), b: Math.max(a, b), side: [] }); deg.set(a, (deg.get(a) || 0) + 1); deg.set(b, (deg.get(b) || 0) + 1); }
+    if (!seams.has(key)) {
+      const s = { a, b, side: [] };
+      seams.set(key, s);
+      for (const v of [a, b]) { if (!lines.has(v)) lines.set(v, []); lines.get(v).push(s); }
+    }
     seams.get(key).side.push({ f, inset: pieces[fi]?.insets?.[k] ?? (glass.gap || 0) / 2 });
+    if (!around.has(a)) around.set(a, []);
+    around.get(a).push(plane(f, 0));
     vn.set(a, add(vn.get(a) || [0, 0, 0], f.n));
   }));
-  const junction = (i) => (deg.get(i) || 0) >= 3;
-  // How far below the glass the rib top is cut, s mm from a node.
-  const drop = (s) => (s < o.clear ? o.gap : s < o.clear + o.gap ? o.gap - (s - o.clear) : 0);
+  const junction = (v) => (lines.get(v)?.length || 0) >= 3;
 
-  for (const S of seams.values()) {
-    const A = X(S.a), B = X(S.b), dv = sub(B, A), len = Math.hypot(...dv);
-    if (len < 1e-6 || !keep(add(A, mul(dv, 0.5)))) continue;
-    const d = mul(dv, 1 / len);
-    let m = S.side.reduce((q, s) => add(q, s.f.n), [0, 0, 0]);
-    m = norm(sub(m, mul(d, dot(m, d))));
-    const sd = norm(cross(d, m));
-    // The inside face of the glass each side: a plane (n, its offset).
-    const planes = [-1, 1].map((g) => {
-      const s = S.side.find((q) => g * dot(sub(q.f.c, A), sd) > 0);
-      return s ? { n: s.f.n, k: dot(s.f.n, s.f.c) + lo, inset: s.inset } : null;
+  // Chains: lines joined end to end through nodes on just two lines (a
+  // curve, or a straight run), from a junction (or rim corner) to the next.
+  const used = new Set(), chains = [];
+  const walk = (v0, s0) => {
+    const nodes = [v0], segs = [];
+    let v = v0, s = s0;
+    for (;;) {
+      used.add(s);
+      segs.push(s);
+      v = s.a === v ? s.b : s.a;
+      nodes.push(v);
+      const L = lines.get(v);
+      if (v === v0 || L.length !== 2) break;
+      const next = L[0] === s ? L[1] : L[0];
+      if (used.has(next)) break;
+      s = next;
+    }
+    chains.push({ nodes, segs });
+  };
+  for (const [v, L] of lines) if (L.length !== 2) for (const s of L) if (!used.has(s)) walk(v, s);
+  for (const s of seams.values()) if (!used.has(s)) walk(s.a, s);
+
+  for (const ch of chains) {
+    const P = ch.nodes.map(X);
+    // Each line along the chain, in its direction: across it (side), its
+    // normal (m), and the outside face of the glass either side.
+    const seg = ch.segs.map((S, j) => {
+      const A = P[j], B = P[j + 1], dv = sub(B, A), len = Math.hypot(...dv);
+      const d = len > 1e-9 ? mul(dv, 1 / len) : [1, 0, 0];
+      let m = S.side.reduce((q, x) => add(q, x.f.n), [0, 0, 0]);
+      m = norm(sub(m, mul(d, dot(m, d))));
+      const side = norm(cross(d, m));
+      const pick = (g) => { const x = S.side.find((q) => g * dot(sub(q.f.c, A), side) > 0); return x ? plane(x.f, x.inset) : null; };
+      return { A, d, len, m, side, L: pick(-1), R: pick(1) };
     });
-    const only = planes[0] || planes[1];
-    // Height of a plane over the point at x across, s along, measured up m.
-    const z = (pl, s, x) => { const base = add(add(A, mul(d, s)), mul(sd, x)); return (pl.k - dot(pl.n, base)) / dot(pl.n, m); };
-    const hw = o.width / 2;
-    // The ridge: most of the gap between the two pieces at their inside faces.
-    const gapHere = planes[0] && planes[1] ? planes[0].inset + planes[1].inset : 0;
-    const rw = o.ridge && gapHere > 0.5 ? Math.min(0.8 * gapHere, hw) / 2 : 0;
-    const ends = [junction(S.a), junction(S.b)];
-    const cut = (s) => Math.min(o.depth - 3, Math.max(ends[0] ? drop(s) : 0, ends[1] ? drop(len - s) : 0));
-    // Stations along the seam: its ends and where the cuts change.
-    const st = new Set([0, len]);
-    for (const r of [o.clear, o.clear + o.gap]) { st.add(r); st.add(len - r); }
-    const S0 = [...st].filter((s) => s >= 0 && s <= len).sort((p, q) => p - q).filter((s, i, a) => i === 0 || s - a[i - 1] > 1e-3);
-    // Each station's outline across the rib, in (x across, z up), going
-    // round counter-clockwise: bottom, then up one side, over, and down.
-    const profile = (s) => {
-      const c = cut(s), ridgeOn = rw > 0 && c === 0;
-      const glassAt = (g, x) => {
-        const pl = planes[g < 0 ? 0 : 1];
-        // No glass this side: a lip as high as the glass's outside face.
-        return pl ? z(pl, s, x) : z(only, s, x) + t;
-      };
-      const side = (g, x) => glassAt(g, x) - c;
-      const zl = side(-1, -hw), zr = side(1, hw), top0 = Math.max(side(-1, -rw), side(1, rw));
-      // The bottom stays put where the top is cut.
-      const bottom = Math.min(glassAt(-1, -hw), glassAt(1, hw), glassAt(-1, 0), glassAt(1, 0)) - o.depth;
-      const ridgeTop = ridgeOn ? top0 + Math.min(t * 0.6, 2) : top0;
-      // With no ridge, a plain roof; with one, the ridge (flat where the top
-      // is cut, so every outline has the same points).
-      if (!rw) return [[-hw, bottom], [hw, bottom], [hw, zr], [0, Math.max(side(-1, 0), side(1, 0))], [-hw, zl]];
-      return [[-hw, bottom], [hw, bottom], [hw, zr], [rw, side(1, rw)], [rw, ridgeTop], [-rw, ridgeTop], [-rw, side(-1, -rw)], [-hw, zl]];
+    const total = seg.reduce((q, g) => q + g.len, 0);
+    if (total < 1e-6 || !keep(P[Math.floor(P.length / 2)])) continue;
+    const two = seg.every((g) => g.L && g.R);
+    const gapMin = two ? Math.min(...seg.map((g) => g.L.inset + g.R.inset)) : 0;
+    const rw = o.ridge && gapMin > 0.5 ? Math.min(0.8 * gapMin, hw) / 2 : 0, rh = Math.min(0.6 * t, 2);
+
+    // Stations: every node along the chain (mitred between its lines), and
+    // where the strip starts and stops, clear of the junctions at its ends.
+    const node = (j) => {
+      const g0 = seg[Math.max(0, j - 1)], g1 = seg[Math.min(seg.length - 1, j)];
+      const d = norm(add(g0.d, g1.d)), m = norm(sub(add(g0.m, g1.m), mul(d, dot(add(g0.m, g1.m), d))));
+      const side = norm(cross(d, m)), miter = 1 / Math.max(0.5, dot(side, g1.side));
+      const end = (j === 0 || j === P.length - 1) && junction(ch.nodes[j]);
+      return { p: P[j], m, side, miter, L: [g0.L, g1.L].filter(Boolean), R: [g0.R, g1.R].filter(Boolean), more: end ? around.get(ch.nodes[j]) || [] : [] };
     };
-    const ring = (s) => profile(s).map(([x, h]) => add(add(add(A, mul(d, s)), mul(sd, x)), mul(m, h)));
-    const P = S0.map(profile), R = S0.map(ring), n = P[0].length;
-    // The walls, station to station.
-    for (let k = 0; k + 1 < R.length; k++) {
-      for (let i = 0; i < n; i++) {
-        // Outward: across the outline's edge here, taken from both ends
-        // (one may be a point, where the ridge stops).
-        const j = (i + 1) % n, e = [P[k][j][0] - P[k][i][0] + P[k + 1][j][0] - P[k + 1][i][0], P[k][j][1] - P[k][i][1] + P[k + 1][j][1] - P[k + 1][i][1]];
-        const out = add(mul(sd, e[1]), mul(m, -e[0]));
-        tri(R[k][i], R[k][j], R[k + 1][j], out);
-        tri(R[k][i], R[k + 1][j], R[k + 1][i], out);
-      }
+    const inside = (g, s) => ({ p: add(g.A, mul(g.d, s)), m: g.m, side: g.side, miter: 1, L: g.L ? [g.L] : [], R: g.R ? [g.R] : [], more: [] });
+    const st = [];
+    let s0 = junction(ch.nodes[0]) ? o.clear : 0, s1 = junction(ch.nodes[P.length - 1]) ? total - o.clear : total;
+    if (s1 - s0 < 2) s0 = s1 = -1;
+    let acc = 0;
+    for (let j = 0; j < seg.length; j++) {
+      st.push({ s: acc, ...node(j) });
+      for (const c of [s0, s1]) if (c > acc + 0.05 && c < acc + seg[j].len - 0.05) st.push({ s: c, ...inside(seg[j], c - acc) });
+      acc += seg[j].len;
     }
-    // The two ends.
-    for (const [k, out] of [[0, mul(d, -1)], [R.length - 1, d]]) {
-      for (const [a, b, c] of triangulate(P[k])) tri(R[k][a], R[k][b], R[k][c], out);
-    }
+    st.push({ s: total, ...node(P.length - 1) });
+
+    // The glass's outside face either side, x mm across; with no glass on a
+    // side, a lip the glass's thickness further in.
+    const face = (S, list, other, x) => {
+      const p = add(S.p, mul(S.side, x * S.miter));
+      if (list.length) return Math.max(...list.map((pl) => zOf(pl, p, S.m)));
+      return Math.max(...other.map((pl) => zOf(pl, p, S.m))) - t;
+    };
+    const gl = (S, x) => face(S, S.L, S.R, x), gr = (S, x) => face(S, S.R, S.L, x);
+    const levels = (S) => {
+      const at = [gl(S, -hw), gl(S, 0), gr(S, 0), gr(S, hw), ...S.more.flatMap((pl) => [-hw, 0, hw].map((x) => zOf(pl, add(S.p, mul(S.side, x * S.miter)), S.m)))];
+      const bottom = Math.max(...at) + o.gap;
+      return { bottom, top: Math.max(bottom + 2, Math.max(gl(S, 0), gr(S, 0)) + o.depth) };
+    };
+    // Outlines across the rib (x across, z out from the glass), counter-
+    // clockwise.
+    const baseOf = (S) => { const { bottom, top } = levels(S); return [[-hw, bottom], [hw, bottom], [hw, top], [-hw, top]]; };
+    const stripOf = (S) => {
+      const zc = levels(S).bottom + 0.5;
+      if (!rw) return [[-hw, gl(S, -hw)], [0, Math.max(gl(S, 0), gr(S, 0))], [hw, gr(S, hw)], [hw, zc], [-hw, zc]];
+      const zr = Math.min(gl(S, -rw), gr(S, rw)) - rh;
+      return [[-hw, gl(S, -hw)], [-rw, gl(S, -rw)], [-rw, zr], [rw, zr], [rw, gr(S, rw)], [hw, gr(S, hw)], [hw, zc], [-hw, zc]];
+    };
+    extrude(st, baseOf);
+    if (s0 >= 0) extrude(st.filter((S) => S.s >= s0 - 1e-6 && S.s <= s1 + 1e-6), stripOf);
   }
 
-  // A post under every node where lines meet, up to the cut.
-  for (const [i, nsum] of vn) {
-    if (!junction(i) || !keep(X(i))) continue;
-    const m = norm(nsum), u = norm(cross(m, Math.abs(m[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(m, u), K = 8, r = (o.width / 2) * 1.15;
-    const c = X(i), top = add(c, mul(m, lo - o.gap)), bot = add(c, mul(m, lo - o.depth - 1));
-    const pt = (base, k) => add(base, add(mul(u, r * Math.cos((k / K) * 2 * Math.PI)), mul(w, r * Math.sin((k / K) * 2 * Math.PI))));
-    for (let k = 0; k < K; k++) {
-      const a0 = pt(bot, k), a1 = pt(bot, k + 1), b0 = pt(top, k), b1 = pt(top, k + 1), out = sub(add(a0, a1), mul(bot, 2));
-      tri(a0, a1, b1, out); tri(a0, b1, b0, out);
-      tri(top, b0, b1, m); tri(bot, a1, a0, mul(m, -1));
+  // Lofts an outline along stations into a closed solid.
+  function extrude(st, outline) {
+    if (st.length < 2) return;
+    const O = st.map(outline), n = O[0].length;
+    const R = st.map((S, k) => O[k].map(([x, z]) => add(add(S.p, mul(S.side, x * S.miter)), mul(S.m, z))));
+    const list = [];
+    for (let k = 0; k + 1 < R.length; k++) for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      list.push([R[k][j], R[k][i], R[k + 1][i]], [R[k][j], R[k + 1][i], R[k + 1][j]]);
     }
+    const last = R.length - 1;
+    for (const [a, b, c] of triangulate(O[0])) list.push([R[0][a], R[0][b], R[0][c]]);
+    for (const [a, b, c] of triangulate(O[last])) list.push([R[last][a], R[last][c], R[last][b]]);
+    solid(list);
+  }
+
+  // A boss at every junction, an air gap clear of the glass, joining the
+  // ribs that meet there.
+  for (const [v, nsum] of vn) {
+    if (!junction(v) || !keep(X(v))) continue;
+    const m = norm(nsum), u = norm(cross(m, Math.abs(m[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(m, u), K = 12, r = hw * 1.4, c = X(v);
+    const ring = Array.from({ length: K }, (_, k) => add(c, add(mul(u, r * Math.cos((k / K) * 2 * Math.PI)), mul(w, r * Math.sin((k / K) * 2 * Math.PI)))));
+    const planes = around.get(v) || [];
+    const bottom = Math.max(...[c, ...ring].flatMap((p) => planes.map((pl) => zOf(pl, p, m)))) + o.gap;
+    const top = Math.max(bottom + 2, Math.max(...planes.map((pl) => zOf(pl, c, m))) + o.depth);
+    const lo = ring.map((p) => add(p, mul(m, bottom))), up = ring.map((p) => add(p, mul(m, top)));
+    const cb = add(c, mul(m, bottom)), ct = add(c, mul(m, top)), list = [];
+    for (let k = 0; k < K; k++) {
+      const j = (k + 1) % K;
+      list.push([lo[k], lo[j], up[j]], [lo[k], up[j], up[k]], [ct, up[k], up[j]], [cb, lo[j], lo[k]]);
+    }
+    solid(list);
   }
   return tris;
 }
 
 /**
- * Binary STL of triangles, in millimetres, stood up for printing: the
- * lamp's up becomes Z, and it sits on Z = 0. Counter-clockwise triangles
- * seen from outside, as STL wants.
+ * Binary STL of triangles, in millimetres, laid for printing as a bowl:
+ * the lamp upside down (its top on the bed, Z = 0), so the pieces are laid
+ * in from above. Counter-clockwise triangles seen from outside, as STL
+ * wants.
  */
 export function stl(tris) {
-  // (x, y, z) → (x, −z, y): a turn, so outsides stay outside.
-  const T = (p) => [p[0], -p[2], p[1]];
+  // (x, y, z) → (x, z, −y): a turn, so outsides stay outside.
+  const T = (p) => [p[0], p[2], -p[1]];
   let minZ = Infinity;
-  for (const t of tris) for (const p of t) minZ = Math.min(minZ, p[1]);
+  for (const t of tris) for (const p of t) minZ = Math.min(minZ, -p[1]);
   const buf = new ArrayBuffer(84 + 50 * tris.length), dv = new DataView(buf);
   const head = 'sloppify lamp panels piece holder, mm';
   for (let i = 0; i < head.length; i++) dv.setUint8(i, head.charCodeAt(i));

@@ -31,7 +31,12 @@ export const PALETTE = [
   ['smoke', '#77766f'],
 ];
 const IDS = new Set(PALETTE.map(([id]) => id));
-export const hexOf = (id) => PALETTE.find((p) => p[0] === id)?.[1] ?? null;
+// A colour is a palette id, or any colour picked, as '#rrggbb'.
+const HEX = /^#[0-9a-f]{6}$/;
+export const isColour = (c) => IDS.has(c) || (typeof c === 'string' && HEX.test(c));
+export const hexOf = (id) => (HEX.test(id) ? id : PALETTE.find((p) => p[0] === id)?.[1] ?? null);
+// Order for listing: the palette's, then colours picked, by their code.
+export const colourRank = (id) => { const i = PALETTE.findIndex(([p]) => p === id); return i >= 0 ? i : HEX.test(id) ? PALETTE.length + parseInt(id.slice(1), 16) / 2 ** 24 : -1; };
 
 /** Face index (in faces(net)) → colour id. Holes have none. */
 export function tintFaces(net, shape, tints) {
@@ -83,6 +88,6 @@ export function carryTints(a, b, shape, tints) {
 export function cleanTints(src) {
   if (!Array.isArray(src)) return [];
   const num = (v) => typeof v === 'number' && Number.isFinite(v);
-  return src.filter((q) => Array.isArray(q) && num(q[0]) && num(q[1]) && IDS.has(q[2])).map(([th, t, c]) => ({ th, t: Math.min(1, Math.max(0, t)), c }));
+  return src.filter((q) => Array.isArray(q) && num(q[0]) && num(q[1]) && isColour(q[2])).map(([th, t, c]) => ({ th, t: Math.min(1, Math.max(0, t)), c }));
 }
 export const compactTints = (tints) => (tints || []).map((q) => [Math.round(q.th * 1e6) / 1e6, Math.round(q.t * 1e6) / 1e6, q.c]);
