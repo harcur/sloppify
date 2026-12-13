@@ -256,6 +256,24 @@ test('a piece can be filled with a number of smaller pieces', async ({ page }) =
   expect([12, 24]).toContain(await pieces(page) - n);
 });
 
+test('big pieces that can\'t be flat split until they are', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  await openOptions(page);
+  const size = page.getByRole('spinbutton', { name: 'Piece size (mm)' });
+  await size.fill('150');
+  await size.press('Tab');
+  // Rows this big on a dome: some can't be flat.
+  await page.getByRole('button', { name: 'Rows' }).click();
+  r = await ready(page, r);
+  const check = async () => Number((await status(page).textContent()).match(/(\d+) to check/)[1]);
+  const before = await check();
+  expect(before).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Split pieces until flat' }).click();
+  await ready(page, r);
+  expect(await check()).toBeLessThan(before);
+});
+
 test('stamping a hole leaves no glass there', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);

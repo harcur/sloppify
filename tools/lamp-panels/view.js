@@ -16,6 +16,9 @@ export function createView(canvas) {
   // lines drawn on it as wires (for sculpting, where pieces would hide the
   // bumps being made).
   let bare = false, wires = null;
+  // Ghost: the bare surface, faint, over the pieces, so the shape being
+  // drawn on shows where flat glass can't follow it.
+  let ghost = true, ghostCells = null;
   // A selection box being dragged, in client coordinates.
   let band = null;
   let frame = 0, W = 1, H = 1, dpr = 1;
@@ -25,7 +28,7 @@ export function createView(canvas) {
     const v = (n) => cs.getPropertyValue(n).trim();
     colors = {
       glass: v('--lp-glass'), back: v('--lp-back'), stamp: v('--lp-stamp'), lead: v('--lp-lead'),
-      warn: v('--danger'), sel: v('--tool'), line: v('--lp-wire'), text: v('--text'), bg: v('--lp-bg'), gap: v('--lp-gap'),
+      warn: v('--danger'), sel: v('--tool'), line: v('--lp-wire'), text: v('--text'), bg: v('--lp-bg'), gap: v('--lp-gap'), ghost: v('--lp-ghost'),
     };
   };
 
@@ -51,6 +54,7 @@ export function createView(canvas) {
       T.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)], [id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
     }
     surf = { P, T, nu, nv };
+    ghostCells = null;
   }
 
   function pick(sx, sy) {
@@ -85,7 +89,11 @@ export function createView(canvas) {
       const n = f.n, pts = f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]);
       // The panel surface itself is watertight, so the lead behind the gaps sits there.
       const group = { i, face: f, c: pts.reduce((a, p) => add(a, mul(p, 1 / pts.length)), [0, 0, 0]) };
-      out.push({ ...group, part: 'gap', order: 0, pts, n });
+      // The lead outline in the plane of the glass's inner face, so the
+      // amber shows the gap round the glass, not how far the shape curves
+      // away from flat glass (the ghost shows that).
+      const flat = s ? pts.map((p) => sub(p, mul(n, dot(sub(p, s.lo[0]), n)))) : pts;
+      out.push({ ...group, part: 'gap', order: 0, pts: flat, n });
       if (!s) return;
       const k = s.lo.length;
       for (let e = 0; e < k; e++) {
@@ -105,7 +113,13 @@ export function createView(canvas) {
     const faceZ = new Map();
     for (const o of list) if (o.part === 'gap') faceZ.set(o.i, o.z);
     list = list.filter((o) => o.part === 'gap' || o.front);
-    list.sort((a, b) => faceZ.get(b.i) - faceZ.get(a.i) || a.i - b.i || a.order - b.order);
+    // Pieces facing away first; then, of those facing the camera, every gap
+    // before any glass: seen at a slant, the lead outline of a piece stands
+    // a little proud of its neighbour's flat glass, and drawn after it, it
+    // painted over the glass as a wide amber wedge.
+    const facing = (o) => dot(o.face.n, sub(B.eye, o.c)) > 0;
+    const pass = (o) => (!facing(o) ? 0 : o.part === 'gap' ? 1 : 2);
+    list.sort((a, b) => pass(a) - pass(b) || faceZ.get(b.i) - faceZ.get(a.i) || a.i - b.i || a.order - b.order);
     for (const o of list) {
       ctx.beginPath();
       o.sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
@@ -179,6 +193,7 @@ export function createView(canvas) {
     if (mesh?.solids && !bare) drawLabels(drawSolid(list, light).filter((o) => o.part === 'cap' && dot(o.n, o.face.n) > 0));
     else drawFlat(list);
     if (bare && wires) drawWires();
+    if (ghost && !bare && mesh) drawGhost(light);
     drawTop();
   }
 
@@ -235,6 +250,33 @@ export function createView(canvas) {
       }
     }
     drawLabels(list.filter((o) => o.front && o.face));
+  }
+
+  // The bare surface, faint and shaded, front faces only.
+  function drawGhost(light) {
+    if (!ghostCells) {
+      // Cells of the surface, with their outward normals (worked out once per shape).
+      const { P, nu, nv } = surf, k = 2;
+      const q = (a, b) => P[Math.min(nv, b) * (nu + 1) + Math.min(nu, a)];
+      ghostCells = [];
+      for (let j = 0; j < nv; j += k) for (let i = 0; i < nu; i += k) {
+        const c = q(i, j), d = q(i + k, j + k);
+        ghostCells.push({ pts: [q(i, j).p, q(i + k, j).p, q(i + k, j + k).p, q(i, j + k).p], n: shape.frame((c.th + d.th) / 2, (c.t + d.t) / 2).n, c: shape.point((c.th + d.th) / 2, (c.t + d.t) / 2) });
+      }
+    }
+    ctx.fillStyle = colors.ghost;
+    for (const g of ghostCells) {
+      // Only the side facing out shows: the inside stays clear.
+      if (dot(g.n, sub(B.eye, g.c)) <= 0) continue;
+      const sp = g.pts.map(project);
+      if (sp.some((p) => p[2] <= 1)) continue;
+      ctx.beginPath();
+      sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.globalAlpha = 0.08 + 0.2 * Math.abs(dot(g.n, light)) ** 2;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
 
   // The lead lines over the bare surface: each a run of points on it, with
@@ -370,6 +412,7 @@ export function createView(canvas) {
     setMesh(m) { mesh = m; redraw(); },
     setBand(b) { band = b ? { ...b } : null; redraw(); },
     setBare(on) { if (bare !== on) { bare = on; redraw(); } },
+    setGhost(on) { if (ghost !== on) { ghost = on; redraw(); } },
     // Lines drawn on the bare surface: [{pts, n}] (points and their normals).
     setWires(list) { wires = list; redraw(); },
     setOverlays(list) { overlays = list; redraw(); },

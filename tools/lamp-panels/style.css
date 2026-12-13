@@ -13,14 +13,15 @@ body {
   --lp-wire: #9A9A96;
   --lp-edge: #767676;
   --lp-gap: #C77800;
+  --lp-ghost: #2F5D8A;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) body {
-    --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238;
+    --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238; --lp-ghost: #DDE3EA;
   }
 }
 :root[data-theme="dark"] body {
-  --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238;
+  --lp-glass: #6A6F75; --lp-back: #2C2E31; --lp-stamp: #4F6F90; --lp-lead: #0C0C0C; --lp-wire: #5A5A5A; --lp-edge: #8C8C8C; --lp-gap: #FFB238; --lp-ghost: #DDE3EA;
 }
 
 .lp-intro { margin-top: 16px; }

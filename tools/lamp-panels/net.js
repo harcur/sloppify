@@ -22,8 +22,11 @@ import { TAU, wrap, MIN_RADIUS } from './shape.js';
 
 export const MIN_ANGLE = 30; // degrees between two lines at a node
 export const MAX_CORNER = 200; // degrees, widest inside corner a move may make
+export const MAX_BEND = 235; // the same, at a node between just two lines
 export const MIN_LEN = 3; // mm, shortest line
 export const MIN_GAP = 1.5; // mm, closest a node may come to a line it isn't on
+export const MIN_CURVE_LEN = 1; // mm, shortest line on a smooth run (a drawn curve)
+const CURVE_TURN = 35; // degrees a smooth run may turn at a node
 const EPS = 1e-9;
 
 // Angle difference into (-π, π].
@@ -855,8 +858,8 @@ function quality(net, shape, moved) {
   const A = adjacency(net), set = new Set(moved);
   const touched = new Set(moved);
   for (const i of moved) for (const k of A[i]) touched.add(other(net.edges[k], i));
-  let len = Infinity, gap = Infinity;
-  const corners = new Map();
+  let gap = Infinity;
+  const corners = new Map(), lens = new Map();
   for (const i of touched) {
     let ang = 180, wide = 0;
     const R = around(net, shape, i), rim = net.nodes[i].rim;
@@ -870,8 +873,8 @@ function quality(net, shape, moved) {
       ang = Math.min(ang, deg);
       wide = Math.max(wide, deg);
     }
-    corners.set(i, { ang, wide });
-    if (set.has(i)) for (const r of R) len = Math.min(len, r.len);
+    corners.set(i, { ang, wide, deg: R.length });
+    if (set.has(i)) for (const r of R) lens.set(r.k, r.len);
   }
   for (const i of moved) {
     const m = metric(shape, net.nodes[i]), inc = new Set(A[i]);
@@ -891,7 +894,11 @@ function quality(net, shape, moved) {
       });
     }
   }
-  return { corners, len, gap };
+  // A line next to a node on a smooth run (two lines, nearly straight on,
+  // as along a drawn curve) isn't a corner to cut round: it may be short.
+  const smooth = (i) => { const c = corners.get(i); return c && c.deg === 2 && c.wide <= 180 + CURVE_TURN; };
+  for (const [k, l] of lens) { const e = net.edges[k]; lens.set(k, { l, min: smooth(e.a) || smooth(e.b) ? MIN_CURVE_LEN : MIN_LEN }); }
+  return { corners, lens, gap };
 }
 
 // Whether any line at the moved nodes crosses another line.
@@ -940,9 +947,14 @@ export function moveNodes(net, shape, moves) {
     for (const [i, c] of q.corners) {
       const b = before.corners.get(i);
       if (!fine(c.ang, MIN_ANGLE, b.ang)) return false;
-      if (c.wide > MAX_CORNER && c.wide > b.wide + 1e-6) return false;
+      // A node between just two lines (on a curve) may bend further.
+      const max = c.deg === 2 ? MAX_BEND : MAX_CORNER;
+      if (c.wide > max && c.wide > b.wide + 1e-6) return false;
     }
-    return fine(q.len, MIN_LEN, before.len) && fine(q.gap, MIN_GAP, before.gap);
+    // Each line: long enough, or no shorter than it was (a short line on a
+    // drawn curve doesn't stop its nodes moving the way that lengthens it).
+    for (const [k, { l, min }] of q.lens) if (!fine(l, min, before.lens.get(k)?.l ?? Infinity)) return false;
+    return fine(q.gap, MIN_GAP, before.gap);
   };
   let cand = at(1);
   if (ok(cand)) return { net: cand, f: 1 };
@@ -952,6 +964,41 @@ export function moveNodes(net, shape, moves) {
     if (ok(c)) { lo = mid; best = c; } else hi = mid;
   }
   return best ? { net: best, f: lo } : { net, f: 0 };
+}
+
+/**
+ * The nodes along the smooth run (a drawn curve: nodes between just two
+ * lines, nearly straight on) either side of node i, within reach mm along
+ * it, each with how much of a drag it follows: all of it at i, fading to
+ * none at reach or where the run ends at a corner. Dragging them together
+ * bends the curve, as dragging a point on a curve does in a drawing app;
+ * dragging i alone would make a spike. Just [[i, 1]] if i isn't on one.
+ */
+export function smoothRun(net, shape, i, reach = 20) {
+  const A = adjacency(net);
+  const smooth = (j) => {
+    if (A[j].length !== 2 || net.nodes[j].rim >= 0) return false;
+    const m = metric(shape, net.nodes[j]);
+    const [p, q] = A[j].map((k) => m(net.nodes[other(net.edges[k], j)]));
+    const cos = (p[0] * q[0] + p[1] * q[1]) / (Math.hypot(...p) * Math.hypot(...q) || 1);
+    return cos < -Math.cos((CURVE_TURN * Math.PI) / 180);
+  };
+  const out = new Map([[i, 1]]);
+  if (!smooth(i)) return [...out];
+  for (const k0 of A[i]) {
+    let prev = i, cur = other(net.edges[k0], i), d = 0;
+    while (true) {
+      const m = metric(shape, net.nodes[prev]);
+      d += Math.hypot(...m(net.nodes[cur]));
+      if (d >= reach || cur === i || !smooth(cur) || out.has(cur)) break;
+      const s = d / reach;
+      out.set(cur, (1 - s * s) ** 2);
+      const nx = A[cur].map((k) => other(net.edges[k], cur)).find((j) => j !== prev);
+      prev = cur;
+      cur = nx;
+    }
+  }
+  return [...out];
 }
 
 /**
