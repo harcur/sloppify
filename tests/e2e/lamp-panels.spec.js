@@ -569,6 +569,54 @@ test('a middle-button drag moves the view, and Home centres it again', async ({ 
   await expect(page.getByRole('status').filter({ hasText: 'View centred' })).toBeVisible();
 });
 
+test('painting colours a piece; the pattern names the colour, and undo takes it away', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  const ready0 = await ready(page);
+  const tints = () => page.evaluate(() => {
+    const raw = localStorage.getItem('sloppify:lamp-panels:design');
+    const find = (v) => (v && typeof v === 'object' ? (Array.isArray(v.tints) ? v.tints.length : Object.values(v).map(find).find((x) => x != null)) : null);
+    return raw ? find(JSON.parse(raw)) : null;
+  });
+  await canvas(page).focus();
+  await page.keyboard.press('p');
+  await page.keyboard.press('[');
+  await expect(page.getByRole('status').filter({ hasText: 'Gold glass' })).toBeVisible();
+  await canvas(page).focus();
+  await page.keyboard.press('Enter');
+  const ready1 = await ready(page, ready0);
+  await expect.poll(tints).toBeGreaterThan(0);
+  await openPanel(page, 'Pattern');
+  await expect(page.locator('.lp-sheet svg text', { hasText: 'Gold' }).first()).toBeAttached();
+  await page.keyboard.press('Escape');
+  await canvas(page).focus();
+  await page.keyboard.press('Control+z');
+  await ready(page, ready1);
+  await expect.poll(tints).toBe(0);
+});
+
+test('the Pattern panel shows the finished lamp, and closing it brings the editing view back', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'the floating panel is for wide screens; phones use the options sheet');
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await openPanel(page, 'Pattern');
+  // Where there's no WebGL the panel says so, and the view stays as it was.
+  const note = page.getByText('This browser can’t draw the finished lamp');
+  await expect.poll(async () => (await canvas(page).getAttribute('data-render')) === 'true' || (await note.isVisible())).toBe(true);
+  await page.getByRole('button', { name: 'Pattern', exact: true }).click();
+  await expect(canvas(page)).toHaveAttribute('data-render', 'false');
+});
+
+test('the outlines open in svg panels, handed over in the link', async ({ page, context }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  const n = await pieces(page);
+  await openPanel(page, 'Pattern');
+  const [other] = await Promise.all([context.waitForEvent('page'), page.getByRole('button', { name: 'Open in svg panels' }).click()]);
+  await expect(other.getByText(`${n} panels found in the drawing from the link.`)).toBeVisible({ timeout: 20000 });
+  // The link is cleared once read, so a reload doesn't open it again.
+  expect(new URL(other.url()).hash).toBe('');
+});
+
 for (const scheme of ['light', 'dark']) {
   test(`no accessibility violations (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });

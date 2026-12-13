@@ -6,6 +6,8 @@
 // something changed.
 
 import { TAU, sub, dot, cross, norm, add, mul } from './shape.js';
+import { hexOf } from './tint.js';
+import { createRender, buildScene } from './render.js';
 
 export function createView(canvas) {
   const ctx = canvas.getContext('2d');
@@ -19,6 +21,10 @@ export function createView(canvas) {
   // Ghost: the bare surface, faint, over the pieces, so the shape being
   // drawn on shows where flat glass can't follow it.
   let ghost = true, ghostCells = null;
+  // Render: the finished lamp drawn with WebGL on a canvas behind this one
+  // (made when first wanted), this one then showing only what's drawn over it.
+  let render = null, gl = null, glCanvas = null, sceneOf = null;
+  let look = { lit: true, solder: 'silver' };
   // A selection box being dragged, in client coordinates.
   let band = null;
   let frame = 0, W = 1, H = 1, dpr = 1;
@@ -135,7 +141,7 @@ export function createView(canvas) {
         continue;
       }
       const outside = dot(o.n, o.face.n) > 0.5, inside = dot(o.n, o.face.n) < -0.5;
-      ctx.fillStyle = inside ? colors.back : o.face.kind >= 0 ? colors.stamp : colors.glass;
+      ctx.fillStyle = inside ? colors.back : o.face.tint ? hexOf(o.face.tint) : o.face.kind >= 0 ? colors.stamp : colors.glass;
       ctx.fill();
       ctx.fillStyle = '#000';
       ctx.globalAlpha = o.part === 'side' ? 0.35 : 0.28 * (1 - o.lit);
@@ -182,6 +188,7 @@ export function createView(canvas) {
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     W = w; H = h;
     readColors();
+    if (render && shape && mesh?.pieces && drawRender()) return;
     ctx.fillStyle = colors.bg;
     ctx.fillRect(0, 0, W, H);
     if (!shape) return;
@@ -202,6 +209,43 @@ export function createView(canvas) {
     drawTop();
   }
 
+  // Solder finishes: base reflectance (linear) and roughness.
+  const SOLDER = { silver: [[0.72, 0.72, 0.7], 0.28], black: [[0.05, 0.05, 0.05], 0.4], copper: [[0.6, 0.3, 0.17], 0.36] };
+  function drawRender() {
+    if (!gl) {
+      glCanvas = document.createElement('canvas');
+      glCanvas.className = 'lp-gl';
+      glCanvas.setAttribute('aria-hidden', 'true');
+      canvas.before(glCanvas);
+      gl = createRender(glCanvas);
+      if (!gl.ok) { glCanvas.remove(); return false; }
+    }
+    if (!gl.ok) { glCanvas.hidden = true; return false; }
+    glCanvas.hidden = false;
+    B = basis();
+    const bulb = [0, shape.minY + 0.45 * (shape.maxY - shape.minY), 0];
+    if (sceneOf !== mesh) { gl.setScene(buildScene(mesh, mesh.pieces, mesh.glass, bulb)); sceneOf = mesh; }
+    const [bx, by, bz] = project(bulb), size = Math.max(shape.maxR, (shape.maxY - shape.minY) / 2);
+    const [base, rough] = SOLDER[look.solder] || SOLDER.silver;
+    gl.draw({ ...B, W, H, cx: CX() }, {
+      lit: look.lit, solder: base, rough, bulb, power: 0.55 * size * size,
+      halo: bz > 1 ? [(bx / W) * 2 - 1, 1 - (by / H) * 2, (2.2 * size * B.focal) / bz / H] : [0, 0, 0.0001],
+    });
+    ctx.clearRect(0, 0, W, H);
+    // The selected piece's outline, over the render.
+    const s = selected >= 0 && mesh.solids?.[selected];
+    if (s) {
+      ctx.beginPath();
+      s.hi.map(project).forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.strokeStyle = colors.sel;
+      ctx.lineWidth = 3 * dpr;
+      ctx.stroke();
+    }
+    drawTop();
+    return true;
+  }
+
   function drawFlat(list) {
     list.sort((a, b) => b.z - a.z);
     for (const o of list) {
@@ -210,7 +254,7 @@ export function createView(canvas) {
       ctx.closePath();
       if (o.face) {
         const warn = mesh.warn?.[o.i];
-        ctx.fillStyle = !o.front ? colors.back : o.face.kind >= 0 ? colors.stamp : colors.glass;
+        ctx.fillStyle = !o.front ? colors.back : o.face.tint ? hexOf(o.face.tint) : o.face.kind >= 0 ? colors.stamp : colors.glass;
         ctx.globalAlpha = 1;
         ctx.fill();
         ctx.fillStyle = '#000';
@@ -458,6 +502,15 @@ export function createView(canvas) {
     setBand(b) { band = b ? { ...b } : null; redraw(); },
     setBare(on) { if (bare !== on) { bare = on; redraw(); } },
     setGhost(on) { if (ghost !== on) { ghost = on; redraw(); } },
+    // The finished lamp (WebGL), or the editing view. look: { lit, solder }.
+    // False where WebGL isn't there.
+    setRender(on, l) {
+      if (l) look = { ...look, ...l };
+      render = on;
+      if (!on && glCanvas) glCanvas.hidden = true;
+      draw();
+      return !on || !!gl?.ok;
+    },
     // Lines drawn on the bare surface: [{pts, n}] (points and their normals).
     setWires(list) { wires = list; redraw(); },
     setOverlays(list) { overlays = list; redraw(); },

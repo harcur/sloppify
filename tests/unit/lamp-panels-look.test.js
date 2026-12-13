@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 sloppify contributors
+// SPDX-License-Identifier: MIT
+
+// Glass colours, the finished-lamp render's geometry, the bare outlines for
+// cutting programs, and handing a file to another tool in the link.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PRESETS, buildShape, cleanProfile } from '../../tools/lamp-panels/shape.js';
+import * as N from '../../tools/lamp-panels/net.js';
+import { layoutNet } from '../../tools/lamp-panels/convert.js';
+import { computeMesh } from '../../tools/lamp-panels/compute.js';
+import { buildPattern, piecesSVG } from '../../tools/lamp-panels/pattern.js';
+import { setTint, tintFaces, carryTints, cleanTints, compactTints } from '../../tools/lamp-panels/tint.js';
+import { triangulate, buildScene } from '../../tools/lamp-panels/render.js';
+import { encodeHandoff, decodeHandoff } from '../../shared/handoff.js';
+
+const SYM = { n: 6, mirror: true };
+const GLASS = { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 };
+const profile = cleanProfile(PRESETS.dome), shape = buildShape(profile);
+const net = layoutNet(shape, profile, 'rows', { sym: SYM, size: 45 });
+const middle = N.faceAt(net, shape, { th: 0.3, t: 0.5 });
+
+test('painting a piece colours its copies too, and painting it again changes nothing', () => {
+  const tints = setTint(net, shape, [], middle, 'amber', SYM);
+  const map = tintFaces(net, shape, tints);
+  assert.ok(map.size >= 6, `copies coloured (${map.size})`);
+  assert.equal(map.get(middle), 'amber');
+  assert.equal(setTint(net, shape, tints, middle, 'amber', SYM), tints);
+  const cleared = setTint(net, shape, tints, middle, null, SYM);
+  assert.equal(tintFaces(net, shape, cleared).size, 0);
+});
+
+test('a coloured piece keeps its colour when it is filled with smaller pieces', () => {
+  const tints = setTint(net, shape, [], middle, 'cobalt', {});
+  const filled = N.fillFace(net, shape, middle, 45, {}, 4);
+  assert.notEqual(filled, net);
+  const before = N.faces(filled, shape).length - N.faces(net, shape).length;
+  assert.ok(before >= 2, 'the fill made new pieces');
+  const map = tintFaces(filled, shape, carryTints(net, filled, shape, tints));
+  // Every new piece inside the old one is cobalt; none outside it.
+  assert.ok(map.size >= before + 1, `${map.size} coloured`);
+  for (const c of map.values()) assert.equal(c, 'cobalt');
+});
+
+test('the same shape in two colours is two templates, and the sheet names the colour', () => {
+  const plain = buildPattern(computeMesh({ shape: profile, net }, {}, shape), GLASS);
+  const mesh = computeMesh({ shape: profile, net, tints: setTint(net, shape, [], middle, 'red', {}) }, {}, shape);
+  const coloured = buildPattern(mesh, GLASS);
+  assert.equal(coloured.pieces.length, plain.pieces.length);
+  assert.equal(coloured.groups.length, plain.groups.length + 1);
+  const red = coloured.groups.find((g) => g.tint === 'red');
+  assert.ok(red && red.members.every((m) => coloured.pieces[m].tint === 'red'));
+});
+
+test('outlines only: one closed path per piece, at full size, with nothing else', () => {
+  const pattern = buildPattern(computeMesh({ shape: profile, net, tints: setTint(net, shape, [], middle, 'gold', SYM) }, {}, shape), GLASS);
+  const svg = piecesSVG(pattern);
+  assert.match(svg, /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" width="[\d.]+mm" height="[\d.]+mm"/);
+  assert.equal((svg.match(/<path /g) || []).length, pattern.pieces.filter((p) => p.cut).length);
+  assert.doesNotMatch(svg, /<text|<polygon|<rect|stroke-dasharray/);
+  assert.ok(/fill="none"/.test(svg) && !/fill="#/.test(svg), 'no fills: svg panels would read a fill as ink');
+});
+
+test('cleanTints drops anything malformed, and keeps what compactTints wrote', () => {
+  const tints = setTint(net, shape, [], middle, 'teal', SYM);
+  assert.deepEqual(cleanTints(compactTints(tints)).map((q) => q.c), tints.map((q) => q.c));
+  assert.deepEqual(cleanTints([[0, 0.5, 'nope'], ['x', 0.5, 'red'], [0, 0.5], null, [1, 2, 'red']]), [{ th: 1, t: 1, c: 'red' }]);
+  assert.deepEqual(cleanTints('x'), []);
+});
+
+test('triangulate covers a concave polygon exactly', () => {
+  const P = [[0, 0], [10, 0], [10, 10], [5, 4], [0, 10]];
+  const T = triangulate(P);
+  assert.equal(T.length, P.length - 2);
+  const area = (a, b, c) => ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+  const sum = T.reduce((s, [a, b, c]) => s + area(P[a], P[b], P[c]), 0);
+  assert.ok(Math.abs(sum - 70) < 1e-9, `area ${sum}`);
+  assert.ok(T.every(([a, b, c]) => area(P[a], P[b], P[c]) > 0), 'all counter-clockwise');
+});
+
+test('the render scene has glass, solder and a bulb, all finite', () => {
+  const mesh = computeMesh({ shape: profile, net }, {}, shape);
+  const pattern = buildPattern(mesh, GLASS);
+  const data = buildScene(mesh, pattern.pieces, GLASS, [0, 100, 0]);
+  assert.equal(data.length % 30, 0, 'whole triangles of 10 numbers a vertex');
+  const kinds = new Set();
+  for (let i = 9; i < data.length; i += 10) kinds.add(data[i]);
+  assert.deepEqual([...kinds].sort(), [0, 1, 2]);
+  assert.ok(data.every(Number.isFinite));
+});
+
+test('a file handed over in the link comes back the same, and a bad link gives nothing', async () => {
+  const text = `<svg xmlns="http://www.w3.org/2000/svg">${'<path d="M0 0h10v10z"/>'.repeat(200)}<!-- ÆØÅ ✓ --></svg>`;
+  const hash = await encodeHandoff('svg', text);
+  assert.match(hash, /^#svg=[dp]\.[A-Za-z0-9_-]+$/);
+  assert.ok(hash.length < text.length / 4, 'compressed');
+  assert.equal(await decodeHandoff(hash, 'svg'), text);
+  assert.equal(await decodeHandoff(hash, 'other'), null);
+  assert.equal(await decodeHandoff(hash, 'svg', 100), null, 'too large');
+  assert.equal(await decodeHandoff('#svg=d.AAAA', 'svg'), null);
+  assert.equal(await decodeHandoff('', 'svg'), null);
+});

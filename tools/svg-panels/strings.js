@@ -36,6 +36,7 @@ export const strings = {
     'svg-panels.status.one': '1 panel found in {file}.',
     'svg-panels.status.none': 'No closed areas found in {file}. If the strokes almost meet, try a larger gap setting.',
     'svg-panels.status.noShapes': '{file} has no visible lines or shapes to work with.',
+    'svg-panels.status.badLink': 'The drawing in the link could not be read: the link may be cut short.',
     'svg-panels.status.notSvg': '{file} could not be read as an SVG file.',
     'svg-panels.status.tooBig': '{file} is larger than 20 MB.',
     'svg-panels.status.failed': 'Something went wrong while processing {file}.',
@@ -103,6 +104,7 @@ export const strings = {
     'svg-panels.status.oneColour': 'In 1 colour.',
     'svg-panels.status.colours': 'In {colours} colours.',
     'svg-panels.exampleFile': 'example.svg',
+    'svg-panels.linkFile': 'the drawing from the link',
     'svg-panels.downloaded': 'Downloaded {file}',
   },
 };

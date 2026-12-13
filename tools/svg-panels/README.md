@@ -37,6 +37,10 @@ For cutting one colour at a time, such as glass or vinyl. The Colours view shows
 - Sheets, *Colours on sheets*: **together** (default) packs all colours onto shared sheets; each colour step shows those sheets with that colour in full and the rest faint, and the download groups panels by colour within each sheet (`sheet-1-colour-2`). **Own sheets** lays each colour out on sheets of its own, one row per colour (`colour-1-sheet-1`, ...), the 2-second budget shared between colours, for a different material per colour such as glass.
 - Colours are numbered by their place in the palette; removing one renumbers the rest.
 
+## Opening from a link
+
+Another tool can hand a drawing over in the link, after the `#`: `#svg=d.<deflated, base64url>` (or `p.` for plain UTF-8), written by `shared/handoff.js`. lamp panels does this with its pieces' outlines. The part after `#` never leaves the browser. The drawing opens as if it were a file opened here (and is kept as the latest drawing, as any is); the link is cleared once read, so a reload doesn't open it again. One that can't be read says so. The tools share no saved state.
+
 ## Saved data
 
 The latest drawing opened (`sloppify:svg-panels:drawing`: its text and file name), so a reload brings it back, until *Clear drawing* removes it; too large to store (browser storage holds about 5 MB) and it isn't kept. Settings (`sloppify:svg-panels:settings`: gap, fill, output, unit, rotation and sheet sizes in millimetres), and the panel colours of the ten drawings coloured most recently (`sloppify:svg-panels:colours`, keyed by a hash of the file and the gap setting). Nothing is ever sent anywhere. Drawings are never stored.

@@ -10,7 +10,9 @@ Shape a lamp shade, draw its lead lines, and print the flat glass pieces to cut.
 - `pattern.js`: lays each piece flat, cuts it back for the gap and the glass thickness, rounds inside corners, groups identical pieces, and draws the SVG pattern.
 - `compute.js`: one full update (solve, then pattern), run on the page every frame something changes.
 - `convert.js`, `mesh.js`, `edit.js`: the layouts (rows, columns, scattered), worked out from evenly spread points as before lead lines and turned into lines once; the same turns designs saved before lead lines into lines when they're opened. `edit.js` also has the sculpting brush.
-- `view.js`: the 3D view (2D canvas, no WebGL). By default every piece is drawn as glass of its real thickness, cut back for the gap, with the gaps between pieces in amber; a setting switches to the bare pieces.
+- `tint.js`: glass colours: the palette, and the colour of each piece, kept as points like holes and carried across edits.
+- `render.js`: the finished lamp, drawn with WebGL (see below).
+- `view.js`: the 3D view for editing (2D canvas). By default every piece is drawn as glass of its real thickness, cut back for the gap, with the gaps between pieces in amber; a setting switches to the bare pieces.
 - `profile.js`: the profile editor.
 - `app.js`, `strings.js`, `style.css`, `index.html`: the page.
 
@@ -33,12 +35,23 @@ The page is an editor, laid out like a drawing app. On desktop the lamp fills th
 - **Cut** (K) splits pieces along a straight line: click where it starts and where it ends. With the magnet on, each click snaps to a node, onto a line, onto a mirror line or in line with the start (Ctrl or ⌘ for no snapping); Escape starts over.
 - **Stamp** (S) places a regular polygon: its outline becomes lines and the lines inside it go. Drag to stamp a row. With "Hole" (H) the stamped piece has no glass: across the top or bottom rim, with symmetry, holes give a petal, crown or scalloped edge.
 - **Fill** (F): click a piece to fill it with smaller pieces: a number of them (6 by default), or pieces about a size across (Voronoi cells of evenly spread points, evened out by Lloyd's method; a piece on a mirror line gets mirror-image cells, with one on the line when the number is odd). [ and ] change the number or size. "Until flat" splits it into the fewest pieces that each come out flat within "Flat within". The lines a fill would add (by number or size) show dashed over the piece under the pointer before you click.
+- **Paint** (P) gives pieces a glass colour, picked from swatches of glass as it's sold (clear, white, cream, gold, amber, orange, red, pink, violet, cobalt, sky blue, teal, green, moss, brown, smoke): click or drag over pieces; their copies take it too, as Symmetry says. Clear takes the colour away. [ and ] pick the colour before or after; Enter paints the piece at the centre mark, and the selection's toolbar has Paint for selected pieces. The colours show in the editor, in the finished lamp and on the pattern.
 - **Sculpt** (B) pushes the surface out, in, or smooths it, with every symmetric copy alike (X switches, [ and ] change the brush); one stroke moves it about the strength set. While sculpting, the view shows the bare surface, finely and strongly shaded, with the lead lines on it, and the pieces are worked out when a stroke ends. The lines sit at shape coordinates, so they move with the surface; a piece across a bump can't be flat and is flagged. "Flatten sculpting" takes it all back off.
 - **Erase** (E) takes away nodes: the ones the eraser passes over are marked, and go when the button is let go, each as Delete on a node does (a node between two lines is smoothed out, any other joins its nearest neighbour), so the pieces round them stay. Points along a curve aren't erased; the curve's end nodes are.
-
-The view turns with right-drag, Alt-drag or two fingers, moves with a middle-button drag, and zooms with the scroll wheel, as in CAD apps. Home centres it again.
 - **Lay out** (in the Panels settings) replaces every line with rows, columns or scattered pieces of the piece size. "Even out all the nodes" relaxes the whole design. "Split pieces until flat" splits every piece that isn't flat within "Flat within" into the fewest that are: glass is flat, so a big piece on a curved (or sculpted) shape stands off it, and gaps open round it.
 - **The base shape** shows faintly over the pieces (O, or in the settings), so the shape being drawn on is always visible, and where flat glass can't follow it.
+
+The view turns with right-drag, Alt-drag or two fingers, moves with a middle-button drag, and zooms with the scroll wheel, as in CAD apps. Home centres it again.
+
+## Colours
+
+A design keeps its colours as points, one well inside each coloured piece with its colour's id (`tints` in the saved design), as holes are kept. After every edit each piece takes the colour of the piece its middle was in before, so a coloured piece that is cut, filled, moved or split keeps its colour; merged pieces take the colour of the one the new middle lands in. Identical pieces in different colours are different templates on the pattern, and the pattern names each template's colour and tints it.
+
+## The finished lamp
+
+While the Pattern panel is open (on a phone, while Pattern is the tab picked), the view shows the lamp as it will look, drawn with WebGL on a canvas under the editing one, so every tool still works on it and the selection and tool marks still show. Each piece is glass of its real thickness, cut back for the gap, in its colour (uncoloured is clear); along every seam runs a rounded solder bead, an ellipse across, 2.2 mm wider than the gap either side and standing 1.1 mm proud of both faces, with a blob at every node so the beads meet smoothly, as in copper foil work. A bulb sits inside. "Light on" darkens the room and lights the glass from the bulb, with a halo behind the lamp; off, it's seen in a bright studio. The solder can be silver, black (patina) or copper.
+
+The shading is the usual physically based set, written here from the published formulas rather than taken from a library: Schlick's Fresnel approximation, the GGX microfacet highlight, a procedural studio to reflect (a gradient, a big soft key light and a strip light), value noise bending the glass's normal for a hammered surface and varying its density in streaks, light from the bulb through the glass falling off with distance and angle, and Narkowicz's fit of the ACES filmic tone curve. One draw call, no textures, drawn only when something changes. Where WebGL isn't there (or the context is lost) the Pattern panel says so and the view stays as it is.
 
 ## How the glass is worked out
 
@@ -51,3 +64,9 @@ On a curved shade lead lines can't always give pieces that are perfectly flat: a
 The pieces as worked out are one face of the glass (inside, middle or outside, as chosen). Each edge shared with another panel is moved in by `gap / 2 / cos(a / 2)` plus `thickness × tan(a / 2)` when the glass lies on the side the fold closes towards (or half that when the mesh is the middle of the glass), where `a` is the angle between the two panels' normals. Rim edges are not moved.
 
 Sharp inside corners crack when the solder or lead around them heats and expands, so every inside corner is cut as a curve ("Round inside corners", 4 mm by default): the corner's own piece fills a little into the notch, and each piece pointing into the notch is rounded about the same centre with the gap taken off its radius, so the gap stays even. The radius is cut down to leave most of each edge straight; a notch narrower than 60°, or one that can't be rounded to at least 1.5 mm, is flagged instead (unless it bends less than 20° from straight).
+
+## Pattern and outlines
+
+The pattern (download or print) has one template per group of identical pieces of the same colour: the cut line, the lead line's middle dashed, a label, how many to cut, the colour, and the length of every cut edge.
+
+"Outlines only" is for cutting programs: every piece, each copy on its own, as a bare closed path at 1:1 in millimetres, with no text, marks or fill, laid out in rows, a new row for each colour. The outline is drawn just outside the cut line (half its 0.2 mm stroke), so the area inside the stroke is the piece's true size. "Open in svg panels" opens [svg panels](../svg-panels/) in a new tab with these outlines, which it reads as a line drawing: one panel per piece, ready to lay out on sheets. The file goes in the link after the `#` (compressed, base64url; `shared/handoff.js`), which never leaves the browser, and svg panels clears it once read; the two tools share no saved state.

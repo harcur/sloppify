@@ -24,6 +24,7 @@
 
 import { cross, dot, sub, norm, len } from './shape.js';
 import { faceNeighbours } from './mesh.js';
+import { PALETTE, hexOf } from './tint.js';
 
 export const WARN = { corner: 'corner', sharp: 'sharp', small: 'small', flat: 'flat' };
 
@@ -170,7 +171,7 @@ export function buildPattern(mesh, glass) {
     let lead = 0;
     pts.forEach((p, i) => { if (nb[fi][i] >= 0) lead += len(sub(pts[(i + 1) % pts.length], p)); });
     const cy = c[1], th = Math.atan2(c[2], c[0]);
-    return { face: fi, ref, insets, cut, warn: [], lead: lead / 2, drawn: f.kind >= 0, y: cy, th, frame: { c, e1, e2, n } };
+    return { face: fi, ref, insets, cut, warn: [], lead: lead / 2, drawn: f.kind >= 0, tint: f.tint ?? null, y: cy, th, frame: { c, e1, e2, n } };
   });
   const tight = roundInsideCorners(mesh, pieces, glass);
   pieces.forEach((p, fi) => {
@@ -185,14 +186,15 @@ export function buildPattern(mesh, glass) {
     p.sig = signature(poly);
   });
 
-  // Identical pieces (same edge lengths and angles in the same order) are cut from one template.
+  // Identical pieces (same edge lengths and angles in the same order, and
+  // the same glass) are cut from one template.
   const groups = [];
   const ry = (i) => Math.round(pieces[i].y * 10);
   const order = pieces.map((p, i) => i).sort((a, b) => ry(b) - ry(a) || ((pieces[a].th + 7) % 7) - ((pieces[b].th + 7) % 7));
   for (const i of order) {
     const p = pieces[i];
-    let g = groups.find((G) => same(G.sig, p.sig));
-    if (!g) { g = { sig: p.sig, members: [] }; groups.push(g); }
+    let g = groups.find((G) => G.tint === p.tint && same(G.sig, p.sig));
+    if (!g) { g = { sig: p.sig, tint: p.tint, members: [] }; groups.push(g); }
     g.members.push(i);
   }
   groups.forEach((g, gi) => {
@@ -360,13 +362,15 @@ export function sheetSVG(pattern, text, { width = 180, pageHeight = Infinity } =
     for (const it of L.items) {
       const p = it.piece, g = pattern.groups[it.gi];
       out.push(`<polygon points="${pts(p.ref, it)}" fill="none" stroke="#888" stroke-width="0.25" stroke-dasharray="1.2 0.8"/>`);
-      if (p.cut) out.push(`<polygon points="${pts(p.cut, it)}" fill="none" stroke="#000" stroke-width="0.35"/>`);
+      const fill = g.tint ? `fill="${hexOf(g.tint)}" fill-opacity="0.45"` : 'fill="none"';
+      if (p.cut) out.push(`<polygon points="${pts(p.cut, it)}" ${fill} stroke="#000" stroke-width="0.35"/>`);
       const poly = p.cut || p.ref;
       const cx = poly.reduce((a, q) => a + q[0], 0) / poly.length, cy = poly.reduce((a, q) => a + q[1], 0) / poly.length;
       const fs = Math.max(2, Math.min(6, Math.sqrt(Math.abs(p.area || 0)) / 5));
       const [lx, ly] = P([cx, cy], it);
       out.push(`<text x="${f2(lx)}" y="${f2(ly)}" font-size="${f2(fs)}" text-anchor="middle">${esc(g.label)}</text>`);
-      if (g.members.length > 1) out.push(`<text x="${f2(lx)}" y="${f2(ly + fs * 0.9)}" font-size="${f2(fs * 0.6)}" text-anchor="middle" fill="#444">${esc(text.count(g.members.length))}</text>`);
+      const sub = [g.members.length > 1 ? text.count(g.members.length) : '', g.tint && text.tint ? text.tint(g.tint) : ''].filter(Boolean).join(' · ');
+      if (sub) out.push(`<text x="${f2(lx)}" y="${f2(ly + fs * 0.9)}" font-size="${f2(fs * 0.6)}" text-anchor="middle" fill="#222">${esc(sub)}</text>`);
       if (!p.cut) continue;
       p.cut.forEach((q, i) => {
         const r = p.cut[(i + 1) % p.cut.length];
@@ -385,4 +389,38 @@ export function sheetSVG(pattern, text, { width = 180, pageHeight = Infinity } =
     out.push('</svg>');
     return out.join('\n');
   });
+}
+
+/**
+ * Every piece (each copy, not one per shape) as a bare closed outline, with
+ * no text, marks or fill: a line drawing for a cutting tool that finds the
+ * areas lines enclose, such as svg panels. 1:1 in millimetres, seen from
+ * outside, laid out in rows by colour. The outline is drawn just outside
+ * the cut line, so the area inside the stroke is the piece's true size.
+ */
+export function piecesSVG(pattern, { width = 400, gap = 4, stroke = 0.2 } = {}) {
+  const order = pattern.pieces.map((p, i) => i).filter((i) => pattern.pieces[i].cut?.length >= 3);
+  const rank = (i) => { const t = pattern.pieces[i].tint; return t ? PALETTE.findIndex(([id]) => id === t) : -1; };
+  order.sort((a, b) => rank(a) - rank(b) || pattern.pieces[a].group - pattern.pieces[b].group || a - b);
+  const items = order.map((i) => {
+    const cut = pattern.pieces[i].cut, poly = offsetPolygon(cut, cut.map(() => -stroke / 2)) || cut;
+    const xs = poly.map((q) => q[0]), ys = poly.map((q) => q[1]);
+    const minX = Math.min(...xs), maxY = Math.max(...ys);
+    return { i, poly, minX, maxY, w: Math.max(...xs) - minX, h: maxY - Math.min(...ys), tint: pattern.pieces[i].tint };
+  });
+  let x = 0, y = 0, rowH = 0, prev;
+  for (const it of items) {
+    // A new row for each colour, so each colour's pieces sit together.
+    if (x > 0 && (x + it.w > width || it.tint !== prev)) { x = 0; y += rowH + gap; rowH = 0; }
+    it.x = x - it.minX; it.y = y + it.maxY;
+    x += it.w + gap; rowH = Math.max(rowH, it.h); prev = it.tint;
+  }
+  const m = gap, W = Math.max(0, ...items.map((it) => it.x + it.minX + it.w)) + 2 * m, H = y + rowH + 2 * m;
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" width="${f2(W)}mm" height="${f2(H)}mm" viewBox="0 0 ${f2(W)} ${f2(H)}">`];
+  for (const it of items) {
+    const d = it.poly.map((q, k) => `${k ? 'L' : 'M'}${f2(m + it.x + q[0])} ${f2(m + it.y - q[1])}`).join('');
+    out.push(`<path d="${d}Z" fill="none" stroke="#000" stroke-width="${stroke}"/>`);
+  }
+  out.push('</svg>');
+  return out.join('\n');
 }
