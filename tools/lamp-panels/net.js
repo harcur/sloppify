@@ -391,6 +391,63 @@ function bridge(w, shape) {
   }
 }
 
+/**
+ * Joins groups of lines that touch nothing else (a rim cut off by an
+ * erase, an island of lines) to the rest with the shortest line that
+ * crosses nothing, and its copies. A region between two such groups is a
+ * ring, which can't be a piece, so it showed as a blank; joined, it is
+ * pieces again. Returns the same network when nothing needed joining.
+ */
+export function mend(net, shape, sym = {}) {
+  let out = net;
+  const G = transforms(sym);
+  for (let guard = 0; guard < 20; guard++) {
+    const n = out.nodes.length, comp = new Int32Array(n).fill(-1), A = adjacency(out);
+    let c = 0;
+    for (let i = 0; i < n; i++) {
+      if (comp[i] >= 0 || !A[i].length) continue;
+      const st = [i];
+      comp[i] = c;
+      while (st.length) { const x = st.pop(); for (const k of A[x]) { const y = other(out.edges[k], x); if (comp[y] < 0) { comp[y] = c; st.push(y); } } }
+      c++;
+    }
+    if (c <= 1) return out;
+    const size = new Int32Array(c);
+    for (let i = 0; i < n; i++) if (comp[i] >= 0) size[comp[i]]++;
+    let small = 0;
+    for (let k = 1; k < c; k++) if (size[k] < size[small]) small = k;
+    const pairs = [];
+    for (let i = 0; i < n; i++) {
+      if (comp[i] !== small) continue;
+      const m = metric(shape, out.nodes[i]);
+      for (let j = 0; j < n; j++) if (comp[j] >= 0 && comp[j] !== small) pairs.push([Math.hypot(...m(out.nodes[j])), i, j]);
+    }
+    pairs.sort((p, q) => p[0] - q[0]);
+    let next = null;
+    for (const [, i, j] of pairs.slice(0, 300)) {
+      // The line and its copies, none crossing a line or each other.
+      const lines = [], keys = new Set();
+      for (const g of G) {
+        const a = nodeAt(out, g.f(out.nodes[i]), 1e-6), b = nodeAt(out, g.f(out.nodes[j]), 1e-6);
+        if (a < 0 || b < 0) continue;
+        const key = a < b ? `${a},${b}` : `${b},${a}`;
+        if (!keys.has(key)) { keys.add(key); lines.push([a, b]); }
+      }
+      const all = [...out.edges.map((e) => [e.a, e.b]), ...lines];
+      const ok = lines.every(([a, b], li) => {
+        const m = metric(shape, out.nodes[a]), P = [0, 0], Q = m(out.nodes[b]);
+        return all.every(([x, y], k) => k === out.edges.length + li || x === a || x === b || y === a || y === b || !crossAt(P, Q, ...m.seg(out.nodes[x], out.nodes[y])));
+      });
+      if (!ok) continue;
+      next = { nodes: out.nodes, edges: [...out.edges, ...lines.map(([a, b]) => ({ a, b }))], holes: out.holes };
+      break;
+    }
+    if (!next) return out;
+    out = next;
+  }
+  return out;
+}
+
 // Edits ---------------------------------------------------------------------------
 
 /**
@@ -1111,15 +1168,18 @@ function inPoly2(P, x, y) {
 }
 
 /**
- * Fills piece fi (and its copies) with cells about `size` mm across, evened
+ * Fills piece fi (and its copies) with cells about `size` mm across (or,
+ * given `pieces`, that many cells), evened
  * out (Lloyd's method). A piece on a mirror line gets mirror-image cells.
  */
-export function fillFace(net, shape, fi, size, sym = {}) {
+export function fillFace(net, shape, fi, size, sym = {}, pieces = 0) {
   const F = faces(net, shape), f = F[fi];
   if (!f) return net;
   const c = insidePoint(net, shape, fi), m = metric(shape, c);
   const P = f.v.map((i) => m(net.nodes[i]));
-  const area = polyArea2(P), count = Math.round(area / (0.87 * size * size));
+  const area = polyArea2(P), count = pieces > 0 ? Math.round(pieces) : Math.round(area / (0.87 * size * size));
+  // A number of pieces asked for: the size that gives it.
+  if (pieces > 0) size = Math.sqrt(area / (0.87 * count));
   if (count < 2) return net;
   // A copy of the piece that lands on itself mirrored: cells mirror too.
   const self = transforms(sym).filter((g) => g.mirror && faceAt(net, shape, g.f(c)) === fi);
@@ -1138,16 +1198,22 @@ export function fillFace(net, shape, fi, size, sym = {}) {
   const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   let seeds = [];
+  // With a number asked for on a mirror piece: pairs of cells, and one on
+  // the mirror line when the number is odd. Pairs then stay pairs.
+  const exact = pieces > 0 && mirror;
+  const onLine = (p) => { const q = mirror(p); return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; };
   for (let guard = 0; seeds.length < (mirror ? Math.ceil(count / 2) : count) && guard < 5000; guard++) {
-    const p = [x0 + (x1 - x0) * R(), y0 + (y1 - y0) * R()];
+    let p = [x0 + (x1 - x0) * R(), y0 + (y1 - y0) * R()];
+    if (exact && count % 2 && !seeds.length) p = onLine(p);
     if (!inPoly2(P, p[0], p[1])) continue;
-    if (mirror) { const q = mirror(p); if ((q[0] - p[0]) * 1 + (q[1] - p[1]) * 0.001 < 0) continue; }
+    if (mirror && !(exact && count % 2 && !seeds.length)) { const q = mirror(p); if ((q[0] - p[0]) * 1 + (q[1] - p[1]) * 0.001 < 0) continue; }
     seeds.push(p);
   }
+  const lone = (i) => exact && count % 2 && i === 0;
   const full = () => {
     if (!mirror) return seeds;
     const out = seeds.slice();
-    for (const s of seeds) { const q = mirror(s); if (Math.hypot(q[0] - s[0], q[1] - s[1]) > size * 0.3) out.push(q); }
+    seeds.forEach((s, i) => { const q = mirror(s); if (!lone(i) && (exact || Math.hypot(q[0] - s[0], q[1] - s[1]) > size * 0.3)) out.push(q); });
     return out;
   };
   const cells = (S) => S.map((s, i) => {
@@ -1164,10 +1230,11 @@ export function fillFace(net, shape, fi, size, sym = {}) {
     seeds = seeds.map((s, i) => {
       if (C[i].length < 3) return s;
       let p = centroid2(C[i]);
+      if (lone(i)) return onLine(p);
       if (mirror) {
-        const q = mirror(p);
-        // Close to the mirror line: onto it.
-        if (Math.hypot(q[0] - p[0], q[1] - p[1]) < size * 0.3) p = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+        const q = mirror(p), d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+        // Close to the mirror line: onto it (a pair kept apart).
+        if (exact) { if (d < size * 0.3) return s; } else if (d < size * 0.3) p = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
       }
       return p;
     });

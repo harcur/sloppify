@@ -312,6 +312,33 @@ test('filling a piece cuts it into smaller ones, the same every time, in every c
   assert.equal(N.fillFace(big, shape, fi, 400, SYM), big, 'too big a size changes nothing');
 });
 
+test('a ring of lines cut off from the rest is joined back, so no part of the lamp is left blank', () => {
+  const { shape, net } = start();
+  // Erase all round near the top: the top rim is cut off from the rest.
+  let ring = net;
+  for (let th = 0; th < Math.PI / 3; th += 0.1) ring = N.eraseAt(ring, shape, { th, t: 0.15 }, 25, SYM);
+  const area = (n) => N.faces(n, shape).reduce((x, f) => x + f.area, 0);
+  assert.ok(area(ring) < bandArea(shape) * 0.9, 'the band under the rim is blank');
+  const mended = N.mend(ring, shape, SYM);
+  checkSound(mended, shape, 'mend');
+  checkSymmetric(mended, 'mend');
+  assert.equal(N.mend(mended, shape, SYM), mended, 'nothing more to join');
+  assert.equal(N.mend(net, shape, SYM), net);
+});
+
+test('a piece fills with the number of pieces asked for, in every copy', () => {
+  const { shape, net } = start();
+  const at = { th: 0.3, t: 0.5 }, R = shape.radius(at.th, at.t);
+  const big = N.stampOutline(net, shape, regularPolygon(6, 120).map(([x, y]) => ({ th: wrap(at.th + x / R), t: at.t + y / shape.L })), { sym: SYM });
+  const fi = N.faceAt(big, shape, at), n0 = pieces(big, shape);
+  const copies = new Set(N.transforms(SYM).map((g) => N.faceAt(big, shape, g.f(at)))).size;
+  for (const k of [2, 5, 9]) {
+    const out = N.fillFace(big, shape, fi, SIZE, SYM, k);
+    checkSound(out, shape, `fill ${k}`);
+    assert.equal((pieces(out, shape) - n0) / copies + 1, k, `${k} pieces`);
+  }
+});
+
 test('lines and nodes can be taken away; the rims stay', () => {
   const { shape, net } = start();
   const n0 = pieces(net, shape);

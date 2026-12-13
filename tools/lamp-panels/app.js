@@ -41,6 +41,7 @@ const DEFAULTS = {
   hole: false,
   sculpt: { mode: 'raise', radius: 60, strength: 4 },
   erase: { radius: 10 },
+  fill: { by: 'count', count: 6 },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
 };
 const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
@@ -65,6 +66,10 @@ function cleanSettings(s) {
       strength: num(sc.strength, 0.2, 20, DEFAULTS.sculpt.strength),
     },
     erase: { radius: num((o.erase || {}).radius, 2, 100, DEFAULTS.erase.radius) },
+    fill: {
+      by: ['count', 'size'].includes((o.fill || {}).by) ? o.fill.by : DEFAULTS.fill.by,
+      count: Math.round(num((o.fill || {}).count, 2, 40, DEFAULTS.fill.count)),
+    },
     hole: o.hole === true,
     glass: {
       thickness: num(g.thickness, 0, 20, DEFAULTS.glass.thickness),
@@ -88,7 +93,8 @@ function loadDesign(src) {
   if (!src || typeof src !== 'object') return null;
   const shapeDef = cleanProfile(src.shape);
   const net = N.cleanNet(src.net);
-  if (net) return { shape: shapeDef, net };
+  // Lines cut off from the rest (left by an older version) are joined up.
+  if (net) return { shape: shapeDef, net: N.mend(net, buildShape(shapeDef), editOpts().sym) };
   if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
   try {
     const old = E.cleanDesign(src, shapeDef);
@@ -268,6 +274,14 @@ const ctxBar = h('div', { class: 'lp-ctx', role: 'toolbar', 'aria-label': T('ctx
 // What the current tool does, and its settings.
 const fields = [];
 const keep = (el) => { fields.push(el); return el; };
+// Fill by a number of pieces, or by a piece size: only the one in use shows.
+const fillCountField = keep(sliderField(T('fill.count'), () => settings.fill.count, (v) => { settings.fill.count = v; save(); }, { min: 2, max: 40 }));
+const fillSizeField = keep(sliderField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300, step: 5 }));
+for (const [f, by] of [[fillCountField, 'count'], [fillSizeField, 'size']]) {
+  const r = f.refresh;
+  f.refresh = () => { r(); f.hidden = settings.fill.by !== by; };
+  f.refresh();
+}
 const drawFinish = btn(T('draw.finish'), () => finishDraw(), 'btn btn-primary');
 const drawBack = btn(T('draw.back'), () => drawBackStep());
 const drawCancel = btn(T('draw.cancel'), () => cancelDraw());
@@ -292,7 +306,9 @@ const toolOpts = {
     keep(sliderField(T('turnBy'), () => settings.stamp.turn, (v) => { settings.stamp.turn = v; save(); }, { min: -180, max: 180, step: 5 })),
     keep(checkField(T('follow'), () => settings.stamp.follow, (v) => { settings.stamp.follow = v; save(); }))),
   fill: h('div', {}, h('p', { class: 'lp-help' }, T('help.fill')),
-    keep(sliderField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300, step: 5 }))),
+    keep(segField(T('fill.by'), [['count', T('fill.byCount')], ['size', T('fill.bySize')]], () => settings.fill.by, (v) => { settings.fill.by = v; save(); refreshFields(); fillPreviewKey = ''; })),
+    fillCountField,
+    fillSizeField),
   sculpt: h('div', {},
     h('p', { class: 'lp-help' }, T('help.sculpt')),
     keep(segField(T('sculpt.mode'), SCULPT_MODES.map((k) => [k, T(`sculpt.${k}`)]), () => settings.sculpt.mode, (v) => { settings.sculpt.mode = v; save(); })),
@@ -595,6 +611,8 @@ function refreshFields() {
 }
 
 function commit(next, base = design) {
+  // Lines cut off from the rest are joined up, so no ring is left blank.
+  if (next.net !== base.net) next = { ...next, net: N.mend(next.net, next.shape === base.shape ? shape : buildShape(next.shape), settings.sym) };
   past.push(base);
   if (past.length > 60) past.shift();
   future.length = 0;
@@ -892,10 +910,30 @@ function previewAt(hit) {
   }
   if (tool === 'fill') {
     const fi = N.faceAt(design.net, shape, hit);
-    return fi < 0 ? [] : pieceCopies(design.net, fi).map((f, k) => ({ pts: pieceOutline(design.net, f), dash: k > 0 }));
+    if (fi < 0) return [];
+    return [...pieceCopies(design.net, fi).map((f, k) => ({ pts: pieceOutline(design.net, f), dash: k > 0 })), ...fillPreview(fi)];
   }
   return restOverlays();
 }
+// The lines a fill would add to piece fi, dashed, so its amount shows
+// before the click. Worked out once per piece and setting.
+let fillPreviewKey = '', fillPreviewLines = [];
+function fillPreview(fi) {
+  const key = `${fi}|${settings.fill.by}|${settings.fill.count}|${settings.size}`;
+  if (key !== fillPreviewKey || fillPreviewNet !== design.net) {
+    fillPreviewKey = key;
+    fillPreviewNet = design.net;
+    const before = design.net, after = fillPiece(before, fi);
+    const has = new Set(before.edges.map((e) => { const a = before.nodes[e.a], b = before.nodes[e.b]; return lineKey(a, b); }));
+    fillPreviewLines = after === before ? [] : after.edges
+      .map((e) => [after.nodes[e.a], after.nodes[e.b]])
+      .filter(([a, b]) => !has.has(lineKey(a, b)))
+      .map(([a, b]) => ({ pts: [surf(a), surf(b)], open: true, dash: true }));
+  }
+  return fillPreviewLines;
+}
+let fillPreviewNet = null;
+const lineKey = (a, b) => [a, b].map((q) => `${q.th.toFixed(5)},${q.t.toFixed(5)}`).sort().join('|');
 const circle = (th, t, r) => {
   const f = shape.frame(th, t);
   return Array.from({ length: 28 }, (_, k) => add(f.p, add(mul(f.e1, r * Math.cos((k * TAU) / 28)), mul(f.e2, r * Math.sin((k * TAU) / 28)))));
@@ -1190,12 +1228,16 @@ function holeSel() {
   commit({ ...design, net: next });
   announce(T(on ? 'holeMade' : 'glassMade'));
 }
+// A piece filled as the Fill settings say: a number of pieces, or a size.
+const fillPiece = (net, fi) => (settings.fill.by === 'count'
+  ? N.fillFace(net, shape, fi, settings.size, settings.sym, settings.fill.count)
+  : N.fillFace(net, shape, fi, settings.size, settings.sym));
 function fillSel() {
   const pieces = sel.filter((r) => r.kind === 'piece');
   let net = design.net;
   for (const r of pieces) {
     const fi = find(net, r);
-    if (fi >= 0) net = N.fillFace(net, shape, fi, settings.size, settings.sym);
+    if (fi >= 0) net = fillPiece(net, fi);
   }
   if (net === design.net) { announce(T('fillSmall')); return; }
   select([], true);
@@ -1205,7 +1247,7 @@ function fillSel() {
 function fillAt(hit) {
   const fi = hit ? N.faceAt(design.net, shape, hit) : -1;
   if (fi < 0) return;
-  const net = N.fillFace(design.net, shape, fi, settings.size, settings.sym);
+  const net = fillPiece(design.net, fi);
   if (net === design.net) { announce(T('fillSmall')); return; }
   commit({ ...design, net });
   announce(T('filled'));
@@ -1769,9 +1811,15 @@ document.addEventListener('keydown', (e) => {
     announce(T('eraseNow', { v: settings.erase.radius }));
     centreOverlay();
   } else if ((k === '[' || k === ']') && settings.tool === 'fill') {
-    settings.size = sizeKey(k, settings.size, 10, 300, 5);
+    if (settings.fill.by === 'count') {
+      settings.fill.count = sizeKey(k, settings.fill.count, 2, 40, 1);
+      announce(T('countNow', { v: settings.fill.count }));
+    } else {
+      settings.size = sizeKey(k, settings.size, 10, 300, 5);
+      announce(T('sizeNow', { v: settings.size }));
+    }
     refreshFields(); save();
-    announce(T('sizeNow', { v: settings.size }));
+    centreOverlay();
   } else if (k === 'x' && settings.tool === 'sculpt') {
     settings.sculpt.mode = SCULPT_MODES[(SCULPT_MODES.indexOf(settings.sculpt.mode) + 1) % SCULPT_MODES.length];
     refreshFields(); save();
