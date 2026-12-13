@@ -37,6 +37,9 @@ export function insetFor(angle, convex, glass) {
 }
 
 // Offsets every edge of a counter-clockwise polygon inwards by d[i].
+// An edge too short to survive (its neighbours' offsets meet before it
+// starts) shrinks to a point: both its ends become where those meet, so
+// the result keeps one point per corner (some repeated; see dedupe).
 // Returns null if the polygon turns inside out.
 export function offsetPolygon(poly, d) {
   const n = poly.length;
@@ -46,26 +49,53 @@ export function offsetPolygon(poly, d) {
     const ux = dx / l, uy = dy / l;
     return { p: [p[0] - uy * d[i], p[1] + ux * d[i]], u: [ux, uy] };
   });
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const A = lines[(i + n - 1) % n], B = lines[i];
+  // Where the offsets of line a and line b meet, b starting at corner k.
+  const meet = (a, b, k) => {
+    const A = lines[a], B = lines[b];
     const den = A.u[0] * B.u[1] - A.u[1] * B.u[0];
+    const mid = [poly[k][0] - (B.u[1] * d[b] + A.u[1] * d[a]) / 2, poly[k][1] + (B.u[0] * d[b] + A.u[0] * d[a]) / 2];
     // Nearly straight on: the two offset lines would meet far away, so the
     // corner takes the middle of the two offsets instead.
-    if (Math.abs(den) < 0.05) {
-      const j = (i + n - 1) % n;
-      out.push([poly[i][0] - (B.u[1] * d[i] + A.u[1] * d[j]) / 2, poly[i][1] + (B.u[0] * d[i] + A.u[0] * d[j]) / 2]);
-      continue;
-    }
+    if (Math.abs(den) < 0.05) return mid;
     const s = ((B.p[0] - A.p[0]) * B.u[1] - (B.p[1] - A.p[1]) * B.u[0]) / den;
-    out.push([A.p[0] + A.u[0] * s, A.p[1] + A.u[1] * s]);
+    const x = [A.p[0] + A.u[0] * s, A.p[1] + A.u[1] * s];
+    // Within about 20° of straight, different offsets either side (a curve
+    // of short lines, each against a slightly different neighbour) would
+    // still meet many times the offset away: the middle there too.
+    const far = Math.hypot(x[0] - poly[k][0], x[1] - poly[k][1]) > 3 * Math.max(d[a], d[b], 0.1);
+    return Math.abs(den) < 0.35 && far && A.u[0] * B.u[0] + A.u[1] * B.u[1] > 0 ? mid : x;
+  };
+  const live = new Array(n).fill(true);
+  for (let round = 0; round < n; round++) {
+    const ids = live.flatMap((v, i) => (v ? [i] : []));
+    if (ids.length < 3) return null;
+    const start = new Array(n);
+    ids.forEach((k, m) => { start[k] = meet(ids[(m + ids.length - 1) % ids.length], k, k); });
+    // A gone line's corners sit where the next one starts.
+    for (let i = n - 1, next = null; i >= -n; i--) {
+      const k = ((i % n) + n) % n;
+      if (live[k]) next = start[k]; else if (next) start[k] = next;
+    }
+    let worst = -1, wv = 1e-6;
+    ids.forEach((k, m) => {
+      const a = start[k], b = start[ids[(m + 1) % ids.length]];
+      const v = (b[0] - a[0]) * lines[k].u[0] + (b[1] - a[1]) * lines[k].u[1];
+      if (v <= wv) { wv = v; worst = k; }
+    });
+    if (worst < 0) {
+      // Too much turned inside out, not just short lines lost: give up.
+      return area2(start) > 0 ? start : null;
+    }
+    live[worst] = false;
   }
-  for (let i = 0; i < n; i++) {
-    const p = out[i], q = out[(i + 1) % n];
-    const dx = q[0] - p[0], dy = q[1] - p[1];
-    if (dx * lines[i].u[0] + dy * lines[i].u[1] <= 1e-6) return null;
-  }
-  return out;
+  return null;
+}
+
+// Repeated points (lines shrunk to nothing) taken out.
+export function dedupe(poly) {
+  if (!poly) return poly;
+  const out = poly.filter((p, i) => { const q = poly[(i + 1) % poly.length]; return Math.hypot(q[0] - p[0], q[1] - p[1]) > 1e-6; });
+  return out.length >= 3 ? out : null;
 }
 
 const area2 = (poly) => poly.reduce((a, p, i) => { const q = poly[(i + 1) % poly.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
@@ -144,6 +174,7 @@ export function buildPattern(mesh, glass) {
   });
   const tight = roundInsideCorners(mesh, pieces, glass);
   pieces.forEach((p, fi) => {
+    p.cut = dedupe(p.cut);
     const poly = p.cut || p.ref;
     if (tight.has(fi)) p.warn.push(WARN.corner);
     if (angles(poly).some((a) => a < 25)) p.warn.push(WARN.sharp);

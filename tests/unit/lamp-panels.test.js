@@ -7,7 +7,7 @@ import {
   PRESETS, MIN_RADIUS, SCULPT, cleanProfile, buildShape, buildPanel, regularPolygon, polyArea, sculptAt, dist, dot, sub, TAU,
 } from '../../tools/lamp-panels/shape.js';
 import { buildMesh, edgeOrbs, faceNeighbours } from '../../tools/lamp-panels/mesh.js';
-import { insetFor, offsetPolygon, angles, groupLabel, buildPattern, sheetSVG } from '../../tools/lamp-panels/pattern.js';
+import { insetFor, offsetPolygon, dedupe, angles, groupLabel, buildPattern, sheetSVG } from '../../tools/lamp-panels/pattern.js';
 import * as E from '../../tools/lamp-panels/edit.js';
 import { compute as computeNet } from '../../tools/lamp-panels/compute.js';
 import { netFromDesign } from '../../tools/lamp-panels/convert.js';
@@ -117,6 +117,17 @@ test('offsetting a square inwards shrinks every side, and too much turns it insi
   const flat = offsetPolygon([[0, 0], [5, 0], [10, 0], [10, 10], [0, 10]], [1, 2, 1, 1, 1]);
   assert.ok(flat.every(([x, y]) => x >= 0 && x <= 10 && y >= 0 && y <= 10));
   assert.deepEqual(angles(sq).map(Math.round), [90, 90, 90, 90]);
+});
+
+test('short sides on a curve with different insets fold away instead of losing the glass', () => {
+  // Part of a drawn heart's edge, where the offset used to fail.
+  const ref = [[-61.2, 36.14], [-60.6, 33.5], [-59.51, 30.65], [-57.93, 27.86], [-50.13, 20.83], [-36.36, 12.28], [-20.03, 6.41]];
+  const out = dedupe(offsetPolygon(ref, [1.1, 1.1, 0.51, 0.51, 0.51, 0.57, 0.57]));
+  assert.ok(out && out.length >= 3, 'the piece keeps its glass');
+  const area = (r) => r.reduce((a, q, k) => a + (q[0] * r[(k + 1) % r.length][1] - r[(k + 1) % r.length][0] * q[1]) / 2, 0);
+  assert.ok(area(out) > 0 && area(out) < area(ref));
+  assert.equal(dedupe([[0, 0], [0, 0], [1, 0], [1, 1], [1, 1]]).length, 3);
+  assert.equal(dedupe([[0, 0], [0, 0], [1, 0]]), null);
 });
 
 test('group labels count like spreadsheet columns', () => {

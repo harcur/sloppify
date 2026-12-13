@@ -594,6 +594,110 @@ export function removeNodes(net, shape, list, sym = {}) {
   return finish(w);
 }
 
+// Every line crosses no other (all of them, after an edit that moves lines).
+function anyCrossing(net, shape) {
+  return crossing(net, shape, net.nodes.map((_, i) => i));
+}
+
+/**
+ * Merges nodes (indices) into one, with their copies: their lines meet at
+ * it, a line between two of them goes, and a piece left with no room goes
+ * with it. It sits where `to` is (an index among them), or on their rim if
+ * one is on a rim, or in their middle. Refused (the same lines back) when
+ * lines would cross, or nodes on two different rims would meet.
+ */
+export function mergeNodes(net, shape, ids, sym = {}, to = -1) {
+  ids = [...new Set(ids)].filter((i) => net.nodes[i]);
+  if (ids.length < 2) return net;
+  const rims = new Set(ids.map((i) => net.nodes[i].rim).filter((r) => r >= 0));
+  if (rims.size > 1) return net;
+  let target;
+  // A rim node stays on its rim.
+  if (to >= 0 && rims.size && net.nodes[to].rim < 0) return net;
+  if (to >= 0) target = { ...net.nodes[to] };
+  else {
+    const ref = net.nodes[ids[0]], m = metric(shape, ref), R = Math.max(MIN_RADIUS, shape.radius(ref.th, ref.t));
+    const pick = rims.size ? ids.filter((i) => net.nodes[i].rim >= 0) : ids;
+    const P = pick.map((i) => m(net.nodes[i])), x = P.reduce((a, p) => a + p[0], 0) / P.length, y = P.reduce((a, p) => a + p[1], 0) / P.length;
+    const rim = rims.size ? [...rims][0] : -1;
+    target = { th: wrap(ref.th + x / R), t: rim >= 0 ? rim : ref.t + y / shape.L, rim };
+  }
+  // Each copy merges its own copies of the nodes, at its copy of the spot.
+  const parent = net.nodes.map((_, i) => i);
+  const root = (i) => (parent[i] === i ? i : (parent[i] = root(parent[i])));
+  const spot = new Map();
+  for (const g of transforms(sym)) {
+    const js = ids.map((i) => nodeAt(net, g.f(net.nodes[i]), 1e-6));
+    if (js.some((j) => j < 0)) continue;
+    for (const j of js) parent[root(j)] = root(js[0]);
+    spot.set(js[0], g.f(target));
+  }
+  // Nodes a copy maps onto each other (across a mirror line) meet in the
+  // middle of their spots, so the copies stay alike.
+  const spots = new Map();
+  for (const [j, q] of spot) {
+    const r = root(j);
+    if (!spots.has(r)) spots.set(r, []);
+    spots.get(r).push(q);
+  }
+  spot.clear();
+  for (const [r, qs] of spots) {
+    const th = qs.reduce((a, q) => a + wpi(q.th - qs[0].th), 0) / qs.length;
+    spot.set(r, { th: wrap(qs[0].th + th), t: qs.reduce((a, q) => a + q.t, 0) / qs.length });
+  }
+  const w = work(net);
+  const moved = [];
+  w.nodes.forEach((_, i) => {
+    const r = root(i);
+    if (r !== i) w.dead.add(i);
+  });
+  for (const [r0] of spot) {
+    const r = root(r0), q = spot.get(r0);
+    const n = w.nodes[r];
+    const rim = target.rim >= 0 ? target.rim : -1;
+    w.nodes[r] = { th: wrap(q.th), t: rim >= 0 ? rim : q.t, rim, ...(n.d ? { d: n.d } : {}) };
+    moved.push(w.nodes[r]);
+  }
+  for (const e of w.edges) { e.a = root(e.a); e.b = root(e.b); if (e.a === e.b) e.dead = true; }
+  prune(w);
+  const out = finish(w);
+  if (anyCrossing(out, shape)) return net;
+  // Pieces that could not be traced (lines folded over) mean it didn't work.
+  const area = (n) => faces(n, shape).reduce((a, f) => a + f.area, 0);
+  if (Math.abs(area(out) - area(net)) > 1e-3 * area(net) + 1) return net;
+  return out;
+}
+
+/**
+ * Takes nodes away (indices, with copies) and keeps the pieces round them:
+ * a node between two lines is smoothed out (its lines become one), any
+ * other joins its nearest neighbour (on a rim, its neighbour along the
+ * rim), as deleting a node does in a vector drawing app.
+ */
+export function dissolveNodes(net, shape, ids, sym = {}) {
+  let out = net;
+  const spots = ids.map((i) => ({ th: net.nodes[i].th, t: net.nodes[i].t }));
+  for (const q of spots) {
+    const i = nodeAt(out, q, 1e-7);
+    if (i < 0) continue;
+    const n = out.nodes[i], A = adjacency(out)[i], nb = A.map((k) => other(out.edges[k], i));
+    const rimNb = nb.filter((j) => n.rim >= 0 && out.nodes[j].rim === n.rim);
+    if (nb.length === 2 && (n.rim < 0 || rimNb.length === 2)) {
+      // Between two lines: they become one, if that crosses nothing.
+      const next = removeNodes(out, shape, [i], sym);
+      if (next.edges.length === out.edges.length - orbit(out, i, sym).length && !anyCrossing(next, shape)) { out = next; continue; }
+    }
+    // Else into the nearest neighbour.
+    const m = metric(shape, n);
+    const cands = (n.rim >= 0 ? rimNb : nb).map((j) => [j, Math.hypot(...m(out.nodes[j]))]).sort((a, b) => a[1] - b[1]);
+    for (const [j] of cands) {
+      const next = mergeNodes(out, shape, [j, i], sym, j);
+      if (next !== out) { out = next; break; }
+    }
+  }
+  return out;
+}
+
 /**
  * Joins pieces (face indices) into one, with their copies: the lines
  * between any two of them go, and a node left between two lines that
@@ -895,9 +999,16 @@ function clipWedge(P, sym) {
   const at = (x, y) => Math.abs(x - lo) < 1e-9 ? lo : Math.abs(x - hi) < 1e-9 ? hi : null;
   out.cut = out.map((p, i) => { const q = out[(i + 1) % out.length], a = at(p[0]); return a !== null && a === at(q[0]); });
   // Cut on both sides, the copies join all the way round the lamp: the cuts
-  // stay as lines then, or the pieces would be one ring.
+  // stay as lines then, or the pieces would be one ring. With mirrors, the
+  // mirror line nearest the outline's middle (the one it was drawn across)
+  // is the one whose cut goes.
   const sides = new Set(out.flatMap((p, i) => (out.cut[i] ? [at(p[0])] : [])));
-  if (sides.size > 1) out.cut = out.map(() => false);
+  if (sides.size > 1) {
+    if (sym.mirror) {
+      const main = Math.abs(c - lo) <= Math.abs(c - hi) ? lo : hi;
+      out.cut = out.map((p, i) => out.cut[i] && at(p[0]) === main);
+    } else out.cut = out.map(() => false);
+  }
   return out;
 }
 

@@ -385,6 +385,60 @@ test('pieces can be merged', async ({ page, isMobile }) => {
   await expect(page.getByRole('button', { name: /^Undo/ }).first()).toBeEnabled();
 });
 
+test('the cut tool splits pieces along a line between two clicks', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  const first = await ready(page);
+  const before = await pieces(page);
+  await page.keyboard.press('k');
+  await expect(page.getByRole('button', { name: 'Cut pieces (K)' })).toHaveAttribute('aria-pressed', 'true');
+  const box = await canvas(page).boundingBox();
+  await canvas(page).click({ position: { x: box.width * 0.35, y: box.height * 0.78 } });
+  await expect(page.getByRole('status').first()).toHaveText(/click where the cut ends/);
+  await canvas(page).click({ position: { x: box.width * 0.65, y: box.height * 0.78 } });
+  await ready(page, first);
+  expect(await pieces(page)).toBeGreaterThan(before);
+});
+
+test('a box selects nodes; they merge into one, and deleted nodes keep the pieces', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'a box needs a mouse; touch turns the view');
+  await page.goto('./tools/lamp-panels/');
+  let ready0 = await ready(page);
+  const before = await pieces(page);
+  await page.keyboard.press('v');
+  const box = await canvas(page).boundingBox();
+  const band = async (x0, y0, x1, y1, modifiers = []) => {
+    for (const m of modifiers) await page.keyboard.down(m);
+    await page.mouse.move(box.x + box.width * x0, box.y + box.height * y0);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * x1, box.y + box.height * y1, { steps: 8 });
+    await page.mouse.up();
+    for (const m of modifiers) await page.keyboard.up(m);
+  };
+  // From below the lamp up over the bottom rim and a row of nodes.
+  await band(0.47, 0.98, 0.56, 0.74);
+  const info = page.locator('.lp-ctx-info');
+  await expect(info).toHaveText(/^\d+ selected$/);
+  const n = Number((await info.textContent()).match(/\d+/)[0]);
+  expect(n).toBeGreaterThan(1);
+  // Shift adds another box to it.
+  await band(0.30, 0.98, 0.36, 0.80, ['Shift']);
+  await expect(info).not.toHaveText(`${n} selected`);
+  await page.keyboard.press('Escape');
+  await band(0.47, 0.98, 0.56, 0.74);
+  await page.keyboard.press('j');
+  ready0 = await ready(page, ready0);
+  const merged = await pieces(page);
+  expect(merged).toBeLessThan(before);
+  // Nodes deleted: each joins a neighbour, the pieces round them stay.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.lp-ctx')).toBeHidden();
+  await band(0.33, 0.98, 0.46, 0.72);
+  await expect(page.locator('.lp-ctx')).toBeVisible();
+  await page.keyboard.press('Delete');
+  await ready(page, ready0);
+  expect(await pieces(page)).toBeGreaterThan(merged / 2);
+});
+
 for (const scheme of ['light', 'dark']) {
   test(`no accessibility violations (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
