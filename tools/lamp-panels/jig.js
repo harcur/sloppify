@@ -42,6 +42,9 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
   const o = { ...JIG_DEFAULTS, ...opts };
   const V = mesh.verts, X = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
   const [, hi] = glassFaces(glass), t = glass.thickness || 0.5, hw = o.width / 2;
+  // How thick the ribs' base and the bosses are: the rib's height off the
+  // glass, less the air gap.
+  const thick = Math.max(2, o.depth - o.gap);
   const tris = [];
   // One closed solid, its triangles all turned the same way; turned
   // outwards if they came out inwards (its volume is then negative).
@@ -124,10 +127,9 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
       const g0 = seg[Math.max(0, j - 1)], g1 = seg[Math.min(seg.length - 1, j)];
       const d = norm(add(g0.d, g1.d)), m = norm(sub(add(g0.m, g1.m), mul(d, dot(add(g0.m, g1.m), d))));
       const side = norm(cross(d, m)), miter = 1 / Math.max(0.5, dot(side, g1.side));
-      const end = (j === 0 || j === P.length - 1) && junction(ch.nodes[j]);
-      return { p: P[j], m, side, miter, L: [g0.L, g1.L].filter(Boolean), R: [g0.R, g1.R].filter(Boolean), more: end ? around.get(ch.nodes[j]) || [] : [] };
+      return { p: P[j], m, side, miter, L: [g0.L, g1.L].filter(Boolean), R: [g0.R, g1.R].filter(Boolean) };
     };
-    const inside = (g, s) => ({ p: add(g.A, mul(g.d, s)), m: g.m, side: g.side, miter: 1, L: g.L ? [g.L] : [], R: g.R ? [g.R] : [], more: [] });
+    const inside = (g, s) => ({ p: add(g.A, mul(g.d, s)), m: g.m, side: g.side, miter: 1, L: g.L ? [g.L] : [], R: g.R ? [g.R] : [] });
     const st = [];
     let s0 = junction(ch.nodes[0]) ? o.clear : 0, s1 = junction(ch.nodes[P.length - 1]) ? total - o.clear : total;
     if (s1 - s0 < 2) s0 = s1 = -1;
@@ -147,10 +149,11 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
       return Math.max(...other.map((pl) => zOf(pl, p, S.m))) - t;
     };
     const gl = (S, x) => face(S, S.L, S.R, x), gr = (S, x) => face(S, S.R, S.L, x);
+    // The base: an air gap clear of the glass across its width, and the
+    // same thickness all along.
     const levels = (S) => {
-      const at = [gl(S, -hw), gl(S, 0), gr(S, 0), gr(S, hw), ...S.more.flatMap((pl) => [-hw, 0, hw].map((x) => zOf(pl, add(S.p, mul(S.side, x * S.miter)), S.m)))];
-      const bottom = Math.max(...at) + o.gap;
-      return { bottom, top: Math.max(bottom + 2, Math.max(gl(S, 0), gr(S, 0)) + o.depth) };
+      const bottom = Math.max(gl(S, -hw), gl(S, 0), gr(S, 0), gr(S, hw)) + o.gap;
+      return { bottom, top: bottom + thick };
     };
     // Outlines across the rib (x across, z out from the glass), counter-
     // clockwise.
@@ -161,7 +164,11 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
       const zr = Math.min(gl(S, -rw), gr(S, rw)) - rh;
       return [[-hw, gl(S, -hw)], [-rw, gl(S, -rw)], [-rw, zr], [rw, zr], [rw, gr(S, rw)], [hw, gr(S, hw)], [hw, zc], [-hw, zc]];
     };
-    extrude(st, baseOf);
+    // At a junction the base runs on past the node, half its width, so the
+    // ribs meeting there overlap.
+    const past = (S, d) => ({ ...S, s: S.s + d, p: add(S.p, mul(norm(sub(S === st[0] ? st[1].p : st[st.length - 2].p, S.p)), -Math.abs(d))) });
+    const ends = [junction(ch.nodes[0]) ? [past(st[0], -hw)] : [], junction(ch.nodes[P.length - 1]) ? [past(st[st.length - 1], hw)] : []];
+    extrude([...ends[0], ...st, ...ends[1]], baseOf);
     if (s0 >= 0) extrude(st.filter((S) => S.s >= s0 - 1e-6 && S.s <= s1 + 1e-6), stripOf);
   }
 
@@ -181,15 +188,18 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
     solid(list);
   }
 
-  // A boss at every junction, an air gap clear of the glass, joining the
-  // ribs that meet there.
+  // A boss at every junction, joining the ribs that meet there: a disc as
+  // thick as the ribs' base, an air gap clear of the glass.
   for (const [v, nsum] of vn) {
     if (!junction(v) || !keep(X(v))) continue;
-    const m = norm(nsum), u = norm(cross(m, Math.abs(m[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(m, u), K = 12, r = hw * 1.4, c = X(v);
+    const m = norm(nsum), u = norm(cross(m, Math.abs(m[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(m, u), K = 16, r = hw * 1.5, c = X(v);
     const ring = Array.from({ length: K }, (_, k) => add(c, add(mul(u, r * Math.cos((k / K) * 2 * Math.PI)), mul(w, r * Math.sin((k / K) * 2 * Math.PI)))));
     const planes = around.get(v) || [];
-    const bottom = Math.max(...[c, ...ring].flatMap((p) => planes.map((pl) => zOf(pl, p, m)))) + o.gap;
-    const top = Math.max(bottom + 2, Math.max(...planes.map((pl) => zOf(pl, c, m))) + o.depth);
+    // Clear of the glass at the node (each piece's plane there; a steep
+    // one's plane further out says nothing about the glass).
+    const zs = planes.filter((pl) => dot(pl.n, m) > 0.5).map((pl) => zOf(pl, c, m));
+    const bottom = Math.max(...(zs.length ? zs : [hi])) + o.gap;
+    const top = bottom + thick;
     const lo = ring.map((p) => add(p, mul(m, bottom))), up = ring.map((p) => add(p, mul(m, top)));
     const cb = add(c, mul(m, bottom)), ct = add(c, mul(m, top)), list = [];
     for (let k = 0; k < K; k++) {

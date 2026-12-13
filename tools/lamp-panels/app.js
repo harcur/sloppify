@@ -38,6 +38,8 @@ const saving = await guardStore(store, name);
 
 const TOOLS = ['select', 'draw', 'cut', 'stamp', 'fill', 'paint', 'sculpt', 'erase'];
 const COLOURS = PALETTE.map(([id]) => id);
+// The piece holder whole, or a slice of it: 1/2, 1/3, ... of a turn.
+const SLICES = [1, 2, 3, 4, 6, 8, 12];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
   tool: 'select', size: 45, labels: false, solid: true, ghost: true, magnet: true,
@@ -87,7 +89,7 @@ function cleanSettings(s) {
       clear: num((o.jig || {}).clear, 0, 40, DEFAULTS.jig.clear),
       gap: num((o.jig || {}).gap, 0, 20, DEFAULTS.jig.gap),
       ridge: typeof (o.jig || {}).ridge === 'boolean' ? o.jig.ridge : DEFAULTS.jig.ridge,
-      parts: Math.round(num((o.jig || {}).parts, 1, 24, DEFAULTS.jig.parts)),
+      parts: SLICES.includes((o.jig || {}).parts) ? o.jig.parts : DEFAULTS.jig.parts,
       show: (o.jig || {}).show === true,
     },
     fill: {
@@ -561,14 +563,20 @@ const renderFields = [
 ];
 // The piece holder: a 3D printed jig the glass sits on while it's tacked.
 const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; updateRender(); if (k === 'parts') jigButtons(); };
-const jigParts = h('div', { class: 'lp-buttons' });
+// Whole, or one slice: where the lamp repeats every slice, that one slice
+// fits every place round it (tack, turn the lamp, tack again); where it
+// doesn't, every slice is different, and each can be downloaded.
+const jigParts = h('div', { class: 'lp-buttons' }), jigNote = h('p', { class: 'lp-help' });
 function jigButtons() {
-  const n = settings.jig.parts;
+  const n = settings.jig.parts, repeats = settings.sym.n % n === 0;
+  jigNote.hidden = n === 1;
+  jigNote.textContent = n === 1 ? '' : T(repeats ? 'jig.repeats' : 'jig.differs', { k: n, n: settings.sym.n });
   jigParts.replaceChildren(
-    btn(T('jig.download'), () => downloadJig(-1), 'btn btn-primary'),
-    ...(n > 1 ? Array.from({ length: n }, (_, i) => btn(T('jig.part', { i: i + 1 }), () => downloadJig(i))) : []),
+    btn(T(n === 1 ? 'jig.download' : 'jig.downloadSlice'), () => downloadJig(n === 1 ? -1 : 0), 'btn btn-primary'),
+    ...(n > 1 && !repeats ? Array.from({ length: n - 1 }, (_, i) => btn(T('jig.part', { i: i + 2 }), () => downloadJig(i + 1))) : []),
   );
 }
+jigParts.refresh = jigButtons;
 jigButtons();
 const jigFields = h('div', {},
   keep(checkField(T('jig.show'), () => settings.jig.show, jigSet('show'))),
@@ -576,10 +584,12 @@ const jigFields = h('div', {},
     keep(numberField(T('jig.width'), () => settings.jig.width, jigSet('width'), { min: 2, max: 30, step: 0.5 })),
     keep(numberField(T('jig.depth'), () => settings.jig.depth, jigSet('depth'), { min: 5, max: 60, step: 1 })),
     keep(numberField(T('jig.clear'), () => settings.jig.clear, jigSet('clear'), { min: 0, max: 40, step: 0.5 }, T('jig.clearHelp'))),
-    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp'))),
-    keep(numberField(T('jig.parts'), () => settings.jig.parts, jigSet('parts'), { min: 1, max: 24 }, T('jig.partsHelp')))),
+    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp')))),
   keep(checkField(T('jig.ridge'), () => settings.jig.ridge, jigSet('ridge'))),
-  jigParts,
+  keep(segField(T('jig.slice'), SLICES.map((k) => [k, k === 1 ? T('jig.whole') : `1/${k}`]), () => settings.jig.parts, jigSet('parts'))),
+  h('p', { class: 'lp-help' }, T('jig.sliceHelp')),
+  jigNote,
+  keep(jigParts),
 );
 const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
 const patternTab = h('div', {},
@@ -966,15 +976,17 @@ async function openInSvgPanels() {
 let jigCache = null, jigOf = null;
 function jigTris() {
   if (!result) return null;
-  if (jigOf !== result || !jigCache) { jigCache = buildJig(result, result.pattern.pieces, settings.glass, settings.jig); jigOf = result; }
+  // The slice that will be printed (the first), or the whole.
+  const { parts } = settings.jig;
+  if (jigOf !== result || !jigCache) { jigCache = buildJig(result, result.pattern.pieces, settings.glass, settings.jig, parts, parts > 1 ? 0 : -1); jigOf = result; }
   return jigCache;
 }
 function downloadJig(part) {
   if (!result) return;
   const { parts } = settings.jig;
-  const tris = part < 0 ? jigTris() : buildJig(result, result.pattern.pieces, settings.glass, settings.jig, parts, part);
+  const tris = part < 0 || part === 0 ? jigTris() : buildJig(result, result.pattern.pieces, settings.glass, settings.jig, parts, part);
   if (!tris || !tris.length) { announce(T('jig.none')); return; }
-  saveFile(new Blob([stl(tris)], { type: 'model/stl' }), part < 0 ? 'lamp-jig.stl' : `lamp-jig-part-${part + 1}.stl`);
+  saveFile(new Blob([stl(tris)], { type: 'model/stl' }), part < 0 ? 'lamp-jig.stl' : `lamp-jig-${part + 1}-of-${parts}.stl`);
 }
 function saveSvg(svg, file) { saveFile(new Blob([svg], { type: 'image/svg+xml' }), file); }
 function saveFile(blob, file) {
