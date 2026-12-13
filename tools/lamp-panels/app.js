@@ -20,7 +20,6 @@ import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { layoutNet, netFromDesign } from './convert.js';
 import { buildJig, stl, JIG_DEFAULTS } from './jig.js';
-import { FINISHES } from './render.js';
 import { PALETTE, setTint, carryTints, cleanTints, compactTints } from './tint.js';
 
 extendStrings(strings);
@@ -48,7 +47,7 @@ const DEFAULTS = {
   sculpt: { mode: 'raise', radius: 60, strength: 4 },
   erase: { radius: 10 },
   paint: { colour: 'amber' },
-  render: { on: true, foil: 1.6, finish: 'silver' },
+  render: { on: true, foil: 1.6 },
   jig: { ...JIG_DEFAULTS, parts: 1, show: false },
   fill: { by: 'count', count: 6 },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
@@ -81,7 +80,6 @@ function cleanSettings(s) {
     render: {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
       foil: num((o.render || {}).foil, 0, 5, DEFAULTS.render.foil),
-      finish: FINISHES.includes((o.render || {}).finish) ? o.render.finish : DEFAULTS.render.finish,
     },
     jig: {
       width: num((o.jig || {}).width, 2, 30, DEFAULTS.jig.width),
@@ -550,7 +548,6 @@ const printArea = h('div', { class: 'lp-print', 'aria-hidden': 'true' });
 const renderFields = [
   keep(checkField(T('render.on'), () => settings.render.on, (v) => { settings.render.on = v; save(); updateRender(); refreshFields(); })),
   keep(numberField(T('render.foil'), () => settings.render.foil, (v) => { settings.render.foil = v; save(); showMesh(); }, { min: 0, max: 5, step: 0.1 }, T('render.foilHelp'))),
-  keep(segField(T('render.finish'), FINISHES.map((k) => [k, T(`finish.${k}`)]), () => settings.render.finish, (v) => { settings.render.finish = v; save(); showMesh(); })),
 ];
 // The piece holder: a 3D printed jig the glass sits on while it's tacked.
 const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; updateRender(); if (k === 'parts') jigButtons(); };
@@ -885,7 +882,7 @@ function showMesh() {
       return { lo: at(lo), hi: at(hi) };
     });
   }
-  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass, foil: settings.render.foil, finish: settings.render.finish } });
+  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass, foil: settings.render.foil } });
   if (settings.jig.show) updateRender();
 }
 

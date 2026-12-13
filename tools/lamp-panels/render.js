@@ -51,8 +51,8 @@ void main() {
     // The jig: matt plastic.
     col = vC * (0.35 + 0.65 * facing);
   } else if (vK > 0.5) {
-    // Solder: round, with a soft sheen along the top.
-    col = vC * (0.45 + 0.55 * facing) + (vC + 0.04) * 0.8 * pow(facing, 12.0);
+    // Solder: black, as it looks with the lamp lit.
+    col = vC;
   } else {
     // Glass: glowing in its colour, a little uneven, as real glass is.
     float grain = 0.82 + 0.25 * noise(vP * vec3(0.05, 0.12, 0.05));
@@ -98,10 +98,6 @@ function compile(gl, vs, fs) {
   for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name.replace(/\[0\]$/, '')] = gl.getUniformLocation(p, a.name); }
   return { p, u };
 }
-
-// Solder as soldered, and the two usual patinas.
-export const FINISHES = ['silver', 'black', 'copper'];
-const FINISH = { silver: [0.42, 0.43, 0.45], black: [0.035, 0.035, 0.035], copper: [0.36, 0.14, 0.05] };
 
 const lin = (hex) => [1, 3, 5].map((k) => (parseInt(hex.slice(k, k + 2), 16) / 255) ** 2.2);
 const COLOUR = Object.fromEntries(PALETTE.map(([id, hex]) => [id, lin(hex)]));
@@ -165,7 +161,7 @@ export function buildScene(mesh, pieces, glass, jig = null) {
   // line covers the gap and that much of the glass either side; the tube is
   // as big as that, so it meets the faces at that width.
   const w = (glass.gap || 0) / 2 + (glass.foil ?? 1.6), ht = (hi - lo) / 2;
-  const r = Math.max(Math.hypot(w, ht), ht + 0.4), mid = (lo + hi) / 2, lead = FINISH[glass.finish] || FINISH.silver;
+  const r = Math.max(Math.hypot(w, ht), ht + 0.4), mid = (lo + hi) / 2, lead = [0, 0, 0];
   const at = (i) => add(X(i), mul(norm(vn.get(i)), mid));
   const S = 10;
   // (With the jig showing, there are no lead lines yet: it's what holds the
