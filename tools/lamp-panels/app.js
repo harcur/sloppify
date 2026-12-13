@@ -15,9 +15,11 @@ import * as E from './edit.js';
 import * as N from './net.js';
 import { createView } from './view.js';
 import { createProfileEditor } from './profile.js';
-import { sheetSVG, buildPattern } from './pattern.js';
+import { sheetSVG, piecesSVG, buildPattern } from './pattern.js';
+import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { layoutNet, netFromDesign } from './convert.js';
+import { PALETTE, setTint, carryTints, cleanTints, compactTints } from './tint.js';
 
 extendStrings(strings);
 
@@ -33,7 +35,9 @@ const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
-const TOOLS = ['select', 'draw', 'cut', 'stamp', 'fill', 'sculpt', 'erase'];
+const TOOLS = ['select', 'draw', 'cut', 'stamp', 'fill', 'paint', 'sculpt', 'erase'];
+const COLOURS = PALETTE.map(([id]) => id);
+const SOLDERS = ['silver', 'black', 'copper'];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
   tool: 'select', size: 45, labels: false, solid: true, ghost: true, magnet: true,
@@ -42,6 +46,8 @@ const DEFAULTS = {
   hole: false,
   sculpt: { mode: 'raise', radius: 60, strength: 4 },
   erase: { radius: 10 },
+  paint: { colour: 'amber' },
+  render: { on: true, lit: true, solder: 'silver' },
   fill: { by: 'count', count: 6 },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
 };
@@ -69,6 +75,12 @@ function cleanSettings(s) {
       strength: num(sc.strength, 0.2, 20, DEFAULTS.sculpt.strength),
     },
     erase: { radius: num((o.erase || {}).radius, 2, 100, DEFAULTS.erase.radius) },
+    paint: { colour: COLOURS.includes((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
+    render: {
+      on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
+      lit: typeof (o.render || {}).lit === 'boolean' ? o.render.lit : DEFAULTS.render.lit,
+      solder: SOLDERS.includes((o.render || {}).solder) ? o.render.solder : DEFAULTS.render.solder,
+    },
     fill: {
       by: ['count', 'size', 'flat'].includes((o.fill || {}).by) ? o.fill.by : DEFAULTS.fill.by,
       count: Math.round(num((o.fill || {}).count, 2, 40, DEFAULTS.fill.count)),
@@ -88,7 +100,7 @@ const editOpts = () => ({ sym: settings.sym, size: settings.size });
 
 function freshDesign(profile = PRESETS.dome, kind = 'rows') {
   const shapeDef = cleanProfile(profile);
-  return { shape: shapeDef, net: layoutNet(buildShape(shapeDef), shapeDef, kind, editOpts()) };
+  return { shape: shapeDef, net: layoutNet(buildShape(shapeDef), shapeDef, kind, editOpts()), tints: [] };
 }
 // A saved design: lead lines, or (saved before there were lead lines)
 // stamped panels and orbs, turned into lines once.
@@ -99,12 +111,12 @@ function loadDesign(src) {
   // Lines cut off from the rest (left by an older version) are joined up.
   // Curves drawn before they were kept as curves get their points marked.
   // Slivers along mirror lines (a line and its copy just apart) close up.
-  if (net) { const sh = buildShape(shapeDef), sym = editOpts().sym; return { shape: shapeDef, net: N.markCurves(N.mendMirrorSlivers(N.mend(net, sh, sym), sh, sym), sh) }; }
+  if (net) { const sh = buildShape(shapeDef), sym = editOpts().sym; return { shape: shapeDef, net: N.markCurves(N.mendMirrorSlivers(N.mend(net, sh, sym), sh, sym), sh), tints: cleanTints(src.tints) }; }
   if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
   try {
     const old = E.cleanDesign(src, shapeDef);
     if (!old.panels.length && !old.seeds.length) return null;
-    return { shape: shapeDef, net: netFromDesign(old, buildShape(shapeDef), editOpts()) };
+    return { shape: shapeDef, net: netFromDesign(old, buildShape(shapeDef), editOpts()), tints: [] };
   } catch {
     return null;
   }
@@ -121,7 +133,7 @@ function writeNow() {
   clearTimeout(saveTimer);
   saveTimer = 0;
   if (!saving) return;
-  store.set('design', { shape: design.shape, net: N.compactNet(design.net) });
+  store.set('design', { shape: design.shape, net: N.compactNet(design.net), tints: compactTints(design.tints) });
   store.set('settings', settings);
 }
 function save() {
@@ -194,6 +206,22 @@ function segField(legend, options, get, set) {
   el.refresh();
   return el;
 }
+// The glass colours, as a grid of swatches (radio buttons), each named.
+function swatchField() {
+  const name = uid('sw');
+  const inputs = PALETTE.map(([id, hex]) => {
+    const oid = uid('o');
+    const input = h('input', { type: 'radio', name, id: oid, value: id, class: 'lp-seg-input' });
+    input.addEventListener('change', () => { if (input.checked) setColour(id); });
+    const chip = h('span', { class: 'lp-chip', 'aria-hidden': 'true' });
+    chip.style.setProperty('--chip', hex);
+    return [input, h('label', { for: oid, class: 'lp-swatch', title: T(`colour.${id}`) }, chip, h('span', { class: 'lp-swatch-name' }, T(`colour.${id}`)))];
+  });
+  const el = h('fieldset', { class: 'lp-seg lp-swatches' }, h('legend', {}, T('colour')), h('div', { class: 'lp-swatch-grid' }, inputs.flat()));
+  el.refresh = () => inputs.forEach(([i]) => { i.checked = i.value === settings.paint.colour; });
+  el.refresh();
+  return el;
+}
 const btn = (label, onclick, cls = 'btn') => h('button', { type: 'button', class: cls, onclick }, label);
 const fieldset = (legend, ...kids) => h('fieldset', { class: 'lp-group' }, h('legend', {}, legend), ...kids);
 
@@ -205,6 +233,7 @@ const ICONS = {
   sculpt: '<path d="M3 17c3 0 4.5-7 9-7s6 7 9 7"/><path d="M3 21h18M12 3v4M9.5 5.5L12 3l2.5 2.5"/>',
   draw: '<path d="M4 19L9 6l6 8 5-9"/><path d="M4 19h.01M9 6h.01M15 14h.01M20 5h.01" stroke-width="4" stroke-linecap="round"/>',
   erase: '<path d="M9 20h11M4 15l8-9 7 6-7 8H8z"/>',
+  paint: '<path d="M5 11l7-7 7 7-7 7z"/><path d="M5 11h14"/><path d="M20 15c0 0 2 2.6 2 3.8a2 2 0 0 1-4 0c0-1.2 2-3.8 2-3.8z"/>',
   fill: '<path d="M3 3h18v18H3z"/><path d="M3 12h9l4-9M12 12l4 9M12 12l9-2" stroke-dasharray="2 2"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
@@ -249,7 +278,7 @@ const view = createView(canvas);
 view.setGhost(settings.ghost);
 const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
 const status = h('p', { class: 'lp-state', role: 'status' }, name);
-const TOOL_KEYS = { select: 'v', draw: 'd', cut: 'k', stamp: 's', fill: 'f', sculpt: 'b', erase: 'e' };
+const TOOL_KEYS = { select: 'v', draw: 'd', cut: 'k', stamp: 's', fill: 'f', paint: 'p', sculpt: 'b', erase: 'e' };
 const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL_KEYS[k], {
   'data-tool': k, 'aria-pressed': String(settings.tool === k), onclick: () => toolClick(k),
 }));
@@ -269,6 +298,7 @@ const CTX = [
   ['curve', 'curve', ['line'], () => curveSel(1), 'U'],
   ['straight', 'straight', ['line'], () => straightenSel(), 'Shift+L'],
   ['hole', 'hole', ['piece'], () => holeSel(), 'H'],
+  ['paint', 'paint', ['piece'], () => paintSel(), ''],
   ['fill', 'fill', ['piece'], () => fillSel(), ''],
   ['relax', 'relax', ['node', 'line', 'piece'], () => relaxSel(), 'R'],
   ['in', 'in', ['node', 'line', 'piece'], () => pushSel(-1), 'PageDown'],
@@ -329,6 +359,7 @@ const toolOpts = {
     keep(sliderField(T('sculpt.radius'), () => settings.sculpt.radius, (v) => { settings.sculpt.radius = v; save(); }, { min: 10, max: 400, step: 5 })),
     keep(sliderField(T('sculpt.strength'), () => settings.sculpt.strength, (v) => { settings.sculpt.strength = v; save(); }, { min: 0.2, max: 20, step: 0.2 })),
     h('div', { class: 'lp-buttons' }, btn(T('sculpt.flatten'), () => flattenSculpt()))),
+  paint: h('div', {}, toolHelp('paint'), keep(swatchField())),
   erase: h('div', {},
     toolHelp('erase'),
     keep(sliderField(T('eraseSize'), () => settings.erase.radius, (v) => { settings.erase.radius = v; save(); }, { min: 2, max: 100, step: 1 }))),
@@ -504,7 +535,15 @@ const totals = h('dl', { class: 'lp-totals' });
 const checks = h('ul', { class: 'lp-checks' });
 const sheet = h('div', { class: 'lp-sheet' });
 const printArea = h('div', { class: 'lp-print', 'aria-hidden': 'true' });
+// The finished lamp: shown while the Pattern panel is open.
+const renderFields = [
+  keep(checkField(T('render.on'), () => settings.render.on, (v) => { settings.render.on = v; save(); updateRender(); refreshFields(); })),
+  keep(checkField(T('render.lit'), () => settings.render.lit, (v) => { settings.render.lit = v; save(); updateRender(); })),
+  keep(segField(T('render.solder'), SOLDERS.map((k) => [k, T(`solder.${k}`)]), () => settings.render.solder, (v) => { settings.render.solder = v; save(); updateRender(); })),
+];
+const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
 const patternTab = h('div', {},
+  fieldset(T('render'), h('p', { class: 'lp-help' }, T('render.help')), ...renderFields, renderNote),
   fieldset(T('glass'),
     h('div', { class: 'lp-row' },
       keep(numberField(T('thickness'), () => settings.glass.thickness, (v) => { settings.glass.thickness = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.1 })),
@@ -518,6 +557,9 @@ const patternTab = h('div', {},
   h('p', { class: 'lp-help' }, T('sheetHelp')),
   h('div', { class: 'lp-buttons' }, btn(T('download'), () => download(), 'btn btn-primary'), btn(T('print'), () => printPattern())),
   sheet,
+  h('h2', { class: 'lp-h2' }, T('outlines')),
+  h('p', { class: 'lp-help' }, T('outlinesHelp')),
+  h('div', { class: 'lp-buttons' }, btn(T('outlines.download'), () => downloadOutlines()), btn(T('outlines.open'), () => openInSvgPanels())),
 );
 
 // Tabs
@@ -537,6 +579,16 @@ function showTab(i, focus = false) {
   tabPanels.forEach((p, k) => { p.hidden = k !== i; });
   if (focus) tabBtns[i].focus();
   if (tabs[i][0] === 'pattern') renderSheet();
+  updateRender();
+}
+// The render shows while the Pattern panel is open; on a phone, where the
+// options sheet covers the view, while Pattern is the tab picked in it.
+function updateRender() {
+  const shown = tabs[currentTab][0] === 'pattern' && (narrow.matches || panelOpen);
+  const on = settings.render.on && shown;
+  const ok = view.setRender(on, { lit: settings.render.lit, solder: settings.render.solder });
+  renderNote.hidden = ok;
+  canvas.dataset.render = String(on && ok);
 }
 const tablist = h('div', { class: 'lp-tablist', role: 'tablist', 'aria-label': T('tabs') }, tabBtns);
 tablist.addEventListener('keydown', (e) => {
@@ -591,6 +643,7 @@ function togglePanel(i, refocus = false, focus = true) {
   panelBox.hidden = !open;
   if (open) { showTab(i); panelTitle.textContent = T(`tab.${tabs[i][0]}`); }
   boxBtns.forEach((b, k) => b.setAttribute('aria-expanded', String(open && k === currentTab)));
+  updateRender();
   // The box's own tabs are hidden here (the top bar has them): focus goes to its panel.
   if (open && focus) tabPanels[currentTab].focus();
   else if (refocus) boxBtns[currentTab].focus();
@@ -624,7 +677,7 @@ function arrange() {
     canvasWrap.append(panelBox);
   }
 }
-narrow.addEventListener('change', () => { arrange(); setInsets(); });
+narrow.addEventListener('change', () => { arrange(); setInsets(); updateRender(); });
 const helpText = () => { viewHelp.textContent = T(narrow.matches ? 'viewHelp' : 'viewHelpWide'); };
 narrow.addEventListener('change', helpText);
 helpText();
@@ -690,7 +743,12 @@ function refreshFields() {
 
 function commit(next, base = design) {
   // Lines cut off from the rest are joined up, so no ring is left blank.
-  if (next.net !== base.net) next = { ...next, net: N.mend(next.net, next.shape === base.shape ? shape : buildShape(next.shape), settings.sym) };
+  if (next.net !== base.net) {
+    const sh = next.shape === base.shape ? shape : buildShape(next.shape);
+    next = { ...next, net: N.mend(next.net, sh, settings.sym) };
+    // Every piece takes the colour of the piece its middle was in.
+    if (next.tints === base.tints) next.tints = carryTints(base.net, next.net, sh, base.tints);
+  }
   past.push(base);
   if (past.length > 60) past.shift();
   future.length = 0;
@@ -781,7 +839,7 @@ function showMesh() {
       return { lo: at(lo), hi: at(hi) };
     });
   }
-  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids });
+  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass } });
 }
 
 function showLabels() {
@@ -821,6 +879,7 @@ const svgText = () => ({
   count: (n) => T('svg.count', { n }),
   scale: T('svg.scale'),
   page: (i, n) => T('svg.page', { i, n }),
+  tint: (id) => T(`colour.${id}`),
 });
 const parseSvg = (s) => new DOMParser().parseFromString(s, 'image/svg+xml').documentElement;
 function renderSheet() {
@@ -834,8 +893,24 @@ function renderSheet() {
 function download() {
   if (!result) return;
   const [svg] = sheetSVG(result.pattern, svgText(), { width: 180 });
+  saveSvg(svg, 'lamp-pattern.svg');
+}
+// Every piece as a bare outline, for svg panels or any cutting program.
+function downloadOutlines() {
+  if (result) saveSvg(piecesSVG(result.pattern), 'lamp-pieces.svg');
+}
+// svg panels opens with the outlines, handed over in the link (after the #,
+// so it never leaves the browser); the two tools share no saved state.
+async function openInSvgPanels() {
+  if (!result) return;
+  const url = `../svg-panels/${await encodeHandoff('svg', piecesSVG(result.pattern))}`;
+  writeNow();
+  const w = window.open(url, '_blank');
+  if (w) w.opener = null; else location.assign(url);
+}
+function saveSvg(svg, file) {
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-  const a = h('a', { href: url, download: 'lamp-pattern.svg' });
+  const a = h('a', { href: url, download: file });
   document.body.append(a);
   a.click();
   a.remove();
@@ -910,8 +985,35 @@ function applyAt(d, hit, dir) {
   const tool = settings.tool, sym = settings.sym;
   if (tool === 'stamp') return { ...d, net: N.stampOutline(d.net, shape, stampOutline(hit, dir), { sym, hole: settings.hole, minArea: minArea() }) };
   if (tool === 'erase') { markErase(hit); return d; }
+  if (tool === 'paint') return paintAt(d, hit);
   if (tool === 'sculpt') return { ...d, shape: E.sculptDab(d.shape, shape, hit.th, hit.t, { ...settings.sculpt, strength: settings.sculpt.strength * dabShare }, sym) };
   return d;
+}
+
+// Paint gives the piece under the brush (and its copies) the colour picked;
+// clear glass takes the colour away.
+function paintAt(d, hit) {
+  const fi = N.faceAt(d.net, shape, hit);
+  if (fi < 0 || N.holeFaces(d.net, shape).has(fi)) return d;
+  const c = settings.paint.colour === 'clear' ? null : settings.paint.colour;
+  const tints = setTint(d.net, shape, d.tints, fi, c, settings.sym);
+  return tints === d.tints ? d : { ...d, tints };
+}
+function paintSel() {
+  const pieces = resolved().filter((r) => r.kind === 'piece');
+  if (!pieces.length) return;
+  const c = settings.paint.colour === 'clear' ? null : settings.paint.colour;
+  let tints = design.tints;
+  for (const r of pieces) tints = setTint(design.net, shape, tints, r.i, c, settings.sym);
+  if (tints === design.tints) return;
+  commit({ ...design, tints });
+  announce(T('painted', { colour: T(`colour.${settings.paint.colour}`) }));
+}
+function setColour(id) {
+  settings.paint.colour = id;
+  save();
+  refreshFields();
+  announce(T('colourNow', { colour: T(`colour.${id}`) }));
 }
 
 // Erase marks the nodes its brush passes over (and their copies) and they
@@ -949,7 +1051,7 @@ function startStroke(hit) {
 function extendStroke(hit) {
   const last = stroke.pts[stroke.pts.length - 1];
   const P = shape.point(last.th, last.t), Q = shape.point(hit.th, hit.t), d = dist(P, Q);
-  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'sculpt' ? settings.sculpt.radius * DAB : eraseRadius() * 0.5;
+  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'sculpt' ? settings.sculpt.radius * DAB : settings.tool === 'paint' ? 5 : eraseRadius() * 0.5;
   if (d < spacing) return;
   const f = spacing / d;
   let next = { th: wrap(last.th + N.wpi(hit.th - last.th) * f), t: last.t + (hit.t - last.t) * f };
@@ -1018,6 +1120,10 @@ function previewAt(hit) {
   if (tool === 'sculpt') {
     const r = settings.sculpt.radius;
     return G.map((g) => { const q = g.f(hit); return { pts: circle(q.th, q.t, r), dash: true }; });
+  }
+  if (tool === 'paint') {
+    const fi = N.faceAt(design.net, shape, hit);
+    return fi < 0 ? [] : pieceCopies(design.net, fi).map((f, k) => ({ pts: pieceOutline(design.net, f), dash: k > 0 }));
   }
   if (tool === 'fill') {
     const fi = N.faceAt(design.net, shape, hit);
@@ -2232,6 +2338,9 @@ document.addEventListener('keydown', (e) => {
     refreshFields(); save();
     announce(T('sculpt.radiusNow', { v: settings.sculpt.radius }));
     centreOverlay();
+  } else if ((k === '[' || k === ']') && settings.tool === 'paint') {
+    const i = COLOURS.indexOf(settings.paint.colour) + (k === ']' ? 1 : -1);
+    setColour(COLOURS[(i + COLOURS.length) % COLOURS.length]);
   } else if ((k === '[' || k === ']') && settings.tool === 'erase') {
     settings.erase.radius = sizeKey(k, settings.erase.radius, 2, 100, 2);
     refreshFields(); save();

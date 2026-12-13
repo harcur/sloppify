@@ -7,9 +7,14 @@
 import { buildShape, dist } from './shape.js';
 import { solveNet } from './solve.js';
 import { buildPattern } from './pattern.js';
+import { tintFaces } from './tint.js';
 
+// Each piece carries its glass colour (an id from tint.js, or null).
 export function computeMesh(design, settings, shape = buildShape(design.shape)) {
-  return solveNet(design.net, shape);
+  const mesh = solveNet(design.net, shape);
+  const tint = tintFaces(design.net, shape, design.tints);
+  for (const f of mesh.faces) f.tint = tint.get(f.nf) ?? null;
+  return mesh;
 }
 
 // How far the panels stray from the shape: largest corner distance.

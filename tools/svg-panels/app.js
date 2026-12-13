@@ -7,6 +7,7 @@ import { h } from '../../shared/dom.js';
 import { icon } from '../../shared/icons.js';
 import { openStore } from '../../shared/storage.js';
 import { toast } from '../../shared/toast.js';
+import { decodeHandoff } from '../../shared/handoff.js';
 import { strings } from './strings.js';
 import { IDENTITY, multiply, parseTransform, shapeToPath } from './geometry.js';
 import { EXAMPLE_SVG } from './example.js';
@@ -588,6 +589,16 @@ view.addEventListener('drop', (e) => {
 
 syncSheetFields();
 
-// Reopen the drawing kept from last time.
-const kept = saving ? store.get('drawing', null) : null;
-if (kept && typeof kept.text === 'string' && kept.text) load(kept.text, typeof kept.file === 'string' ? kept.file : t(k('exampleFile')), { restoring: true });
+// A drawing handed over in the link (from another tool, such as lamp
+// panels) opens as if it were a file opened here; the link is then cleared,
+// so a reload doesn't open it again. Otherwise the drawing kept from last
+// time reopens.
+const handing = /^#svg=/.test(location.hash);
+const handed = handing ? await decodeHandoff(location.hash, 'svg', MAX_BYTES) : null;
+if (handing) history.replaceState(null, '', location.pathname + location.search);
+if (handed) load(handed, t(k('linkFile')));
+else if (handing) fail('badLink', '');
+else {
+  const kept = saving ? store.get('drawing', null) : null;
+  if (kept && typeof kept.text === 'string' && kept.text) load(kept.text, typeof kept.file === 'string' ? kept.file : t(k('exampleFile')), { restoring: true });
+}
