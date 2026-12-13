@@ -3,16 +3,11 @@
 
 /**
  * The finished lamp, drawn with WebGL: every piece as glass of its real
- * thickness and colour, a rounded, shiny solder bead along every seam (as
- * in copper foil work), and a bulb inside. Lit, the room goes dark and the
- * glass glows with the light coming through it; unlit, it's seen in a
- * bright studio. Draws only when asked, with the editor's camera.
- *
- * The shading is the usual physically based set, written here from the
- * published formulas: Schlick's Fresnel approximation (1994), the GGX
- * microfacet distribution (Walter et al. 2007), and Krzysztof Narkowicz's
- * fit of the ACES filmic tone curve (2015, public domain). Hammered glass
- * is value noise bending the surface normal.
+ * thickness, glowing in its colour, with the lead lines as plain flat bands
+ * over the seams, outside and in. Kept simple on purpose: no lighting to
+ * speak of, just glow and a little shading so the shape reads. Optionally
+ * the piece holder (jig, see jig.js) shows under the glass. Draws only
+ * when asked, with the editor's camera.
  */
 
 import { sub, dot, cross, norm, add, mul } from './shape.js';
@@ -32,7 +27,6 @@ void main() {
   vP = aP; vN = aN; vC = aC; vK = aK;
   vec3 v = aP - uEye;
   float z = dot(v, uF);
-  // Perspective depth between NEAR and FAR (mm from the eye).
   gl_Position = vec4(uProj.x * dot(v, uR) + uProj.y * z, uProj.z * dot(v, uU), uDepth.x * z + uDepth.y, z);
 }`;
 
@@ -40,11 +34,8 @@ const FS = `
 precision highp float;
 varying vec3 vP, vN, vC;
 varying float vK;
-uniform vec3 uEye, uBulb;
-uniform float uLit, uBulbPow, uScale;
-uniform vec3 uSolder;
-uniform float uRough;
-
+uniform vec3 uEye;
+uniform float uAlpha;
 float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float noise(vec3 x) {
   vec3 i = floor(x), f = fract(x);
@@ -52,65 +43,25 @@ float noise(vec3 x) {
   return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
              mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
 }
-// A studio: a floor-to-sky gradient, a big soft key light and a strip light.
-vec3 studio(vec3 d) {
-  vec3 c = mix(vec3(0.16, 0.15, 0.14), vec3(0.9, 0.92, 0.95), smoothstep(-0.35, 0.7, d.y));
-  c += 2.4 * vec3(1.0, 0.96, 0.9) * smoothstep(0.78, 0.95, dot(d, normalize(vec3(-0.55, 0.65, 0.55))));
-  c += 1.6 * smoothstep(0.93, 0.985, dot(d, normalize(vec3(0.75, 0.25, -0.6))));
-  return c * mix(1.0, 0.05, uLit);
-}
-vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
-
 void main() {
-  vec3 V = normalize(uEye - vP);
-  vec3 N = normalize(vN);
+  vec3 V = normalize(uEye - vP), N = normalize(vN);
+  float facing = abs(dot(N, V));
   vec3 col;
-  if (vK > 1.5) {
-    // The bulb.
-    col = vec3(1.0, 0.82, 0.55) * mix(1.5, 12.0, uLit);
+  if (vK > 2.5) {
+    // The jig: matt plastic.
+    col = vC * (0.35 + 0.65 * facing);
   } else if (vK > 0.5) {
-    // Solder: a metal, so its reflection takes its colour.
-    if (dot(N, V) < 0.0) N = -N;
-    float nv = max(dot(N, V), 0.0);
-    vec3 R = reflect(-V, N);
-    vec3 F = uSolder + (1.0 - uSolder) * pow(1.0 - nv, 5.0);
-    vec3 env = mix(studio(R), studio(N) * 0.6, uRough);
-    // The bulb, as a light: GGX highlight on whatever faces it.
-    vec3 L = uBulb - vP; float dl = length(L); L /= dl;
-    vec3 H = normalize(L + V);
-    float a2 = uRough * uRough * uRough * uRough, nh = max(dot(N, H), 0.0);
-    float D = a2 / (3.14159 * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
-    float nl = max(dot(N, L), 0.0);
-    vec3 bulb = uLit * uBulbPow * nl / (dl * dl) * (F * D * 0.25 + uSolder * 0.15);
-    col = F * env + bulb;
+    // Lead lines: dark, flat.
+    col = vC * (0.6 + 0.4 * facing);
   } else {
-    // Glass: hammered, so the normal wanders a little.
-    vec3 q = vP * uScale;
-    vec3 b = vec3(noise(q), noise(q + 31.7), noise(q + 67.1)) - 0.5;
-    b += 0.5 * (vec3(noise(q * 2.7 + 5.1), noise(q * 2.7 + 41.3), noise(q * 2.7 + 83.9)) - 0.5);
-    vec3 Nh = normalize(N + 0.16 * (b - N * dot(b, N)));
-    float side = dot(Nh, V) < 0.0 ? -1.0 : 1.0;
-    vec3 Ns = Nh * side;
-    float nv = max(dot(Ns, V), 0.0);
-    float F = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
-    vec3 spec = studio(reflect(-V, Ns)) * F;
-    // Light from the bulb through the glass, scattered by it, whichever
-    // side it's seen from.
-    vec3 L = vP - uBulb; float dl = length(L); L /= dl;
-    float through = uBulbPow * abs(dot(N, L)) / (dl * dl);
-    // Streaks and density in the glass: slow, stretched noise.
-    vec3 sq = vP * vec3(0.045, 0.12, 0.045);
-    float grain = 0.6 + 0.55 * noise(sq) + 0.15 * noise(q * 0.9);
-    vec3 glow = (vC * vC * 0.9 + vC * 0.1) * through * grain;
-    // Daylight through it: the studio behind, softly.
-    vec3 day = vC * (0.3 + 0.45 * studio(-Ns).g + 0.35 * max(dot(Ns, normalize(vec3(-0.55, 0.65, 0.55))), 0.0)) * (0.85 + 0.25 * noise(sq));
-    col = mix(day, glow, uLit) * (1.0 - F) + spec;
+    // Glass: glowing in its colour, a little uneven, as real glass is.
+    float grain = 0.82 + 0.25 * noise(vP * vec3(0.05, 0.12, 0.05));
+    col = vC * grain * (0.85 + 0.25 * facing);
   }
-  gl_FragColor = vec4(pow(aces(col), vec3(1.0 / 2.2)), 1.0);
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), vK < 0.5 ? uAlpha : 1.0);
 }`;
 
-// The background: a backdrop that darkens to the corners, with a halo round
-// the bulb when it's lit.
+// The background: dark, lighter round the lamp, so the glow stands out.
 const BG_VS = `
 attribute vec2 aQ;
 varying vec2 vQ;
@@ -118,16 +69,13 @@ void main() { vQ = aQ; gl_Position = vec4(aQ, 0.9999, 1.0); }`;
 const BG_FS = `
 precision highp float;
 varying vec2 vQ;
-uniform float uLit;
 uniform vec3 uHalo;
 uniform vec2 uAspect;
 void main() {
-  float r = length(vQ * vec2(1.0, 0.8));
-  vec3 day = mix(vec3(0.93, 0.93, 0.92), vec3(0.72, 0.72, 0.71), smoothstep(0.2, 1.4, r));
-  vec3 night = mix(vec3(0.085, 0.075, 0.065), vec3(0.02, 0.018, 0.016), smoothstep(0.1, 1.3, r));
   vec2 d = (vQ - uHalo.xy) * uAspect;
-  night += vec3(0.55, 0.36, 0.16) * exp(-dot(d, d) / (uHalo.z * uHalo.z)) * 0.5;
-  gl_FragColor = vec4(mix(day, night, uLit), 1.0);
+  vec3 c = mix(vec3(0.07, 0.065, 0.06), vec3(0.02, 0.02, 0.02), smoothstep(0.1, 1.4, length(vQ)));
+  c += vec3(0.35, 0.24, 0.12) * exp(-dot(d, d) / (uHalo.z * uHalo.z)) * 0.45;
+  gl_FragColor = vec4(c, 1.0);
 }`;
 
 const NEAR = 10, FAR = 20000;
@@ -179,21 +127,65 @@ export function triangulate(P) {
   return out;
 }
 
+// The faces of the glass (inner, outer) as offsets from the pieces' planes.
+export function glassFaces(glass) {
+  const t = glass.thickness || 0.5, ref = glass.ref;
+  return ref === 'outer' ? [-t, 0] : ref === 'middle' ? [-t / 2, t / 2] : [0, t];
+}
+
 /**
  * The scene as one list of triangles: position, normal, colour (linear) and
- * kind (0 glass, 1 solder, 2 bulb) per vertex.
+ * kind (0 glass, 1 lead, 3 jig) per vertex.
  * mesh: { verts, faces }; pieces: the pattern's pieces (cut, frame, tint);
- * glass: { thickness, gap, ref }; bulb: [x, y, z].
+ * glass: { thickness, gap, ref }; jig: triangles [[a, b, c], ...] or null.
  */
-export function buildScene(mesh, pieces, glass, bulb) {
+export function buildScene(mesh, pieces, glass, jig = null) {
   const out = [];
   const push = (p, n, c, k) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], k);
   const tri = (a, b, c, na, nb, nc, col, k) => { push(a, na, col, k); push(b, nb, col, k); push(c, nc, col, k); };
-  const t = glass.thickness || 0.5, ref = glass.ref;
-  const [lo, hi] = ref === 'outer' ? [-t, 0] : ref === 'middle' ? [-t / 2, t / 2] : [0, t];
+  const [lo, hi] = glassFaces(glass);
   const clear = COLOUR.clear;
 
-  // Glass.
+  // Lead lines: a flat band over every seam, outside and inside, and a flat
+  // patch at every node so the bands meet cleanly.
+  const V = mesh.verts, X = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
+  const seams = new Map(), vn = new Map();
+  mesh.faces.forEach((f) => f.v.forEach((a, k) => {
+    const b = f.v[(k + 1) % f.v.length], key = a < b ? `${a},${b}` : `${b},${a}`;
+    const s = seams.get(key);
+    if (s) s.n = add(s.n, f.n); else seams.set(key, { a, b, n: f.n });
+    vn.set(a, add(vn.get(a) || [0, 0, 0], f.n));
+  }));
+  const half = (glass.gap || 0) / 2 + 1.6, lift = 0.25, lead = [0.03, 0.03, 0.03];
+  // (With the jig showing, there are no lead lines yet: it's what holds the
+  // pieces before they're soldered.)
+  if (!jig) for (const s of seams.values()) {
+    const m = norm(s.n), A = X(s.a), B = X(s.b), d = sub(B, A);
+    if (dot(d, d) < 1e-6) continue;
+    const side = mul(norm(cross(d, m)), half);
+    for (const [o, g] of [[hi + lift, 1], [lo - lift, -1]]) {
+      const up = mul(m, o), nn = mul(m, g);
+      const a0 = add(add(A, up), side), a1 = sub(add(A, up), side), b0 = add(add(B, up), side), b1 = sub(add(B, up), side);
+      tri(a0, b0, b1, nn, nn, nn, lead, 1);
+      tri(a0, b1, a1, nn, nn, nn, lead, 1);
+    }
+  }
+  if (!jig) for (const [i, n] of vn) {
+    const m = norm(n), u = norm(cross(m, Math.abs(m[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(m, u), P = X(i), K = 10;
+    for (const [o, g] of [[hi + lift, 1], [lo - lift, -1]]) {
+      const c = add(P, mul(m, o)), nn = mul(m, g);
+      const ring = Array.from({ length: K }, (_, k) => add(c, add(mul(u, half * Math.cos((k / K) * Math.PI * 2)), mul(w, half * Math.sin((k / K) * Math.PI * 2)))));
+      for (let k = 0; k < K; k++) tri(c, ring[k], ring[(k + 1) % K], nn, nn, nn, lead, 1);
+    }
+  }
+
+  // The jig, in dark blue plastic, to stand out under the glass.
+  if (jig) {
+    const grey = [0.05, 0.12, 0.2];
+    for (const [a, b, c] of jig) { const n = norm(cross(sub(b, a), sub(c, a))); tri(a, b, c, n, n, n, grey, 3); }
+  }
+
+  // Glass, last, so it can be drawn see-through over the rest.
   pieces.forEach((p) => {
     if (!p.cut || p.cut.length < 3) return;
     const { c, e1, e2, n } = p.frame, col = (p.tint && COLOUR[p.tint]) || clear;
@@ -211,56 +203,6 @@ export function buildScene(mesh, pieces, glass, bulb) {
     }
   });
 
-  // Solder: a bead along every seam, centred in the glass, standing a
-  // little proud of both faces, rounded; and a blob at every node so the
-  // beads meet smoothly.
-  const V = mesh.verts, X = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
-  const seams = new Map(), vn = new Map();
-  mesh.faces.forEach((f) => {
-    f.v.forEach((a, k) => {
-      const b = f.v[(k + 1) % f.v.length], key = a < b ? `${a},${b}` : `${b},${a}`;
-      const s = seams.get(key);
-      if (s) s.n = add(s.n, f.n); else seams.set(key, { a, b, n: f.n });
-      vn.set(a, add(vn.get(a) || [0, 0, 0], f.n));
-    });
-  });
-  const mid = (lo + hi) / 2, rw = (glass.gap || 0) / 2 + 2.2, rh = t / 2 + 1.1;
-  const S = 10, solder = [1, 1, 1];
-  for (const s of seams.values()) {
-    const m = norm(s.n), A = add(X(s.a), mul(m, mid)), B = add(X(s.b), mul(m, mid));
-    const d = sub(B, A);
-    if (dot(d, d) < 1e-6) continue;
-    const side = norm(cross(d, m)), up = norm(cross(side, d));
-    const ring = (P) => Array.from({ length: S }, (_, i) => {
-      const a = (i / S) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-      return { p: add(P, add(mul(side, ca * rw), mul(up, sa * rh))), n: norm(add(mul(side, ca / rw), mul(up, sa / rh))) };
-    });
-    const r0 = ring(A), r1 = ring(B);
-    for (let i = 0; i < S; i++) {
-      const j = (i + 1) % S;
-      tri(r0[i].p, r0[j].p, r1[j].p, r0[i].n, r0[j].n, r1[j].n, solder, 1);
-      tri(r0[i].p, r1[j].p, r1[i].p, r0[i].n, r1[j].n, r1[i].n, solder, 1);
-    }
-  }
-  const blob = (P, up, rx, ry, kind, col, seg = 8, rings = 6) => {
-    const a = Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-    const u = norm(cross(up, a)), v = cross(up, u);
-    const pt = (i, j) => {
-      const th = (i / seg) * Math.PI * 2, ph = (j / rings) * Math.PI - Math.PI / 2;
-      const x = Math.cos(ph) * Math.cos(th), y = Math.cos(ph) * Math.sin(th), z = Math.sin(ph);
-      return {
-        p: add(P, add(add(mul(u, x * rx), mul(v, y * rx)), mul(up, z * ry))),
-        n: norm(add(add(mul(u, x / rx), mul(v, y / rx)), mul(up, z / ry))),
-      };
-    };
-    for (let j = 0; j < rings; j++) for (let i = 0; i < seg; i++) {
-      const p00 = pt(i, j), p10 = pt(i + 1, j), p01 = pt(i, j + 1), p11 = pt(i + 1, j + 1);
-      tri(p00.p, p10.p, p11.p, p00.n, p10.n, p11.n, col, kind);
-      tri(p00.p, p11.p, p01.p, p00.n, p11.n, p01.n, col, kind);
-    }
-  };
-  for (const [i, n] of vn) { const m = norm(n); blob(add(X(i), mul(m, mid)), m, rw, rh, 1, solder); }
-  if (bulb) blob(bulb, [0, 1, 0], 14, 18, 2, [1, 1, 1], 16, 10);
   return new Float32Array(out);
 }
 
@@ -269,32 +211,32 @@ export function createRender(canvas) {
   let gl = null;
   try { gl = canvas.getContext('webgl2', { antialias: true }) || canvas.getContext('webgl', { antialias: true }); } catch { gl = null; }
   if (!gl) return { ok: false };
-  let prog, bg, buf, quad, count = 0, scale = 1;
+  let prog, bg, count = 0, split = 0, jig = false;
   try {
     prog = compile(gl, VS, FS);
     bg = compile(gl, BG_VS, BG_FS);
   } catch {
     return { ok: false };
   }
-  buf = gl.createBuffer();
-  quad = gl.createBuffer();
+  const buf = gl.createBuffer(), quad = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
   const loc = (n) => gl.getAttribLocation(prog.p, n);
   const A = { P: loc('aP'), N: loc('aN'), C: loc('aC'), K: loc('aK') }, AQ = gl.getAttribLocation(bg.p, 'aQ');
   const api = {
     ok: true,
-    lost: false,
-    setScene(data, size) {
+    setScene(data) {
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       count = data.length / 10;
-      // Hammered texture: bumps about 2.5 mm across, whatever the lamp's size.
-      scale = 1 / 2.5;
-      api.size = size;
+      // Glass comes last: where it starts, and whether there's a jig to see through it to.
+      split = count;
+      for (let i = 0; i < count; i++) if (data[i * 10 + 9] === 0) { split = i; break; }
+      jig = false;
+      for (let i = 0; i < split && !jig; i++) jig = data[i * 10 + 9] === 3;
     },
-    /** cam: { eye, r, u, f, focal, W, H, cx }; look: { lit, solder: [r, g, b], rough, bulb: [x, y, z], halo: [x, y, r] }. */
-    draw(cam, look) {
+    /** cam: { eye, r, u, f, focal, W, H, cx }; halo: [x, y, r] in clip space, round the lamp. */
+    draw(cam, halo) {
       const { W, H } = cam;
       if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
       gl.viewport(0, 0, W, H);
@@ -303,8 +245,7 @@ export function createRender(canvas) {
       gl.bindBuffer(gl.ARRAY_BUFFER, quad);
       gl.enableVertexAttribArray(AQ);
       gl.vertexAttribPointer(AQ, 2, gl.FLOAT, false, 8, 0);
-      gl.uniform1f(bg.u.uLit, look.lit ? 1 : 0);
-      gl.uniform3fv(bg.u.uHalo, look.halo || [0, 0, 0.5]);
+      gl.uniform3fv(bg.u.uHalo, halo);
       gl.uniform2fv(bg.u.uAspect, [W / H, 1]);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
       gl.disableVertexAttribArray(AQ);
@@ -313,11 +254,10 @@ export function createRender(canvas) {
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.useProgram(prog.p);
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      const st = 40;
       for (const [k, n, off] of [[A.P, 3, 0], [A.N, 3, 12], [A.C, 3, 24], [A.K, 1, 36]]) {
         if (k < 0) continue;
         gl.enableVertexAttribArray(k);
-        gl.vertexAttribPointer(k, n, gl.FLOAT, false, st, off);
+        gl.vertexAttribPointer(k, n, gl.FLOAT, false, 40, off);
       }
       const u = prog.u;
       gl.uniform3fv(u.uEye, cam.eye);
@@ -327,16 +267,23 @@ export function createRender(canvas) {
       // Screen x = cx + (v·r) focal / z, y = H/2 − (v·u) focal / z, as clip space.
       gl.uniform4fv(u.uProj, [(2 * cam.focal) / W, (2 * cam.cx) / W - 1, (2 * cam.focal) / H, 0]);
       gl.uniform2fv(u.uDepth, [(FAR + NEAR) / (FAR - NEAR), (-2 * FAR * NEAR) / (FAR - NEAR)]);
-      gl.uniform3fv(u.uBulb, look.bulb);
-      gl.uniform1f(u.uLit, look.lit ? 1 : 0);
-      gl.uniform1f(u.uBulbPow, look.power);
-      gl.uniform1f(u.uScale, scale);
-      gl.uniform3fv(u.uSolder, look.solder);
-      gl.uniform1f(u.uRough, look.rough);
-      gl.drawArrays(gl.TRIANGLES, 0, count);
+      gl.uniform1f(u.uAlpha, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, jig ? split : count);
+      // With the jig showing, the glass over it is see-through.
+      if (jig && split < count) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        gl.enable(gl.CULL_FACE);
+        gl.uniform1f(u.uAlpha, 0.22);
+        gl.drawArrays(gl.TRIANGLES, split, count - split);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
       for (const k of Object.values(A)) if (k >= 0) gl.disableVertexAttribArray(k);
     },
   };
-  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); api.ok = false; api.lost = true; });
+  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); api.ok = false; });
   return api;
 }

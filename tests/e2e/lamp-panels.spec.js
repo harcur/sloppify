@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 sloppify contributors
 // SPDX-License-Identifier: MIT
 
+import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { trackExternalRequests, markNoticeSeen, expectAccessible } from './helpers.js';
 
@@ -604,6 +605,26 @@ test('the Pattern panel shows the finished lamp, and closing it brings the editi
   await expect.poll(async () => (await canvas(page).getAttribute('data-render')) === 'true' || (await note.isVisible())).toBe(true);
   await page.getByRole('button', { name: 'Pattern', exact: true }).click();
   await expect(canvas(page)).toHaveAttribute('data-render', 'false');
+});
+
+test('the piece holder downloads as STL, whole or in parts', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await openPanel(page, 'Pattern');
+  const stlOf = async (name) => {
+    const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name, exact: true }).click()]);
+    const bytes = readFileSync(await d.path());
+    return { file: d.suggestedFilename(), size: bytes.length, tris: bytes.readUInt32LE(80) };
+  };
+  const whole = await stlOf('Download the holder (STL)');
+  expect(whole.file).toBe('lamp-jig.stl');
+  expect(whole.tris).toBeGreaterThan(1000);
+  expect(whole.size).toBe(84 + 50 * whole.tris);
+  await page.getByLabel('Parts').fill('2');
+  await page.getByLabel('Parts').press('Tab');
+  const one = await stlOf('Part 1'), two = await stlOf('Part 2');
+  expect(one.file).toBe('lamp-jig-part-1.stl');
+  expect(one.tris + two.tris).toBe(whole.tris);
 });
 
 test('the outlines open in svg panels, handed over in the link', async ({ page, context }) => {

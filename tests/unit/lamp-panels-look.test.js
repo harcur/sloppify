@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 sloppify contributors
 // SPDX-License-Identifier: MIT
 
-// Glass colours, the finished-lamp render's geometry, the bare outlines for
+// Glass colours, the finished-lamp render's geometry, the piece holder, the bare outlines for
 // cutting programs, and handing a file to another tool in the link.
 
 import { test } from 'node:test';
@@ -13,6 +13,7 @@ import { computeMesh } from '../../tools/lamp-panels/compute.js';
 import { buildPattern, piecesSVG } from '../../tools/lamp-panels/pattern.js';
 import { setTint, tintFaces, carryTints, cleanTints, compactTints } from '../../tools/lamp-panels/tint.js';
 import { triangulate, buildScene } from '../../tools/lamp-panels/render.js';
+import { buildJig, stl } from '../../tools/lamp-panels/jig.js';
 import { encodeHandoff, decodeHandoff } from '../../shared/handoff.js';
 
 const SYM = { n: 6, mirror: true };
@@ -79,15 +80,60 @@ test('triangulate covers a concave polygon exactly', () => {
   assert.ok(T.every(([a, b, c]) => area(P[a], P[b], P[c]) > 0), 'all counter-clockwise');
 });
 
-test('the render scene has glass, solder and a bulb, all finite', () => {
+test('the render scene has glass and lead lines, all finite, and the jig when asked', () => {
   const mesh = computeMesh({ shape: profile, net }, {}, shape);
   const pattern = buildPattern(mesh, GLASS);
-  const data = buildScene(mesh, pattern.pieces, GLASS, [0, 100, 0]);
-  assert.equal(data.length % 30, 0, 'whole triangles of 10 numbers a vertex');
-  const kinds = new Set();
-  for (let i = 9; i < data.length; i += 10) kinds.add(data[i]);
-  assert.deepEqual([...kinds].sort(), [0, 1, 2]);
-  assert.ok(data.every(Number.isFinite));
+  const kindsOf = (data) => {
+    assert.equal(data.length % 30, 0, 'whole triangles of 10 numbers a vertex');
+    assert.ok(data.every(Number.isFinite));
+    const kinds = new Set();
+    for (let i = 9; i < data.length; i += 10) kinds.add(data[i]);
+    return [...kinds].sort();
+  };
+  assert.deepEqual(kindsOf(buildScene(mesh, pattern.pieces, GLASS)), [0, 1]);
+  const jig = buildJig(mesh, pattern.pieces, GLASS, {});
+  assert.deepEqual(kindsOf(buildScene(mesh, pattern.pieces, GLASS, jig)), [0, 3]);
+});
+
+test('the piece holder is closed, keeps clear of the nodes, and its parts make the whole', () => {
+  const mesh = computeMesh({ shape: profile, net }, {}, shape);
+  const pattern = buildPattern(mesh, GLASS);
+  const opts = { width: 6, depth: 14, clear: 9, gap: 4, ridge: true };
+  const tris = buildJig(mesh, pattern.pieces, GLASS, opts);
+  assert.ok(tris.length > 100);
+  assert.ok(tris.every((t) => t.every((p) => p.every(Number.isFinite))));
+  // Closed and turned the same way: every edge is met once each way.
+  const key = (a, b) => `${a.map((x) => x.toFixed(4))}|${b.map((x) => x.toFixed(4))}`;
+  const edges = new Map();
+  for (const t of tris) for (let k = 0; k < 3; k++) { const e = key(t[k], t[(k + 1) % 3]); edges.set(e, (edges.get(e) || 0) + 1); }
+  let open = 0;
+  for (const [e, n] of edges) { const [a, b] = e.split('|'); if ((edges.get(`${b}|${a}`) || 0) !== n) open++; }
+  assert.equal(open, 0, 'no open edges');
+  // Round every node with three or more pieces, nothing comes nearer
+  // the glass (inner face at 0) than the air gap.
+  const V = mesh.verts, deg = new Map(), nrm = new Map();
+  for (const f of mesh.faces) for (const a of f.v) {
+    deg.set(a, (deg.get(a) || 0) + 1);
+    nrm.set(a, (nrm.get(a) || [0, 0, 0]).map((x, i) => x + f.n[i]));
+  }
+  let checked = 0;
+  for (const [i, d] of deg) {
+    if (d < 3) continue;
+    const c = [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]], m = nrm.get(i), l = Math.hypot(...m), n = m.map((x) => x / l);
+    for (const t of tris) for (const p of t) {
+      const r = p.map((x, k) => x - c[k]), up = r[0] * n[0] + r[1] * n[1] + r[2] * n[2];
+      const across = Math.sqrt(Math.max(0, r[0] ** 2 + r[1] ** 2 + r[2] ** 2 - up * up));
+      if (across < opts.clear - 1) { checked++; assert.ok(up <= -opts.gap + 0.3, `material ${up.toFixed(2)} mm from the glass by a node`); }
+    }
+  }
+  assert.ok(checked > 0);
+  // Slices round the axis: together, the whole.
+  const parts = [0, 1, 2].map((k) => buildJig(mesh, pattern.pieces, GLASS, opts, 3, k).length);
+  assert.equal(parts.reduce((a, b) => a + b), tris.length);
+  assert.ok(parts.every((n) => n > 0));
+  const bytes = stl(tris);
+  assert.equal(bytes.length, 84 + 50 * tris.length);
+  assert.equal(new DataView(bytes.buffer).getUint32(80, true), tris.length);
 });
 
 test('a file handed over in the link comes back the same, and a bad link gives nothing', async () => {
