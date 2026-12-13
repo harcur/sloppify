@@ -9,7 +9,7 @@ import { TAU, sub, dot, cross, norm, add, mul } from './shape.js';
 
 export function createView(canvas) {
   const ctx = canvas.getContext('2d');
-  const cam = { yaw: 0.6, pitch: 0.35, dist: 900, target: [0, 100, 0] };
+  const cam = { yaw: 0.6, pitch: 0.35, dist: 900, target: [0, 100, 0], pan: [0, 0, 0] };
   let shape = null, surf = null, mesh = null;
   let overlays = [], labels = null, selected = -1, focusMark = false, colors = {};
   // Bare: the shape's own surface, finely and strongly shaded, with the lead
@@ -36,8 +36,10 @@ export function createView(canvas) {
   };
 
   function basis() {
-    const cp = Math.cos(cam.pitch), eye = add(cam.target, [Math.sin(cam.yaw) * cp * cam.dist, Math.sin(cam.pitch) * cam.dist, Math.cos(cam.yaw) * cp * cam.dist]);
-    const f = norm(sub(cam.target, eye));
+    // The view looks at the lamp's middle, moved by however far it's panned.
+    const target = add(cam.target, cam.pan);
+    const cp = Math.cos(cam.pitch), eye = add(target, [Math.sin(cam.yaw) * cp * cam.dist, Math.sin(cam.pitch) * cam.dist, Math.cos(cam.yaw) * cp * cam.dist]);
+    const f = norm(sub(target, eye));
     const r = norm(cross(f, [0, 1, 0]));
     const u = cross(r, f);
     return { eye, f, r, u, focal: (0.5 * H) / Math.tan((35 * Math.PI) / 360) };
@@ -467,6 +469,18 @@ export function createView(canvas) {
       cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch + dy));
       redraw();
     },
+    // Moves the view by dx, dy CSS pixels, as a middle-drag does in a CAD
+    // program: the lamp follows the pointer. Never so far it's lost.
+    pan(dx, dy) {
+      B = basis();
+      const k = (cam.dist / B.focal) * dpr, s = shape ? Math.max(shape.maxR, shape.maxY - shape.minY) : 300;
+      let p = add(cam.pan, add(mul(B.r, -dx * k), mul(B.u, dy * k)));
+      const l = Math.hypot(...p);
+      if (l > 1.5 * s) p = mul(p, (1.5 * s) / l);
+      cam.pan = p;
+      redraw();
+    },
+    resetPan() { cam.pan = [0, 0, 0]; redraw(); },
     zoom(f) {
       const s = shape ? Math.max(shape.maxR, shape.maxY - shape.minY) : 300;
       cam.dist = Math.max(s * 1.2, Math.min(s * 12, cam.dist * f));

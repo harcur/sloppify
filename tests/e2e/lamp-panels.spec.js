@@ -520,6 +520,55 @@ test('a box selects nodes; they merge into one, and deleted nodes keep the piece
   expect(await pieces(page)).toBeGreaterThan(merged / 2);
 });
 
+test('the eraser takes away the nodes it passes over, and undo brings them back', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'a brush drag needs a mouse; touch turns the view');
+  await page.goto('./tools/lamp-panels/');
+  const ready0 = await ready(page);
+  const before = await pieces(page);
+  // The design is saved shortly after each change.
+  const savedNodes = (p) => p.evaluate(() => {
+    const raw = localStorage.getItem('sloppify:lamp-panels:design');
+    const find = (v) => (v && typeof v === 'object' ? (Array.isArray(v.nodes) ? v.nodes.length : Object.values(v).map(find).find((x) => x != null)) : null);
+    return raw ? find(JSON.parse(raw)) : null;
+  });
+  await expect.poll(() => savedNodes(page)).not.toBeNull();
+  const nodes = await savedNodes(page);
+  await page.keyboard.press('e');
+  for (let i = 0; i < 4; i++) await page.keyboard.press(']');
+  const box = await lampBox(page);
+  const a = onLamp(box, 0.5, 0.35), b = onLamp(box, 0.5, 0.75);
+  await page.mouse.move(box.x + a.x, box.y + a.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + b.x, box.y + b.y, { steps: 12 });
+  await page.mouse.up();
+  const ready1 = await ready(page, ready0);
+  // Nodes go; the pieces round them stay.
+  expect(await pieces(page)).toBe(before);
+  await expect.poll(() => savedNodes(page)).toBeLessThan(nodes);
+  await page.keyboard.press('Control+z');
+  await ready(page, ready1);
+  await expect.poll(() => savedNodes(page)).toBe(nodes);
+});
+
+test('a middle-button drag moves the view, and Home centres it again', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'needs a mouse');
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  const before = await pieces(page);
+  const box = await lampBox(page);
+  const shot = await canvas(page).screenshot();
+  await page.mouse.move(box.x + box.mid, box.y + box.height / 2);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(box.x + box.mid - 150, box.y + box.height / 2 + 40, { steps: 6 });
+  await page.mouse.up({ button: 'middle' });
+  expect((await canvas(page).screenshot()).equals(shot)).toBe(false);
+  // Panning changes nothing in the design.
+  expect(await pieces(page)).toBe(before);
+  await canvas(page).focus();
+  await page.keyboard.press('Home');
+  await expect(page.getByRole('status').filter({ hasText: 'View centred' })).toBeVisible();
+});
+
 for (const scheme of ['light', 'dark']) {
   test(`no accessibility violations (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
