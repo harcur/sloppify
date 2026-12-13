@@ -95,6 +95,9 @@ export function faces(net, shape) {
   const to = (h) => (h & 1 ? net.edges[h >> 1].a : net.edges[h >> 1].b);
   const seen = new Uint8Array(net.edges.length * 2);
   F = [];
+  // The loops that aren't pieces (round the openings, round blank areas,
+  // round loose lines), kept aside: no glass is cut at their corners.
+  const rest = [];
   for (let h0 = 0; h0 < seen.length; h0++) {
     if (seen[h0]) continue;
     const loop = [];
@@ -124,9 +127,10 @@ export function faces(net, shape) {
       const r = Math.max(MIN_RADIUS, shape.rAt((p[1] + q[1]) / 2));
       area += (p[0] * q[1] - q[0] * p[1]) * r * L / 2;
     }
-    if (Math.abs(wind) > Math.PI || area <= 0 || v.length < 3) continue;
+    if (Math.abs(wind) > Math.PI || area <= 0 || v.length < 3) { rest.push(loop); continue; }
     F.push({ v, he: loop, pts, area });
   }
+  F.rest = rest;
   FACES.set(net, F);
   return F;
 }
@@ -854,7 +858,22 @@ export function curveLines(net, shape, list, sym = {}, bulge = 0.15, pieces = 6)
 // smallest angle between lines at them and their neighbours, the shortest
 // of their lines, and how close they come to lines they aren't on (and
 // their lines to other nodes).
-function quality(net, shape, moved) {
+// The corners with no glass in them, as `node:line` (the line the corner
+// starts from, going round the node as around() sorts them): in holes,
+// and in blank areas (loops that aren't pieces, like the space round
+// panels drawn on a bare shade). How sharp or wide they are doesn't matter;
+// checked like a piece's, a blank area's wide corner at a drawn panel's
+// tip stopped that tip moving out.
+function bareCorners(net, shape) {
+  const F = faces(net, shape), out = new Set();
+  const to = (h) => (h & 1 ? net.edges[h >> 1].a : net.edges[h >> 1].b);
+  const add = (he) => he.forEach((h, k) => out.add(`${to(h)}:${he[(k + 1) % he.length] >> 1}`));
+  if (net.holes?.length) for (const fi of holeFaces(net, shape)) add(F[fi].he);
+  for (const he of F.rest || []) add(he);
+  return out;
+}
+
+function quality(net, shape, moved, skip = null) {
   const A = adjacency(net), set = new Set(moved);
   const touched = new Set(moved);
   for (const i of moved) for (const k of A[i]) touched.add(other(net.edges[k], i));
@@ -869,6 +888,7 @@ function quality(net, shape, moved) {
       let d = R[(k + 1) % R.length].a - R[k].a;
       if (k === R.length - 1) d += TAU;
       if (out !== null && (((out - R[k].a) % TAU) + TAU) % TAU < d) continue;
+      if (skip?.has(`${i}:${R[k].k}`)) continue;
       const deg = d * (180 / Math.PI);
       ang = Math.min(ang, deg);
       wide = Math.max(wide, deg);
@@ -929,8 +949,8 @@ function crossing(net, shape, moved) {
  */
 export function moveNodes(net, shape, moves) {
   if (!moves.length) return { net, f: 1 };
-  const ids = moves.map(([i]) => i);
-  const before = quality(net, shape, ids);
+  const ids = moves.map(([i]) => i), skip = bareCorners(net, shape);
+  const before = quality(net, shape, ids, skip);
   const at = (f) => {
     const nodes = net.nodes.slice();
     for (const [i, q] of moves) {
@@ -941,7 +961,7 @@ export function moveNodes(net, shape, moves) {
   };
   const ok = (cand) => {
     if (crossing(cand, shape, ids)) return false;
-    const q = quality(cand, shape, ids);
+    const q = quality(cand, shape, ids, skip);
     const fine = (v, lim, was) => v >= lim || v >= was - 1e-6;
     // Each node's corners: within the limits, or no worse than they were.
     for (const [i, c] of q.corners) {
