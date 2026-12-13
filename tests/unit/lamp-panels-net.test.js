@@ -460,3 +460,63 @@ test('corners of blanks and holes do not stop a drag', () => {
   const glass = N.moveNodes(rows, shape, [[i, q]]).f, hole = N.moveNodes(N.setHole(rows, shape, fi, true, {}), shape, [[i, q]]).f;
   assert.ok(hole > glass, `into a hole ${hole} > into glass ${glass}`);
 });
+
+// Curves: a run of short lines through marked points, edited as one line.
+test('a curved line is one run, fitted by one cubic, and bends where grabbed', () => {
+  const { shape, net } = start('dome', 'rows');
+  const k = net.edges.findIndex((e) => net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0);
+  const c = N.curveLines(net, shape, [k], SYM, 0.2);
+  const R = N.runs(c), curves = R.list.filter((r) => r.nodes.length > 2);
+  assert.equal(curves.length, 12, 'the curve and its copies');
+  assert.ok(curves.every((r) => r.nodes.slice(1, -1).every((i) => N.curvePoint(c, i) && R.at[i] >= 0)));
+  assert.ok(curves.every((r) => !c.nodes[r.nodes[0]].cv || !N.curvePoint(c, r.nodes[0])), 'ends are real nodes');
+  const run = curves[0], fit = N.fitRun(c, shape, run);
+  run.nodes.forEach((_, j) => { const q = N.bezAt(fit.C, fit.u[j]); assert.ok(Math.hypot(q[0] - fit.P[j][0], q[1] - fit.P[j][1]) < 0.5, 'the cubic runs through its points'); });
+  const C = N.bendAt(fit.C, 0.5, [3, 0]), a = N.bezAt(fit.C, 0.5), b = N.bezAt(C, 0.5);
+  assert.ok(Math.abs(b[0] - a[0] - 3) < 1e-9 && Math.abs(b[1] - a[1]) < 1e-9, 'the grabbed point follows exactly');
+  const T = N.runTargets(c, run, fit, C);
+  assert.equal(T.length, run.nodes.length - 2, 'ends stay');
+  const moved = N.moveNodes(c, shape, T);
+  assert.ok(moved.f > 0.5);
+});
+
+test('curve points come through drawing, and older nets get them marked', () => {
+  const { shape } = start();
+  const pts = Array.from({ length: 9 }, (_, k) => ({ th: 1 + k * 0.04, t: 0.5 + 0.03 * Math.sin((k / 8) * Math.PI), ...(k > 0 && k < 8 ? { cv: 1 } : {}) }));
+  const out = N.stampOutline(N.emptyNet(), shape, [...pts, { th: 1.16, t: 0.3 }], { snap: 0.5 });
+  assert.ok(N.runs(out).list.some((r) => r.nodes.length >= 8), 'the drawn curve is one run');
+  const old = { ...out, nodes: out.nodes.map(({ cv, ...n }) => n) };
+  assert.equal(N.runs(old).list.filter((r) => r.nodes.length > 2).length, 0);
+  assert.ok(N.runs(N.markCurves(old, shape)).list.some((r) => r.nodes.length >= 8), 'marked again');
+});
+
+// Filling a narrow gap between two panels with a closed outline, drawn as
+// half a shape against a mirror line: the piece has a sharp tip, and was
+// taken for a sliver and merged into a panel, so the shape was lost.
+test('an outline filling a narrow gap stays, sharp tip and all', () => {
+  const { shape } = start();
+  const W = (th) => (th + 2 * Math.PI) % (2 * Math.PI);
+  const edge = [[0, 0.3], [-0.03, 0.45], [-0.06, 0.55], [-0.08, 0.6], [-0.12, 0.7]];
+  const panel = [...edge, [-0.3, 0.7], [-0.3, 0.3]].map(([th, t]) => ({ th: W(th), t }));
+  const net = N.stampOutline(N.emptyNet(), shape, panel, { sym: SYM, snap: 1.5 });
+  const fill = [...edge, [0, 0.7]].map(([th, t]) => ({ th: W(th), t }));
+  const out = N.stampOutline(net, shape, fill, { sym: SYM, snap: 1.5, attract: 2.7, minArea: 20 });
+  assert.equal(N.faces(out, shape).length, N.faces(net, shape).length + 6, 'a new piece in each gap, the panels as they were');
+});
+
+// A line along a mirror line, a little off it between its ends: it and its
+// mirror copy made a sliver too thin to cut, a dark wedge along the joint.
+test('a line along a mirror line makes no sliver, and old slivers close up', () => {
+  const { shape } = start();
+  const W = (th) => (th + 2 * Math.PI) % (2 * Math.PI);
+  const net = N.stampOutline(N.emptyNet(), shape, [[-0.25, 0.2], [0.25, 0.2], [0.25, 0.8], [-0.25, 0.8]].map(([th, t]) => ({ th: W(th), t })), { sym: SYM, snap: 1.5 });
+  const line = Array.from({ length: 9 }, (_, k) => ({ th: W(k === 0 || k === 8 ? 0 : 0.012 * Math.sin((k / 8) * Math.PI)), t: 0.2 + 0.6 * (k / 8), ...(k > 0 && k < 8 ? { cv: 1 } : {}) }));
+  const n = N.faces(net, shape).length;
+  const raw = N.addLines(net, shape, line, { sym: SYM, snap: 1.5 });
+  assert.equal(N.faces(raw, shape).length, 3 * n, 'drawn as is: a sliver between each line and its copy');
+  assert.equal(N.faces(N.mendMirrorSlivers(raw, shape, SYM), shape).length, 2 * n, 'closed up');
+  assert.equal(N.faces(N.addLines(net, shape, N.alongMirrors(line, shape, SYM), { sym: SYM, snap: 1.5 }), shape).length, 2 * n, 'put on the mirror line');
+  // A leaf across the mirror line, well wide of it, stays as drawn.
+  const leaf = line.map((q, k) => (k === 0 || k === 8 ? q : { ...q, th: W(0.08 * Math.sin((k / 8) * Math.PI)) }));
+  assert.deepEqual(N.alongMirrors(leaf, shape, SYM), leaf);
+});

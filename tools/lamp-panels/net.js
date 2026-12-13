@@ -250,7 +250,7 @@ function markPath(w, a, b) {
   for (const e of w.edges) if (!e.dead && ((e.a === a && e.b === b) || (e.a === b && e.b === a))) e.path = true;
 }
 function addNode(w, q) {
-  w.nodes.push({ th: wrap(q.th), t: q.rim === 0 ? 0 : q.rim === 1 ? 1 : q.t, rim: q.rim ?? -1, ...(q.d ? { d: q.d } : {}) });
+  w.nodes.push({ th: wrap(q.th), t: q.rim === 0 ? 0 : q.rim === 1 ? 1 : q.t, rim: q.rim ?? -1, ...(q.d ? { d: q.d } : {}), ...(q.cv && !(q.rim >= 0) ? { cv: 1 } : {}) });
   return w.nodes.length - 1;
 }
 const isRimEdge = (w, e) => w.nodes[e.a].rim >= 0 && w.nodes[e.a].rim === w.nodes[e.b].rim;
@@ -297,7 +297,7 @@ function nodeFor(w, shape, q, snap) {
     if (r.d < bd && r.s > 1e-6 && r.s < 1 - 1e-6) { bd = r.d; ek = k; es = r.s; }
   });
   if (ek >= 0) return splitEdge(w, ek, es);
-  return addNode(w, { th: q.th, t: Math.min(1, Math.max(0, q.t)) });
+  return addNode(w, { th: q.th, t: Math.min(1, Math.max(0, q.t)), cv: q.cv });
 }
 
 /**
@@ -546,6 +546,20 @@ function cornerAngles(net, shape, f) {
  * goes, an old one (or with removeNew, a new one), the one towards the
  * biggest neighbour. A node left in a straight line goes too.
  */
+// How wide a piece is on average, mm: twice its area over its outline,
+// both measured flat, unwrapped round from its first corner.
+function meanWidth(net, shape, f) {
+  const r = net.nodes[f.v[0]], R = Math.max(MIN_RADIUS, shape.radius(r.th, r.t));
+  let p = [0, 0], area = 0, len = 0;
+  for (let k = 1; k <= f.v.length; k++) {
+    const a = net.nodes[f.v[k - 1]], b = net.nodes[f.v[k % f.v.length]];
+    const q = [p[0] + wpi(b.th - a.th) * R, p[1] + (b.t - a.t) * shape.L];
+    len += Math.hypot(q[0] - p[0], q[1] - p[1]);
+    area += p[0] * q[1] - q[0] * p[1];
+    p = q;
+  }
+  return len > 0 ? Math.abs(area) / len : 0;
+}
 export function tidy(net, shape, { minArea, removeNew = false }) {
   let out = net;
   const skip = new Set();
@@ -560,6 +574,12 @@ export function tidy(net, shape, { minArea, removeNew = false }) {
       if (!touchesNew) continue;
       const ang = cornerAngles(out, shape, f), sharp = ang.findIndex((a) => a < MIN_ANGLE);
       if (f.area >= minArea && sharp < 0) continue;
+      // A piece that is all outline, as drawn (a closed pen outline or a
+      // stamp, filling a narrow gap, say), stays even with a sharp corner:
+      // taken for a sliver, it was merged into its neighbour and the
+      // shape drawn was lost.
+      // Not a sliver, though: on average a few millimetres across or more.
+      if (f.area >= minArea && f.he.every((h) => out.edges[h >> 1].path) && meanWidth(out, shape, f) > 3) continue;
       const removable = (h) => {
         const e = out.edges[h >> 1];
         if (!!e.fresh !== removeNew) return false;
@@ -819,19 +839,20 @@ export function splitLines(net, shape, list, sym = {}, pieces = 2) {
  * bulges by `bulge` (share of the line's length; negative bulges the other
  * way), with copies.
  */
-export function curveLines(net, shape, list, sym = {}, bulge = 0.15, pieces = 6) {
+export function curveLines(net, shape, list, sym = {}, bulge = 0.15, step = 6) {
   let out = net;
   const jobs = list.map((k) => net.edges[k]).filter(Boolean).map((e) => [net.nodes[e.a], net.nodes[e.b]]);
   for (const [A, B] of jobs) {
     const m = metric(shape, A), Q = m(B), len = Math.hypot(Q[0], Q[1]);
     if (len < 1e-6) continue;
     const R = Math.max(MIN_RADIUS, shape.radius(A.th, A.t));
+    const pieces = Math.min(32, Math.max(6, Math.round(len / step)));
     const pts = [];
     for (let s = 0; s <= pieces; s++) {
       const u = s / pieces, h = 4 * bulge * len * u * (1 - u);
       // Out to the right of a→b (seen from outside).
       const x = Q[0] * u + (Q[1] / len) * h, y = Q[1] * u - (Q[0] / len) * h;
-      pts.push({ th: wrap(A.th + x / R), t: A.t + y / shape.L });
+      pts.push({ th: wrap(A.th + x / R), t: A.t + y / shape.L, cv: 1 });
     }
     pts[0] = A; pts[pieces] = B;
     // The old line goes first, so the curve doesn't split on it.
@@ -850,6 +871,251 @@ export function curveLines(net, shape, list, sym = {}, bulge = 0.15, pieces = 6)
     if (faces(next, shape).length >= faces(out, shape).length) out = next;
   }
   return out;
+}
+
+// Mirror lines --------------------------------------------------------------------
+
+const mirrorStep = (sym) => Math.PI / Math.max(1, sym.n | 0);
+// Which mirror line a point on one is on (0 .. 2n-1).
+// On a mirror line, to a tenth of a millimetre.
+const nearMirror = (q, sym, shape) => sym.mirror && Math.abs(wpi(q.th - Math.round(q.th / mirrorStep(sym)) * mirrorStep(sym))) * Math.max(MIN_RADIUS, shape.radius(q.th, q.t)) < 0.1;
+const mirrorIndex = (q, sym) => { const n2 = 2 * Math.max(1, sym.n | 0); return ((Math.round(q.th / mirrorStep(sym)) % n2) + n2) % n2; };
+
+/**
+ * A line drawn along a mirror line, from a point on it to another on the
+ * same one, but a little off it in between: its mirror copy runs just the
+ * other side, and the two make a sliver too thin to cut, a dark wedge along
+ * the joint. Such a stretch, within 3 mm of the mirror line (or 6% of its
+ * length, on a long one), is put on it. A wider one (a leaf drawn across
+ * the mirror line, say) stays as drawn.
+ */
+export function alongMirrors(pts, shape, sym) {
+  if (!sym.mirror || pts.length < 3) return pts;
+  const step = mirrorStep(sym), out = pts.slice();
+  const on = pts.map((q) => nearMirror(q, sym, shape));
+  let i = on.indexOf(true);
+  while (i >= 0) {
+    const j = on.indexOf(true, i + 1);
+    if (j < 0) break;
+    if (j > i + 1 && mirrorIndex(pts[i], sym) === mirrorIndex(pts[j], sym)) {
+      const th = wrap(mirrorIndex(pts[i], sym) * step);
+      let len = 0, dev = 0;
+      for (let k = i + 1; k <= j; k++) { const [, q] = metric(shape, pts[k - 1]).seg(pts[k - 1], pts[k]); len += Math.hypot(q[0], q[1]); }
+      for (let k = i + 1; k < j; k++) dev = Math.max(dev, Math.abs(wpi(pts[k].th - th)) * Math.max(MIN_RADIUS, shape.radius(pts[k].th, pts[k].t)));
+      if (dev <= Math.max(3, 0.06 * len)) for (let k = i + 1; k < j; k++) out[k] = { ...pts[k], th };
+    }
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * Slivers along mirror lines (as alongMirrors prevents, left by an older
+ * version or a line drawn before): a thin piece between two points on the
+ * same mirror line, its two sides plain runs of lines. One side goes and
+ * the other is put on the mirror line, so the joint is one line.
+ */
+export function mendMirrorSlivers(net, shape, sym) {
+  if (!sym.mirror) return net;
+  const step = mirrorStep(sym);
+  const off = (q) => Math.abs(wpi(q.th - Math.round(q.th / step) * step)) * Math.max(MIN_RADIUS, shape.radius(q.th, q.t));
+  let out = net;
+  for (let guard = 0; guard < 50; guard++) {
+    const A = adjacency(out), F = faces(out, shape);
+    // Its corners: where its two sides meet (nodes with other lines, or on
+    // a rim); every other node is just on a side.
+    const corners = (f) => f.v.map((v, k) => (A[v].length !== 2 || out.nodes[v].rim >= 0 ? k : -1)).filter((k) => k >= 0);
+    const job = F.find((f) => {
+      if (meanWidth(out, shape, f) > 3) return false;
+      const c = corners(f);
+      if (c.length !== 2 || c[1] - c[0] < 2 || c[0] + f.v.length - c[1] < 2) return false;
+      const a = out.nodes[f.v[c[0]]], b = out.nodes[f.v[c[1]]];
+      return off(a) < 3 && off(b) < 3 && mirrorIndex(a, sym) === mirrorIndex(b, sym) && f.v.every((v) => off(out.nodes[v]) < 3);
+    });
+    if (!job) break;
+    const v = job.v, c = corners(job);
+    const sideA = v.slice(c[0] + 1, c[1]), sideB = [...v.slice(c[1] + 1), ...v.slice(0, c[0])];
+    // Keep the side with more points (the smoother one), on the mirror line.
+    const [keep, drop] = sideA.length >= sideB.length ? [sideA, sideB] : [sideB, sideA];
+    const th = wrap(mirrorIndex(out.nodes[v[c[0]]], sym) * step);
+    const w = work(out);
+    for (const x of drop) w.dead.add(x);
+    for (const x of [...keep, v[c[0]], v[c[1]]]) w.nodes[x] = { ...w.nodes[x], th };
+    const next = finish(w);
+    if (next.edges.length === out.edges.length) break;
+    out = next;
+  }
+  return out;
+}
+
+// Curves ------------------------------------------------------------------------
+//
+// A curve is a run of short lines through curve points: nodes marked `cv`
+// (made by sampling a Bézier: a pen curve, Curve, a closed pen outline)
+// that sit between just two lines, off the rims. It is seen and edited as
+// one line with two handles, as in a vector drawing app (Inkscape's node
+// tool): drag it to bend it, drag a handle, drag an end and the curve comes
+// along. Underneath it stays short straight lines, so pieces, cutting,
+// solving and the checks treat it as they treat any line. A curve point
+// that gets a third line (a line drawn to it, a crossing) becomes a node
+// of its own, and the curve splits there.
+
+/** Whether node i is a point inside a curve (not a node to see or pick). */
+export function curvePoint(net, i, A = adjacency(net)) {
+  const n = net.nodes[i];
+  return !!n.cv && n.rim < 0 && A[i].length === 2;
+}
+
+/**
+ * The lines as the editor shows them: each curve (and each plain line) as
+ * a run of nodes from one real node to another. `of[k]` is the run line k
+ * is part of; `at[i]` the run a curve point i is inside.
+ */
+const RUNS = new WeakMap();
+export function runs(net) {
+  let R = RUNS.get(net);
+  if (R) return R;
+  const A = adjacency(net), inner = (i) => curvePoint(net, i, A);
+  const of = new Int32Array(net.edges.length).fill(-1), at = new Int32Array(net.nodes.length).fill(-1), list = [];
+  // From node v, having come along line k: the lines and nodes on to the
+  // next real node (or back round to `stop`, on a closed curve).
+  const walk = (v, k, stop) => {
+    const out = [];
+    while (inner(v) && out.length < net.edges.length) {
+      const k2 = A[v][0] === k ? A[v][1] : A[v][0];
+      if (k2 === stop) { out.closed = true; break; }
+      const e = net.edges[k2], w = e.a === v ? e.b : e.a;
+      out.push([k2, w]);
+      k = k2;
+      v = w;
+    }
+    return out;
+  };
+  net.edges.forEach((e, k) => {
+    if (of[k] >= 0) return;
+    const fwd = walk(e.b, k, k), back = fwd.closed ? [] : walk(e.a, k, k);
+    const nodes = [...back.map(([, w]) => w).reverse(), e.a, e.b, ...fwd.map(([, w]) => w)];
+    const edges = [...back.map(([k2]) => k2).reverse(), k, ...fwd.map(([k2]) => k2)];
+    if (fwd.closed) nodes.push(e.a);
+    const id = list.length;
+    list.push({ nodes, edges });
+    for (const k2 of edges) of[k2] = id;
+    for (let j = 1; j < nodes.length - 1; j++) at[nodes[j]] = id;
+  });
+  R = { of, at, list };
+  RUNS.set(net, R);
+  return R;
+}
+
+const bern = (u) => { const r = 1 - u; return [r * r * r, 3 * r * r * u, 3 * r * u * u, u * u * u]; };
+/** A point of the cubic with control points C (2D) at u. */
+export function bezAt(C, u) {
+  const b = bern(u);
+  return [b[0] * C[0][0] + b[1] * C[1][0] + b[2] * C[2][0] + b[3] * C[3][0], b[0] * C[0][1] + b[1] * C[1][1] + b[2] * C[2][1] + b[3] * C[3][1]];
+}
+const bezD = (C, u) => {
+  const r = 1 - u;
+  return [0, 1].map((j) => 3 * r * r * (C[1][j] - C[0][j]) + 6 * r * u * (C[2][j] - C[1][j]) + 3 * u * u * (C[3][j] - C[2][j]));
+};
+
+/**
+ * The cubic through a run, in millimetres on the shade measured from its
+ * first node (unwrapped along the run): its control points C, the
+ * parameter of each node along it (u), and `to`, which turns a point of
+ * that frame back into a place on the shade.
+ */
+export function fitRun(net, shape, run) {
+  const ref = net.nodes[run.nodes[0]], R = Math.max(MIN_RADIUS, shape.radius(ref.th, ref.t)), L = shape.L;
+  const P = [[0, 0]];
+  for (let k = 1; k < run.nodes.length; k++) {
+    const a = net.nodes[run.nodes[k - 1]], b = net.nodes[run.nodes[k]], p = P[k - 1];
+    P.push([p[0] + wpi(b.th - a.th) * R, p[1] + (b.t - a.t) * L]);
+  }
+  const n = P.length, C0 = P[0], C3 = P[n - 1];
+  // Chord-length parameters to start with.
+  const d = [0];
+  for (let k = 1; k < n; k++) d.push(d[k - 1] + Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]));
+  let u = d.map((x) => (d[n - 1] > 0 ? x / d[n - 1] : 0));
+  let C = [C0, [C0[0] + (C3[0] - C0[0]) / 3, C0[1] + (C3[1] - C0[1]) / 3], [C0[0] + (2 * (C3[0] - C0[0])) / 3, C0[1] + (2 * (C3[1] - C0[1])) / 3], C3];
+  if (n > 2) {
+    for (let round = 0; round < 3; round++) {
+      // The middle control points by least squares, the ends fixed.
+      let a11 = 0, a12 = 0, a22 = 0;
+      const x1 = [0, 0], x2 = [0, 0];
+      for (let k = 0; k < n; k++) {
+        const b = bern(u[k]);
+        a11 += b[1] * b[1]; a12 += b[1] * b[2]; a22 += b[2] * b[2];
+        for (let j = 0; j < 2; j++) {
+          const r = P[k][j] - b[0] * C0[j] - b[3] * C3[j];
+          x1[j] += b[1] * r; x2[j] += b[2] * r;
+        }
+      }
+      const det = a11 * a22 - a12 * a12;
+      if (Math.abs(det) < 1e-12) break;
+      C = [C0, [0, 1].map((j) => (a22 * x1[j] - a12 * x2[j]) / det), [0, 1].map((j) => (a11 * x2[j] - a12 * x1[j]) / det), C3];
+      // Each node's parameter moved to the nearest point of the curve.
+      u = u.map((v, k) => {
+        if (k === 0 || k === n - 1) return v;
+        const q = bezAt(C, v), dq = bezD(C, v), e = [q[0] - P[k][0], q[1] - P[k][1]];
+        const g = dq[0] * dq[0] + dq[1] * dq[1];
+        return g > 1e-12 ? Math.min(1, Math.max(0, v - (e[0] * dq[0] + e[1] * dq[1]) / g)) : v;
+      });
+    }
+  }
+  const to = (p) => ({ th: wrap(ref.th + p[0] / R), t: ref.t + p[1] / L });
+  const from = (q, k) => [P[k][0] + wpi(q.th - net.nodes[run.nodes[k]].th) * R, P[k][1] + (q.t - net.nodes[run.nodes[k]].t) * L];
+  return { C, u, P, to, from, R, L };
+}
+
+/**
+ * Where a run's nodes go for new control points C: each curve point to its
+ * place on the new curve, and each end too if it moved. As [node, place].
+ */
+export function runTargets(net, run, fit, C) {
+  const out = [], last = run.nodes.length - 1;
+  run.nodes.forEach((i, k) => {
+    const inner = k > 0 && k < last;
+    const end = k === 0 ? 0 : k === last ? 3 : -1;
+    if (!inner && Math.hypot(C[end][0] - fit.C[end][0], C[end][1] - fit.C[end][1]) < 1e-9) return;
+    out.push([i, fit.to(bezAt(C, fit.u[k]))]);
+  });
+  return out;
+}
+
+/**
+ * The control points after the point at u of the curve is dragged by d
+ * (millimetres), its ends held: Inkscape's curve drag, which moves the
+ * handle nearer the grabbed point the more.
+ */
+export function bendAt(C, u, d) {
+  u = Math.min(0.9, Math.max(0.1, u));
+  const w = u <= 1 / 6 ? 0 : u <= 0.5 ? ((6 * u - 1) / 2) ** 3 / 2 : u <= 5 / 6 ? (1 - ((6 * (1 - u) - 1) / 2) ** 3) / 2 + 0.5 : 1;
+  const o1 = (1 - w) / (3 * u * (1 - u) ** 2), o2 = w / (3 * u * u * (1 - u));
+  return [C[0], [C[1][0] + d[0] * o1, C[1][1] + d[1] * o1], [C[2][0] + d[0] * o2, C[2][1] + d[1] * o2], C[3]];
+}
+
+/** Whether any line at the listed nodes crosses another. */
+export function linesCross(net, shape, ids) { return crossing(net, shape, ids); }
+
+/**
+ * Marks the curve points of a net made before curves were kept: a node
+ * between two lines, nearly straight through, off the rims (how curves
+ * were drawn). Nets that have any marked already are left alone.
+ */
+export function markCurves(net, shape) {
+  if (net.nodes.some((n) => 'cv' in n)) return net;
+  const A = adjacency(net);
+  let any = false;
+  const nodes = net.nodes.map((n, i) => {
+    if (n.rim >= 0 || A[i].length !== 2) return n;
+    const m = metric(shape, n);
+    const [p, q] = A[i].map((k) => m(net.nodes[other(net.edges[k], i)]));
+    const cos = (p[0] * q[0] + p[1] * q[1]) / (Math.hypot(...p) * Math.hypot(...q) || 1);
+    if (cos >= -Math.cos((25 * Math.PI) / 180)) return n;
+    any = true;
+    return { ...n, cv: 1 };
+  });
+  return any ? { ...net, nodes } : net;
 }
 
 // Moving nodes ------------------------------------------------------------------
@@ -1043,7 +1309,8 @@ export function relax(net, shape, list = null, sym = {}, rounds = 4) {
     const A = adjacency(out), moves = [];
     out.nodes.forEach((n, i) => {
       if (base && !base.has(i)) return;
-      if (A[i].length < 2) return;
+      // A curve's points stay on it.
+      if (A[i].length < 2 || curvePoint(out, i, A)) return;
       const m = metric(shape, n);
       let x = 0, y = 0;
       for (const k of A[i]) { const p = m(out.nodes[other(out.edges[k], i)]); x += p[0]; y += p[1]; }
@@ -1144,14 +1411,14 @@ function clipWedge(P, sym) {
 export function stampOutline(net, shape, pts, { sym = {}, hole = false, snap = 3, attract = 6, minArea = 0 } = {}) {
   let out = net;
   const th0 = pts[0].th;
-  let poly = clipBand(pts.map((q) => [th0 + wpi(q.th - th0), q.t]));
+  let poly = clipBand(pts.map((q) => (q.cv ? [th0 + wpi(q.th - th0), q.t, 1] : [th0 + wpi(q.th - th0), q.t])));
   if (poly.length < 3) return net;
   // Cut back to its own share of the lamp, so copies that would overlap
   // meet edge to edge instead.
   poly = clipWedge(poly, sym);
   if (poly.length < 3) return net;
   const cut = poly.cut || poly.map(() => false);
-  const base = poly.map(([th, t]) => ({ th: wrap(th), t, rim: t <= 1e-9 ? 0 : t >= 1 - 1e-9 ? 1 : -1 }));
+  const base = poly.map(([th, t, cv]) => ({ th: wrap(th), t, rim: t <= 1e-9 ? 0 : t >= 1 - 1e-9 ? 1 : -1, ...(cv ? { cv: 1 } : {}) }));
   // Every copy goes in first, then lines inside any of them go, so copies
   // that touch or overlap come out alike whichever went in first.
   const copies = transforms(sym).map((g) => {

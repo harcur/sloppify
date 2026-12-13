@@ -358,6 +358,30 @@ export function createView(canvas) {
         ctx.stroke();
         continue;
       }
+      if (ov.copy) {
+        // A copy of a selected node, which moves with it: a hollow ring.
+        const [x, y] = project(ov.copy), r = 5 * dpr;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.setLineDash([2.5 * dpr, 2 * dpr]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        continue;
+      }
+      if (ov.handle) {
+        // A curve's handle: a small filled circle.
+        const [x, y] = project(ov.handle), r = 4.5 * dpr;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.fillStyle = colors.sel;
+        ctx.fill();
+        ctx.strokeStyle = colors.bg;
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.stroke();
+        continue;
+      }
       if (ov.snap) {
         // Where a click will land: a ring on a node, a diamond on a line, a
         // cross on a guide or mirror line, a small ring anywhere else.

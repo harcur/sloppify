@@ -394,6 +394,25 @@ test('the magnet turns on and off with Q, and the setting follows', async ({ pag
   if (!isMobile) await expect(page.getByRole('region', { name: 'Tool settings' }).getByRole('checkbox', { name: 'Magnet (Q)' })).toBeChecked();
 });
 
+test('a curved line is one line: selected whole, bent, and straightened', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  const first = await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('v');
+  await page.keyboard.press('Enter');
+  const info = page.locator('.lp-ctx-info');
+  // Step from what's at the centre to a line: Tab through until one shows.
+  await expect(info).toHaveText(/^(Line|Node|Piece)/);
+  if (!/^Line/.test(await info.textContent())) test.skip(true, 'no line at the centre mark');
+  await page.keyboard.press('u');
+  let id = await ready(page, first);
+  await expect(info).toHaveText(/^Curve/);
+  await page.keyboard.press('Shift+L');
+  await ready(page, id);
+  await page.keyboard.press('Enter');
+  await expect(info).toHaveText(/^Line/);
+});
+
 test('a click just off the lamp lands on its rim; far off, nothing', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);
