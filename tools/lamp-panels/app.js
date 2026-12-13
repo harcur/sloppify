@@ -36,7 +36,7 @@ const saving = await guardStore(store, name);
 const TOOLS = ['select', 'draw', 'cut', 'stamp', 'fill', 'sculpt', 'erase'];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
-  tool: 'select', size: 45, labels: false, solid: true, ghost: true,
+  tool: 'select', size: 45, labels: false, solid: true, ghost: true, magnet: true,
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true },
   hole: false,
@@ -55,6 +55,7 @@ function cleanSettings(s) {
     labels: o.labels === true,
     solid: typeof o.solid === 'boolean' ? o.solid : DEFAULTS.solid,
     ghost: typeof o.ghost === 'boolean' ? o.ghost : DEFAULTS.ghost,
+    magnet: typeof o.magnet === 'boolean' ? o.magnet : DEFAULTS.magnet,
     sym: { n: Math.round(num(sy.n, 1, 24, DEFAULTS.sym.n)), mirror: typeof sy.mirror === 'boolean' ? sy.mirror : DEFAULTS.sym.mirror },
     stamp: {
       sides: Math.round(num(st.sides, 3, 12, DEFAULTS.stamp.sides)),
@@ -297,12 +298,15 @@ const penBar = h('div', { class: 'lp-pen', role: 'toolbar', 'aria-label': T('dra
   h('span', { class: 'lp-pen-info' }, T('draw.barInfo')), penFinish, penBack, penCancel);
 // What a tool does: folded away under its settings, open where it has none.
 const toolHelp = (k) => h('details', { class: 'lp-tool-help' }, h('summary', {}, T('howItWorks')), h('p', { class: 'lp-help' }, T(`help.${k}`)));
+// The magnet (Q): points snap to nodes, lines, mirror lines and guides.
+const magnetField = () => keep(checkField(T('magnet'), () => settings.magnet, (v) => { settings.magnet = v; save(); refreshFields(); }));
 const makesField = () => keep(segField(T('makes'), [[false, T('makes.glass')], [true, T('makes.hole')]], () => settings.hole, (v) => setHole(v)));
 const toolOpts = {
   select: h('div', {}, toolHelp('select')),
-  cut: h('div', {}, toolHelp('cut')),
+  cut: h('div', {}, toolHelp('cut'), magnetField()),
   draw: h('div', {}, toolHelp('draw'),
     makesField(),
+    magnetField(),
     h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
   stamp: h('div', {},
     toolHelp('stamp'),
@@ -1445,7 +1449,7 @@ const drawStep = () => Math.max(4, settings.size * 0.1);
 // The points of the line from a to b: a cubic through their handles, in
 // short straight steps, or just the two ends.
 function penSegment(a, b, last) {
-  if (!a.h && !b.h) return last ? [a, b] : [a];
+  if (!a.h && !b.h) return (last ? [a, b] : [a]).map((q) => (q.p ? { th: q.th, t: q.t, p: q.p } : { th: q.th, t: q.t }));
   const m = N.metric(shape, a), [, B] = m.seg(a, b);
   const ha = a.h || [0, 0], hb = b.h || [0, 0];
   const c1 = ha, c2 = [B[0] - hb[0], B[1] - hb[1]];
@@ -1459,7 +1463,7 @@ function penSegment(a, b, last) {
   for (let k = 0; k < (last ? n + 1 : n); k++) {
     const [x, y] = at(k / n);
     const q = k === 0 ? a : k === n ? b : tangentToShape(a, x, y);
-    out.push({ th: q.th, t: Math.min(1, Math.max(0, q.t)) });
+    out.push(q.p ? { th: q.th, t: Math.min(1, Math.max(0, q.t)), p: q.p } : { th: q.th, t: Math.min(1, Math.max(0, q.t)) });
   }
   return out;
 }
@@ -1477,19 +1481,24 @@ function drawOverlays() {
     const pts = drawHover && !pen?.moved ? [...drawPts, drawHover] : drawPts;
     if (pts.length >= 2) {
       const path = drawPath(pts, false);
-      out.push({ pts: path.map(surf), open: true });
+      out.push({ pts: path.map(seen), open: true });
       // Its copies, dashed, so symmetry shows while drawing.
       N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: path.map((q) => surf(g.f(q))), open: true, dash: true }));
     }
-    if (drawHover?.mirror) out.push(mirrorOverlay(drawHover));
     drawPts.forEach((q, k) => {
-      out.push({ dot: surf(q), active: k === 0 && drawPts.length >= 2 });
+      out.push({ dot: seen(q), active: k === 0 && drawPts.length >= 2 });
       if (q.h && k >= drawPts.length - 2) {
         const a = handleEnd(q, -1), b = handleEnd(q, 1);
-        out.push({ pts: [surf(a), surf(q), surf(b)], open: true, dash: true }, { node: surf(a) }, { node: surf(b) });
+        // A handle snapped along a line or a curve: that tangent shows.
+        if (q.tan) {
+          const l = 3 * Math.hypot(q.h[0], q.h[1]);
+          out.push({ pts: Array.from({ length: 17 }, (_, j) => surf(tangentToShape(q, ((j - 8) / 8) * l * q.tan[0], ((j - 8) / 8) * l * q.tan[1]))), open: true, dash: true, thin: true });
+        }
+        out.push({ pts: [surf(a), seen(q), surf(b)], open: true, dash: true }, { node: surf(a) }, { node: surf(b) });
       }
     });
   }
+  if (!pen?.moved) out.push(...snapGuides(drawHover), ...snapMark(drawHover));
   return out;
 }
 function drawOverlay() {
@@ -1500,30 +1509,98 @@ function drawOverlay() {
   for (const b of [drawCancel, penCancel]) b.disabled = !n;
   penBar.hidden = settings.tool !== 'draw' || !n;
 }
-// The point under the pointer: on a node if one is close on screen, on the
-// lamp's edge or rim if the pointer is just off it.
-// A line under it: the nearest point on that line. With mirror symmetry,
-// close to a mirror line: on it, so a shape drawn across one comes out
-// whole (half of it is drawn, mirrored).
-function drawSnap(x, y) {
-  const pick = pickAt(x, y, false);
-  const net = design.net;
-  if (pick?.kind === 'node') return pos(net.nodes[pick.i]);
-  const hit = view.pickNear(x, y);
-  if (!hit) return null;
+// The point under the pointer. With the magnet on: on a node if one is
+// close on screen; else on a line under the pointer, at the point of it
+// that's under the pointer (worked out on screen, along the line as it
+// shows: worked out on the shade, a click at the top opening or on a slant
+// could land well along the line); else, with mirror symmetry, on a mirror
+// line close by (so a shape drawn across one comes out whole); else in line
+// with the last point put down, round the lamp or straight up it. With the
+// magnet off, or Ctrl held, just where the pointer is. Either way a point
+// just off the lamp lands on its edge or rim.
+// The point keeps where it shows (`p`) and what it snapped to (`snap`).
+function drawSnap(x, y, free = false) {
+  const net = design.net, magnet = settings.magnet && !free;
+  const pick = magnet ? pickAt(x, y, false) : null;
+  if (pick?.kind === 'node') return { ...pos(net.nodes[pick.i]), p: nodePos(pick.i), snap: 'node', node: pick.i };
   if (pick?.kind === 'line') {
-    const e = net.edges[pick.i], A = net.nodes[e.a], m = N.metric(shape, A), [P, Q] = m.seg(A, net.nodes[e.b]), H = m(hit);
-    const ux = Q[0] - P[0], uy = Q[1] - P[1], l2 = ux * ux + uy * uy || 1;
-    const f = Math.max(0, Math.min(1, ((H[0] - P[0]) * ux + (H[1] - P[1]) * uy) / l2));
-    const B = net.nodes[e.b];
-    return { th: wrap(A.th + N.wpi(B.th - A.th) * f), t: A.t + (B.t - A.t) * f, line: true };
+    const e = net.edges[pick.i], pa = nodePos(e.a), pb = nodePos(e.b), A = view.toClient(pa), B = view.toClient(pb);
+    const ux = B[0] - A[0], uy = B[1] - A[1], l2 = ux * ux + uy * uy || 1;
+    const fs = Math.max(0, Math.min(1, ((x - A[0]) * ux + (y - A[1]) * uy) / l2));
+    // That far along on screen, in perspective: how far along in 3D.
+    let lo = 0, hi = 1;
+    for (let k = 0; k < 20; k++) {
+      const m = (lo + hi) / 2, c = view.toClient(add(mul(pa, 1 - m), mul(pb, m)));
+      if (((c[0] - A[0]) * ux + (c[1] - A[1]) * uy) / l2 < fs) lo = m; else hi = m;
+    }
+    const f = (lo + hi) / 2;
+    const NA = net.nodes[e.a], NB = net.nodes[e.b];
+    return { th: wrap(NA.th + N.wpi(NB.th - NA.th) * f), t: NA.t + (NB.t - NA.t) * f, p: add(mul(pa, 1 - f), mul(pb, f)), snap: 'line', edge: pick.i };
   }
+  const hit = view.pickNear(x, y);
+  if (!hit || !magnet) return hit;
   if (settings.sym.mirror) {
     const R = Math.max(1, shape.radius(hit.th, hit.t)), tol = (10 * mmPerPx(hit)) / R;
     const th = N.snapMirror(hit.th, settings.sym, tol);
-    if (th !== hit.th) return { ...hit, th, mirror: true };
+    if (th !== hit.th) return { ...hit, th, snap: 'mirror' };
   }
-  return hit;
+  // In line with the last point (or the first, to close a shape square).
+  const refs = settings.tool === 'cut' ? [cutStart] : [drawPts[drawPts.length - 1], drawPts[0]];
+  const at = view.toClient(surf(hit)), off = (q) => { const c = view.toClient(surf(q)); return Math.hypot(c[0] - at[0], c[1] - at[1]); };
+  let row = null, col = null;
+  for (const r of refs) {
+    if (!r) continue;
+    const dr = off({ th: hit.th, t: r.t }), dc = off({ th: r.th, t: hit.t });
+    if (dr < 8 && (!row || dr < row.d) && Math.abs(r.t - hit.t) > 1e-6) row = { d: dr, t: r.t };
+    if (dc < 8 && (!col || dc < col.d) && Math.abs(N.wpi(r.th - hit.th)) > 1e-6) col = { d: dc, th: r.th };
+  }
+  if (!row && !col) return hit;
+  return { th: col ? col.th : hit.th, t: row ? row.t : hit.t, snap: 'guide', row: !!row, col: !!col };
+}
+// Where a drawn point shows: on the line or node it snapped to, as drawn
+// (the glass can stand a little off the shade), else on the shade.
+const seen = (q) => q.p || surf(q);
+// Guides for a snapped point: the mirror line, or the row and column it
+// lines up on, near it.
+function snapGuides(q) {
+  if (!q) return [];
+  if (q.snap === 'mirror') return [mirrorOverlay(q)];
+  const out = [];
+  if (q.row) out.push({ pts: Array.from({ length: 33 }, (_, k) => surf({ th: q.th + ((k - 16) / 16) * 0.8, t: q.t })), open: true, dash: true, thin: true });
+  if (q.col) out.push({ pts: Array.from({ length: 25 }, (_, k) => surf({ th: q.th, t: k / 24 })), open: true, dash: true, thin: true });
+  return out;
+}
+// The marker for where a click will land, shaped by what it snapped to.
+const snapMark = (q) => (q ? [{ snap: seen(q), kind: q.snap || 'free' }] : []);
+// Directions a pen node's handles can snap to, as handle vectors (see
+// tangentToShape): along the lines at the node or on the line it's on
+// (tangent to them), and round the lamp and straight up it.
+function handleDirs(q) {
+  const net = design.net, f = shape.frame(q.th, q.t);
+  const gth = dot(shape.dth(q.th, q.t), f.e1) || 1, gt = dot(shape.dt(q.th, q.t), f.e2) || 1;
+  const vec = (o) => { const v = [N.wpi(o.th - q.th) * gth, (o.t - q.t) * gt], l = Math.hypot(v[0], v[1]); return l > 1e-9 ? [v[0] / l, v[1] / l] : null; };
+  const out = [[1, 0], [0, 1]];
+  if (q.snap === 'node') {
+    const vs = net.edges.filter((e) => e.a === q.node || e.b === q.node).map((e) => vec(net.nodes[e.a === q.node ? e.b : e.a])).filter(Boolean);
+    out.push(...vs);
+    // Through a curve: the tangent of the curve, between its two lines.
+    if (vs.length === 2) { const d = [vs[0][0] - vs[1][0], vs[0][1] - vs[1][1]], l = Math.hypot(d[0], d[1]); if (l > 1e-9) out.push([d[0] / l, d[1] / l]); }
+  } else if (q.snap === 'line') {
+    const e = net.edges[q.edge], v = vec(net.nodes[e.b]) || vec(net.nodes[e.a]);
+    if (v) out.push(v);
+  }
+  return out;
+}
+// A handle close to one of those directions (either way along it) snaps to it.
+function snapHandle(h, dirs) {
+  const l = Math.hypot(h[0], h[1]);
+  if (l < 1e-9) return null;
+  let best = null, bc = Math.cos((8 * Math.PI) / 180);
+  for (const d of dirs) {
+    const c = (h[0] * d[0] + h[1] * d[1]) / l;
+    if (Math.abs(c) > bc) { bc = Math.abs(c); best = c > 0 ? d : [-d[0], -d[1]]; }
+  }
+  return best;
 }
 // A mirror line (when a point snapped to one), faint, so the snap shows.
 const mirrorOverlay = (q) => ({ pts: Array.from({ length: 25 }, (_, k) => surf({ th: q.th, t: k / 24 })), open: true, dash: true });
@@ -1546,14 +1623,14 @@ function addDrawPoint(hit) {
     const [x0, y0] = view.toClient(surf(last)), [x1, y1] = view.toClient(surf(hit));
     if (Math.hypot(x1 - x0, y1 - y0) < 6) return false;
   }
-  drawPts.push({ th: hit.th, t: hit.t, h: null });
+  drawPts.push({ th: hit.th, t: hit.t, h: null, p: hit.p, snap: hit.snap, node: hit.node, edge: hit.edge });
   announce(T('draw.count', { n: drawPts.length }));
   drawOverlay();
   return true;
 }
 // Pen pointer: down puts the node, a drag pulls its handles out.
 function penDown(e) {
-  const at = drawSnap(e.clientX, e.clientY);
+  const at = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
   if (!at) return;
   if (nearFirst(at)) {
     pen = { closing: true, x: e.clientX, y: e.clientY, moved: false };
@@ -1573,7 +1650,12 @@ function penMove(e) {
   // Metric mm to tangent-plane mm (the same up to the slant of the side).
   const gth = dot(shape.dth(q.th, q.t), f.e1) || 1, gt = dot(shape.dt(q.th, q.t), f.e2) || 1;
   const R = Math.max(1, shape.radius(q.th, q.t));
-  const h = [(u / R) * gth, (v / shape.L) * gt];
+  let h = [(u / R) * gth, (v / shape.L) * gt];
+  // The magnet: a handle close to tangent to a line it starts on (or round
+  // the lamp, or straight up it) snaps to it, so curves meet lines smoothly.
+  const d = settings.magnet && !e.ctrlKey && !e.metaKey ? snapHandle(h, handleDirs(q)) : null;
+  if (d) { const l = Math.hypot(h[0], h[1]); h = [d[0] * l, d[1] * l]; }
+  q.tan = d;
   // Closing on the first node pulls its back handle: the line comes in smooth.
   q.h = pen.closing ? [-h[0], -h[1]] : h;
   drawOverlay();
@@ -1587,7 +1669,7 @@ function penUp() {
 }
 function finishDraw(closed = false) {
   if (closed ? !canClose() : drawPts.length < 2) return;
-  const pts = drawPath(drawPts, closed), sym = settings.sym; window.__dbg = { pts: JSON.parse(JSON.stringify(pts)), sym, net: design.net, shape: design.shape, attract: Math.min(4, 0.06 * settings.size), minArea: minArea() };
+  const pts = drawPath(drawPts, closed).map((q) => ({ th: q.th, t: q.t })), sym = settings.sym;
   if (closed && pts.length > 2) {
     const a = pts[0], b = pts[pts.length - 1];
     if (Math.abs(N.wpi(a.th - b.th)) < 1e-9 && Math.abs(a.t - b.t) < 1e-9) pts.pop();
@@ -1632,14 +1714,13 @@ let cutStart = null, cutHover = null;
 function cutOverlays() {
   const out = nodeOverlays();
   const a = cutStart, b = cutHover;
-  if (a) out.push({ dot: surf(a), active: true });
+  if (a) out.push({ dot: seen(a), active: true });
   if (a && b) {
     const path = cutPath(a, b);
-    out.push({ pts: path.map(surf), open: true });
+    out.push({ pts: [seen(a), ...path.slice(1, -1).map(surf), seen(b)], open: true });
     N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: path.map((q) => surf(g.f(q))), open: true, dash: true }));
   }
-  if (b) out.push({ dot: surf(b) });
-  if (b?.mirror) out.push(mirrorOverlay(b));
+  out.push(...snapGuides(b), ...snapMark(b));
   return out;
 }
 // The cut, as short steps so it shows on the curved shade.
@@ -1653,7 +1734,7 @@ function cutAt(q) {
   const a = cutStart;
   cutStart = null;
   const endSnap = Math.min(4, 5 * mmPerPx(a));
-  const net = N.addLines(design.net, shape, [a, q], { sym: settings.sym, snap: 1.5, endSnap, minArea: minArea() });
+  const net = N.addLines(design.net, shape, [a, q].map((r) => ({ th: r.th, t: r.t })), { sym: settings.sym, snap: 1.5, endSnap, minArea: minArea() });
   view.setOverlays(cutOverlays());
   if (N.faces(net, shape).length === N.faces(design.net, shape).length && net.edges.length === design.net.edges.length) { announce(T('cut.none')); return; }
   commit({ ...design, net });
@@ -1789,7 +1870,7 @@ canvas.addEventListener('pointerdown', (e) => {
   // The pen never turns the view on its own: right-drag, Shift-drag or two
   // fingers do.
   if (tool === 'draw') { penDown(e); return; }
-  if (tool === 'cut') { cutAt(drawSnap(e.clientX, e.clientY)); return; }
+  if (tool === 'cut') { cutAt(drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey)); return; }
   if (tool === 'fill') {
     orbit = { x: e.clientX, y: e.clientY, moved: 0, tap: hit };
     return;
@@ -1823,10 +1904,10 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (e.pointerType !== 'touch') {
     const hit = view.pickClient(e.clientX, e.clientY);
     if (settings.tool === 'cut') {
-      cutHover = drawSnap(e.clientX, e.clientY);
+      cutHover = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
       view.setOverlays(cutOverlays());
     } else if (settings.tool === 'draw') {
-      drawHover = drawSnap(e.clientX, e.clientY);
+      drawHover = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
       drawOverlay();
     } else if (settings.tool !== 'select') view.setOverlays(previewAt(hit));
   }
@@ -1991,6 +2072,10 @@ document.addEventListener('keydown', (e) => {
   } else if (k === 'l') {
     settings.labels = !settings.labels;
     refreshFields(); save(); showLabels();
+  } else if (k === 'q') {
+    settings.magnet = !settings.magnet;
+    refreshFields(); save();
+    announce(T(settings.magnet ? 'magnetOn' : 'magnetOff'));
   } else if (k === 'm') {
     settings.sym.mirror = !settings.sym.mirror;
     refreshFields(); save(); showSelection();
