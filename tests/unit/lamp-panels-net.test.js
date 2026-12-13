@@ -436,3 +436,27 @@ test('designs saved before lead lines turn into sound lines', () => {
   const out = compute({ shape: PRESETS.dome, net }, { size: SIZE, sym: SYM, glass: GLASS });
   assert.ok(out.pattern.totals.flat < 2, `${out.pattern.totals.flat.toFixed(2)} mm out of flat`);
 });
+
+// No glass is cut in a hole or in the blank round panels drawn on a bare
+// shade, so their corners don't stop a node moving: before, the blank's
+// wide corner at a drawn panel's tip locked every node of the panel.
+test('corners of blanks and holes do not stop a drag', () => {
+  const { shape } = start();
+  const tri = [{ th: 1.0, t: 0.35 }, { th: 1.3, t: 0.35 }, { th: 1.15, t: 0.6 }];
+  const net = N.stampOutline(N.emptyNet(), shape, tri, { snap: 1.5 });
+  assert.equal(N.faces(net, shape).length, 1);
+  net.nodes.forEach((n, i) => {
+    for (const [dth, dt] of [[0, 0.05], [0, -0.03], [0.05, 0], [-0.05, 0]]) {
+      assert.ok(N.moveNodes(net, shape, [[i, { th: n.th + dth, t: n.t + dt }]]).f > 0.5, `node ${i} moves by ${dth}, ${dt}`);
+    }
+  });
+  // A node pushed into a hole goes further than into glass.
+  const { net: rows } = start('dome', 'rows');
+  const F = N.faces(rows, shape);
+  const fi = F.findIndex((f) => f.v.some((v) => rows.nodes[v].rim < 0 && rows.nodes[v].t > 0.3 && rows.nodes[v].t < 0.7));
+  const i = F[fi].v.find((v) => rows.nodes[v].rim < 0 && rows.nodes[v].t > 0.3 && rows.nodes[v].t < 0.7);
+  const c = N.insidePoint(rows, shape, fi), n = rows.nodes[i];
+  const q = { th: n.th + (c.th - n.th) * 1.6, t: n.t + (c.t - n.t) * 1.6 };
+  const glass = N.moveNodes(rows, shape, [[i, q]]).f, hole = N.moveNodes(N.setHole(rows, shape, fi, true, {}), shape, [[i, q]]).f;
+  assert.ok(hole > glass, `into a hole ${hole} > into glass ${glass}`);
+});
