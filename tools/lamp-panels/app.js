@@ -1176,7 +1176,8 @@ function selectionOverlays() {
   for (const r of R) {
     if (r.kind === 'node') {
       active.add(r.i);
-      for (const [j] of N.orbit(net, r.i, settings.sym)) if (j !== r.i) out.push({ dot: nodePos(j) });
+      // Its copies, which move with it: a ring round each.
+      for (const [j] of N.orbit(net, r.i, settings.sym)) if (j !== r.i) out.push({ copy: nodePos(j) });
     } else if (r.kind === 'line') {
       const run = runOf(net, r.i);
       for (const k of run.edges) {
@@ -1875,6 +1876,23 @@ function startDrag(e, pick) {
   showSelection();
   return true;
 }
+// The place round a rim (its th) nearest a client position on screen,
+// within a quarter turn of th0 (so it never jumps to the far side).
+function rimNear(rim, th0, x, y) {
+  let best = th0, bd = Infinity;
+  const at = (th) => { const p = shape.point(th, rim), c = view.toClient(p); return Math.hypot(c[0] - x, c[1] - y); };
+  for (let k = -90; k <= 90; k++) {
+    const th = th0 + (k / 90) * (Math.PI / 2), d = at(th);
+    if (d < bd) { bd = d; best = th; }
+  }
+  // Closer, between the neighbouring steps.
+  let lo = best - Math.PI / 180, hi = best + Math.PI / 180;
+  for (let k = 0; k < 20; k++) {
+    const a = lo + (hi - lo) / 3, b = hi - (hi - lo) / 3;
+    if (at(a) < at(b)) hi = b; else lo = a;
+  }
+  return wrap((lo + hi) / 2);
+}
 // Dragging a handle of the selected curve.
 function startHandleDrag(e, h) {
   const hit = view.pickNear(e.clientX, e.clientY, 60);
@@ -1887,7 +1905,18 @@ function moveDrag(e) {
   drag.moved = true;
   const hit = view.pickNear(e.clientX, e.clientY, 400);
   if (!hit) return;
-  const dth = N.wpi(hit.th - drag.from.th), dt = hit.t - drag.from.t, base = drag.base.net;
+  let dth = N.wpi(hit.th - drag.from.th), dt = hit.t - drag.from.t;
+  const base = drag.base.net;
+  // Nodes on one rim slide along it to the point of the rim nearest the
+  // pointer on screen: the shade under the pointer, at an opening, can be
+  // the inside of the far wall.
+  const rim = drag.ids.length && drag.ids.every((i) => base.nodes[i].rim === base.nodes[drag.ids[0]].rim) ? base.nodes[drag.ids[0]].rim : -1;
+  if (rim >= 0 && !drag.bend && !drag.handle) {
+    const s = drag.start[0], th = rimNear(rim, s.th, e.clientX, e.clientY);
+    const th0 = drag.rimFrom ?? (drag.rimFrom = rimNear(rim, s.th, drag.x, drag.y));
+    dth = N.wpi(th - th0);
+    dt = 0;
+  }
   let r;
   if (drag.bend || drag.handle) {
     const { run, fit } = drag.bend || drag.handle, d = [dth * fit.R, dt * fit.L];
