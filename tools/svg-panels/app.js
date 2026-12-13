@@ -9,7 +9,7 @@ import { openStore } from '../../shared/storage.js';
 import { toast } from '../../shared/toast.js';
 import { decodeHandoff } from '../../shared/handoff.js';
 import { strings } from './strings.js';
-import { IDENTITY, multiply, parseTransform, shapeToPath } from './geometry.js';
+import { IDENTITY, multiply, parseTransform, shapeToPath, flattenPath, applyMatrix } from './geometry.js';
 import { EXAMPLE_SVG } from './example.js';
 import { ROOT_STYLE, computeStyle, inkOf, parseCss } from './paint.js';
 import { UNIT_MM, mmPerUnit } from './layout.js';
@@ -297,7 +297,9 @@ function collect(root, doc) {
     if (SHAPES.has(tag)) {
       const d = tag === 'path' ? el.getAttribute('d') : shapeToPath(tag, (a) => el.getAttribute(a));
       const { stroke, fill } = inkOf(style);
-      if (d && (stroke || fill)) items.push({ d, m: own, stroke, fill });
+      // A colour for the panel inside (lamp panels hands one over this way).
+      const hint = (el.getAttribute('data-colour') || '').toLowerCase();
+      if (d && (stroke || fill)) items.push({ d, m: own, stroke, fill, colour: /^#[0-9a-f]{6}$/.test(hint) ? hint : null });
     } else if (tag === 'use') {
       const ref = (el.getAttribute('href') || el.getAttribute('xlink:href') || '').replace(/^#/, '');
       const target = ref && doc.getElementById(ref);
@@ -401,10 +403,62 @@ function setShapes({ viewBox, paths: ds }) {
   const savedPaint = saving ? store.get('colours', {})[paintKey()] : null;
   paint = savedPaint && Array.isArray(savedPaint.of) && savedPaint.of.length === ds.length && Array.isArray(savedPaint.groups)
     ? { groups: savedPaint.groups.filter((c) => /^#[0-9a-f]{6}$/i.test(c)), of: savedPaint.of.map((n) => (Number.isInteger(n) && n >= 0 && n <= savedPaint.groups.length ? n : 0)), selected: savedPaint.groups.length ? 1 : 0 }
-    : { groups: [], of: ds.map(() => 0), selected: 0 };
+    : hintedPaint(ds);
   renderPaint();
   // The result so far was made before these colours were known.
   if (paint.groups.length) later(run);
+}
+
+// Colours the drawing itself asks for (data-colour on a shape): each panel
+// takes the colour of the shape it lies inside, one colour group per
+// colour, in the order they first come.
+function hintedPaint(ds) {
+  const none = { groups: [], of: ds.map(() => 0), selected: 0 };
+  const hinted = source.items.filter((it) => it.colour);
+  if (!hinted.length) return none;
+  const rings = ds.map((d) => flattenPath(d, 0.01).map((l) => l.pts));
+  const boxes = rings.map((R) => boundsOfFlat(R[0] || []));
+  const groups = [], of = ds.map(() => 0);
+  for (const it of hinted) {
+    const ring = flattenPath(it.d, 0.01).map((l) => applyMatrix(l.pts, it.m))[0];
+    const p = ring && pointInside(ring);
+    if (!p) continue;
+    const i = rings.findIndex((R, k) => !of[k] && p[0] >= boxes[k].minX && p[0] <= boxes[k].maxX && p[1] >= boxes[k].minY && p[1] <= boxes[k].maxY && insideRings(R, p));
+    if (i < 0) continue;
+    let g = groups.indexOf(it.colour);
+    if (g < 0) { groups.push(it.colour); g = groups.length - 1; }
+    of[i] = g + 1;
+  }
+  if (!groups.length) return none;
+  if (settings.fill !== 'groups') { settings.fill = 'groups'; save(); setSeg(fillField, 'groups'); }
+  return { groups, of, selected: 1 };
+}
+function boundsOfFlat(pts) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i += 2) { minX = Math.min(minX, pts[i]); maxX = Math.max(maxX, pts[i]); minY = Math.min(minY, pts[i + 1]); maxY = Math.max(maxY, pts[i + 1]); }
+  return { minX, minY, maxX, maxY };
+}
+// Even-odd, over every ring of a panel (its holes too).
+function insideRings(R, [x, y]) {
+  let inside = false;
+  for (const pts of R) for (let i = 0, n = pts.length / 2, j = n - 1; i < n; j = i++) {
+    const xi = pts[i * 2], yi = pts[i * 2 + 1], xj = pts[j * 2], yj = pts[j * 2 + 1];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+// A point well inside a closed outline: across its middle, halfway through
+// its widest span.
+function pointInside(pts) {
+  const b = boundsOfFlat(pts), y = (b.minY + b.maxY) / 2, xs = [];
+  for (let i = 0, n = pts.length / 2, j = n - 1; i < n; j = i++) {
+    const xi = pts[i * 2], yi = pts[i * 2 + 1], xj = pts[j * 2], yj = pts[j * 2 + 1];
+    if (yi > y !== yj > y) xs.push(((xj - xi) * (y - yi)) / (yj - yi) + xi);
+  }
+  xs.sort((a, c) => a - c);
+  let best = null;
+  for (let i = 0; i + 1 < xs.length; i += 2) if (!best || xs[i + 1] - xs[i] > best[1] - best[0]) best = [xs[i], xs[i + 1]];
+  return best ? [(best[0] + best[1]) / 2, y] : null;
 }
 
 function renderPaint() {

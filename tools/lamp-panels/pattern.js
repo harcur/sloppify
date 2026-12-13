@@ -419,7 +419,10 @@ export function piecesSVG(pattern, { width = 400, gap = 4, stroke = 0.2 } = {}) 
   const out = [`<svg xmlns="http://www.w3.org/2000/svg" width="${f2(W)}mm" height="${f2(H)}mm" viewBox="0 0 ${f2(W)} ${f2(H)}">`];
   for (const it of items) {
     const d = it.poly.map((q, k) => `${k ? 'L' : 'M'}${f2(m + it.x + q[0])} ${f2(m + it.y - q[1])}`).join('');
-    out.push(`<path d="${d}Z" fill="none" stroke="#000" stroke-width="${stroke}"/>`);
+    // The glass colour, as a hint for svg panels (it colours the panel); a
+    // data attribute, so nothing else draws it.
+    const colour = it.tint ? ` data-colour="${hexOf(it.tint)}"` : '';
+    out.push(`<path d="${d}Z" fill="none" stroke="#000" stroke-width="${stroke}"${colour}/>`);
   }
   out.push('</svg>');
   return out.join('\n');

@@ -39,7 +39,7 @@ For cutting one colour at a time, such as glass or vinyl. The Colours view shows
 
 ## Opening from a link
 
-Another tool can hand a drawing over in the link, after the `#`: `#svg=d.<deflated, base64url>` (or `p.` for plain UTF-8), written by `shared/handoff.js`. lamp panels does this with its pieces' outlines. The part after `#` never leaves the browser. The drawing opens as if it were a file opened here (and is kept as the latest drawing, as any is); the link is cleared once read, so a reload doesn't open it again. One that can't be read says so. The tools share no saved state.
+Another tool can hand a drawing over in the link, after the `#`: `#svg=d.<deflated, base64url>` (or `p.` for plain UTF-8), written by `shared/handoff.js`. lamp panels does this with its pieces' outlines. A shape with `data-colour="#rrggbb"` colours the panel inside it, one colour group per colour, when the drawing has no colours saved here yet (lamp panels marks each piece with its glass colour this way). The part after `#` never leaves the browser. The drawing opens as if it were a file opened here (and is kept as the latest drawing, as any is); the link is cleared once read, so a reload doesn't open it again. One that can't be read says so. The tools share no saved state.
 
 ## Saved data
 

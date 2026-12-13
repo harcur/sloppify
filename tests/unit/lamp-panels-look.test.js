@@ -61,6 +61,11 @@ test('outlines only: one closed path per piece, at full size, with nothing else'
   assert.equal((svg.match(/<path /g) || []).length, pattern.pieces.filter((p) => p.cut).length);
   assert.doesNotMatch(svg, /<text|<polygon|<rect|stroke-dasharray/);
   assert.ok(/fill="none"/.test(svg) && !/fill="#/.test(svg), 'no fills: svg panels would read a fill as ink');
+  // The gold pieces carry their colour as a hint; the rest carry none.
+  const gold = pattern.pieces.filter((p) => p.cut && p.tint === 'gold').length;
+  assert.ok(gold > 0);
+  assert.equal((svg.match(new RegExp(`data-colour="${hexOf('gold')}"`, 'g')) || []).length, gold);
+  assert.equal((svg.match(/data-colour=/g) || []).length, gold);
 });
 
 test('a colour picked freely is kept as its code; anything else that isn\'t a colour goes', () => {
