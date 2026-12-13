@@ -560,6 +560,11 @@ export function tidy(net, shape, { minArea, removeNew = false }) {
       if (!touchesNew) continue;
       const ang = cornerAngles(out, shape, f), sharp = ang.findIndex((a) => a < MIN_ANGLE);
       if (f.area >= minArea && sharp < 0) continue;
+      // A piece that is all outline, as drawn (a closed pen outline or a
+      // stamp, filling a narrow gap, say), stays even with a sharp corner:
+      // taken for a sliver, it was merged into its neighbour and the
+      // shape drawn was lost.
+      if (f.area >= minArea && f.he.every((h) => out.edges[h >> 1].path)) continue;
       const removable = (h) => {
         const e = out.edges[h >> 1];
         if (!!e.fresh !== removeNew) return false;

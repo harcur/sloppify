@@ -489,3 +489,17 @@ test('curve points come through drawing, and older nets get them marked', () => 
   assert.equal(N.runs(old).list.filter((r) => r.nodes.length > 2).length, 0);
   assert.ok(N.runs(N.markCurves(old, shape)).list.some((r) => r.nodes.length >= 8), 'marked again');
 });
+
+// Filling a narrow gap between two panels with a closed outline, drawn as
+// half a shape against a mirror line: the piece has a sharp tip, and was
+// taken for a sliver and merged into a panel, so the shape was lost.
+test('an outline filling a narrow gap stays, sharp tip and all', () => {
+  const { shape } = start();
+  const W = (th) => (th + 2 * Math.PI) % (2 * Math.PI);
+  const edge = [[0, 0.3], [-0.03, 0.45], [-0.06, 0.55], [-0.08, 0.6], [-0.12, 0.7]];
+  const panel = [...edge, [-0.3, 0.7], [-0.3, 0.3]].map(([th, t]) => ({ th: W(th), t }));
+  const net = N.stampOutline(N.emptyNet(), shape, panel, { sym: SYM, snap: 1.5 });
+  const fill = [...edge, [0, 0.7]].map(([th, t]) => ({ th: W(th), t }));
+  const out = N.stampOutline(net, shape, fill, { sym: SYM, snap: 1.5, attract: 2.7, minArea: 20 });
+  assert.equal(N.faces(out, shape).length, N.faces(net, shape).length + 6, 'a new piece in each gap, the panels as they were');
+});
