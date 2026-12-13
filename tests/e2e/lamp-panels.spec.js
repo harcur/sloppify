@@ -238,20 +238,22 @@ test('on a phone, holding a tool opens its settings in a popup', async ({ page, 
   await expect(pop).toBeHidden();
 });
 
-test('a piece can be filled with smaller pieces', async ({ page }) => {
+test('a piece can be filled with a number of smaller pieces', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
   const n = await pieces(page);
   await page.keyboard.press('f');
   await expect(page.getByRole('button', { name: 'Fill a piece (F)' })).toHaveAttribute('aria-pressed', 'true');
+  // 6 by default; [ three times makes it 3.
   await page.keyboard.press('[');
   await page.keyboard.press('[');
   await page.keyboard.press('[');
-  await page.keyboard.press('[');
+  await expect(page.getByRole('status').first()).toHaveText('Fill with 3 pieces');
   const box = await canvas(page).boundingBox();
   await canvas(page).click({ position: { x: box.width / 2, y: box.height * 0.55 } });
   await ready(page, first);
-  expect(await pieces(page)).toBeGreaterThan(n);
+  // Each copy (6, or 12 with mirror images) becomes 3: 2 more each.
+  expect([12, 24]).toContain(await pieces(page) - n);
 });
 
 test('stamping a hole leaves no glass there', async ({ page }) => {
