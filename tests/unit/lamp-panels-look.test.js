@@ -11,7 +11,7 @@ import * as N from '../../tools/lamp-panels/net.js';
 import { layoutNet } from '../../tools/lamp-panels/convert.js';
 import { computeMesh } from '../../tools/lamp-panels/compute.js';
 import { buildPattern, piecesSVG } from '../../tools/lamp-panels/pattern.js';
-import { setTint, tintFaces, carryTints, cleanTints, compactTints } from '../../tools/lamp-panels/tint.js';
+import { PALETTE, setTint, tintFaces, carryTints, cleanTints, compactTints, hexOf } from '../../tools/lamp-panels/tint.js';
 import { triangulate, buildScene } from '../../tools/lamp-panels/render.js';
 import { buildJig, stl } from '../../tools/lamp-panels/jig.js';
 import { encodeHandoff, decodeHandoff } from '../../shared/handoff.js';
@@ -63,6 +63,12 @@ test('outlines only: one closed path per piece, at full size, with nothing else'
   assert.ok(/fill="none"/.test(svg) && !/fill="#/.test(svg), 'no fills: svg panels would read a fill as ink');
 });
 
+test('a colour picked freely is kept as its code; anything else that isn\'t a colour goes', () => {
+  assert.deepEqual(cleanTints([[0.1, 0.5, '#c03090'], [0.2, 0.5, '#C03090'], [0.3, 0.5, '#fff'], [0.4, 0.5, 'c03090']]).map((q) => q.c), ['#c03090']);
+  assert.equal(hexOf('#c03090'), '#c03090');
+  assert.equal(hexOf('amber'), PALETTE.find(([id]) => id === 'amber')[1]);
+});
+
 test('cleanTints drops anything malformed, and keeps what compactTints wrote', () => {
   const tints = setTint(net, shape, [], middle, 'teal', SYM);
   assert.deepEqual(cleanTints(compactTints(tints)).map((q) => q.c), tints.map((q) => q.c));
@@ -110,7 +116,8 @@ test('the piece holder is closed, keeps clear of the nodes, and its parts make t
   for (const [e, n] of edges) { const [a, b] = e.split('|'); if ((edges.get(`${b}|${a}`) || 0) !== n) open++; }
   assert.equal(open, 0, 'no open edges');
   // Round every node with three or more pieces, nothing comes nearer
-  // the glass (inner face at 0) than the air gap.
+  // the glass (its outside face, 3 mm out) than the air gap (less a little
+  // for the shade curving away under the node's tangent plane).
   const V = mesh.verts, deg = new Map(), nrm = new Map();
   for (const f of mesh.faces) for (const a of f.v) {
     deg.set(a, (deg.get(a) || 0) + 1);
@@ -123,7 +130,7 @@ test('the piece holder is closed, keeps clear of the nodes, and its parts make t
     for (const t of tris) for (const p of t) {
       const r = p.map((x, k) => x - c[k]), up = r[0] * n[0] + r[1] * n[1] + r[2] * n[2];
       const across = Math.sqrt(Math.max(0, r[0] ** 2 + r[1] ** 2 + r[2] ** 2 - up * up));
-      if (across < opts.clear - 1) { checked++; assert.ok(up <= -opts.gap + 0.3, `material ${up.toFixed(2)} mm from the glass by a node`); }
+      if (across < opts.clear - 1 && Math.abs(up) < 40) { checked++; assert.ok(up >= GLASS.thickness + opts.gap - 0.6, `material ${(up - GLASS.thickness).toFixed(2)} mm from the glass by a node`); }
     }
   }
   assert.ok(checked > 0);

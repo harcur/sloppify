@@ -595,6 +595,21 @@ test('painting colours a piece; the pattern names the colour, and undo takes it 
   await expect.poll(tints).toBe(0);
 });
 
+test('any colour can be picked to paint with', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'the tool panel is for wide screens; phones use the options sheet');
+  await page.goto('./tools/lamp-panels/');
+  const ready0 = await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('p');
+  await page.getByLabel('Any other colour').fill('#c03090');
+  await expect(page.getByRole('status').filter({ hasText: 'colour #c03090 glass' })).toBeVisible();
+  await canvas(page).focus();
+  await page.keyboard.press('Enter');
+  await ready(page, ready0);
+  await openPanel(page, 'Pattern');
+  await expect(page.locator('.lp-sheet svg text', { hasText: '#c03090' }).first()).toBeAttached();
+});
+
 test('the Pattern panel shows the finished lamp, and closing it brings the editing view back', async ({ page, isMobile }) => {
   test.skip(isMobile, 'the floating panel is for wide screens; phones use the options sheet');
   await page.goto('./tools/lamp-panels/');

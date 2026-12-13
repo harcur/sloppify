@@ -20,7 +20,7 @@ import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { layoutNet, netFromDesign } from './convert.js';
 import { buildJig, stl, JIG_DEFAULTS } from './jig.js';
-import { PALETTE, setTint, carryTints, cleanTints, compactTints } from './tint.js';
+import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints } from './tint.js';
 
 extendStrings(strings);
 
@@ -76,7 +76,7 @@ function cleanSettings(s) {
       strength: num(sc.strength, 0.2, 20, DEFAULTS.sculpt.strength),
     },
     erase: { radius: num((o.erase || {}).radius, 2, 100, DEFAULTS.erase.radius) },
-    paint: { colour: COLOURS.includes((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
+    paint: { colour: isColour((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
     render: {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
       foil: num((o.render || {}).foil, 0, 5, DEFAULTS.render.foil),
@@ -224,13 +224,23 @@ function swatchField() {
     input.addEventListener('change', () => { if (input.checked) setColour(id); });
     const chip = h('span', { class: 'lp-chip', 'aria-hidden': 'true' });
     chip.style.setProperty('--chip', hex);
-    return [input, h('label', { for: oid, class: 'lp-swatch', title: T(`colour.${id}`) }, chip, h('span', { class: 'lp-swatch-name' }, T(`colour.${id}`)))];
+    return [input, h('label', { for: oid, class: 'lp-swatch', title: colourName(id) }, chip, h('span', { class: 'lp-swatch-name' }, colourName(id)))];
   });
-  const el = h('fieldset', { class: 'lp-seg lp-swatches' }, h('legend', {}, T('colour')), h('div', { class: 'lp-swatch-grid' }, inputs.flat()));
-  el.refresh = () => inputs.forEach(([i]) => { i.checked = i.value === settings.paint.colour; });
+  // Any other colour, from the browser's colour picker.
+  const pid = uid('c'), pick = h('input', { type: 'color', id: pid, class: 'lp-pick' });
+  pick.addEventListener('input', () => { settings.paint.colour = pick.value; save(); inputs.forEach(([i]) => { i.checked = false; }); });
+  pick.addEventListener('change', () => setColour(pick.value));
+  const own = h('div', { class: 'lp-pick-row' }, h('label', { for: pid }, T('colourPick')), pick);
+  const el = h('fieldset', { class: 'lp-seg lp-swatches' }, h('legend', {}, T('colour')), h('div', { class: 'lp-swatch-grid' }, inputs.flat()), own);
+  el.refresh = () => {
+    inputs.forEach(([i]) => { i.checked = i.value === settings.paint.colour; });
+    if (settings.paint.colour.startsWith('#')) pick.value = settings.paint.colour;
+  };
   el.refresh();
   return el;
 }
+// A colour's name: the palette's, or its code for one picked.
+function colourName(id) { return id.startsWith('#') ? T('colourOwn', { hex: id }) : T(`colour.${id}`); }
 const btn = (label, onclick, cls = 'btn') => h('button', { type: 'button', class: cls, onclick }, label);
 const fieldset = (legend, ...kids) => h('fieldset', { class: 'lp-group' }, h('legend', {}, legend), ...kids);
 
@@ -923,7 +933,7 @@ const svgText = () => ({
   count: (n) => T('svg.count', { n }),
   scale: T('svg.scale'),
   page: (i, n) => T('svg.page', { i, n }),
-  tint: (id) => T(`colour.${id}`),
+  tint: (id) => colourName(id),
 });
 const parseSvg = (s) => new DOMParser().parseFromString(s, 'image/svg+xml').documentElement;
 function renderSheet() {
@@ -1066,13 +1076,13 @@ function paintSel() {
   for (const r of pieces) tints = setTint(design.net, shape, tints, r.i, c, settings.sym);
   if (tints === design.tints) return;
   commit({ ...design, tints });
-  announce(T('painted', { colour: T(`colour.${settings.paint.colour}`) }));
+  announce(T('painted', { colour: colourName(settings.paint.colour) }));
 }
 function setColour(id) {
   settings.paint.colour = id;
   save();
   refreshFields();
-  announce(T('colourNow', { colour: T(`colour.${id}`) }));
+  announce(T('colourNow', { colour: colourName(id) }));
 }
 
 // Erase marks the nodes its brush passes over (and their copies) and they

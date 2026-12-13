@@ -11,7 +11,7 @@
  */
 
 import { sub, dot, cross, norm, add, mul } from './shape.js';
-import { PALETTE } from './tint.js';
+import { hexOf } from './tint.js';
 
 const VS = `
 attribute vec3 aP;
@@ -36,13 +36,6 @@ varying vec3 vP, vN, vC;
 varying float vK;
 uniform vec3 uEye;
 uniform float uAlpha;
-float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-float noise(vec3 x) {
-  vec3 i = floor(x), f = fract(x);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-}
 void main() {
   vec3 V = normalize(uEye - vP), N = normalize(vN);
   float facing = abs(dot(N, V));
@@ -54,9 +47,8 @@ void main() {
     // Solder: black, as it looks with the lamp lit.
     col = vC;
   } else {
-    // Glass: glowing in its colour, a little uneven, as real glass is.
-    float grain = 0.82 + 0.25 * noise(vP * vec3(0.05, 0.12, 0.05));
-    col = vC * grain * (0.85 + 0.25 * facing);
+    // Glass: one even colour, glowing; just a hint of its tilt.
+    col = vC * (0.9 + 0.1 * facing);
   }
   gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), vK < 0.5 ? uAlpha : 1.0);
 }`;
@@ -100,7 +92,7 @@ function compile(gl, vs, fs) {
 }
 
 const lin = (hex) => [1, 3, 5].map((k) => (parseInt(hex.slice(k, k + 2), 16) / 255) ** 2.2);
-const COLOUR = Object.fromEntries(PALETTE.map(([id, hex]) => [id, lin(hex)]));
+const colourOf = (id) => lin(hexOf(id) || hexOf('clear'));
 
 // Ear clipping, for a simple polygon given counter-clockwise.
 export function triangulate(P) {
@@ -144,8 +136,7 @@ export function buildScene(mesh, pieces, glass, jig = null) {
   const push = (p, n, c, k) => out.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2], k);
   const tri = (a, b, c, na, nb, nc, col, k) => { push(a, na, col, k); push(b, nb, col, k); push(c, nc, col, k); };
   const [lo, hi] = glassFaces(glass);
-  const clear = COLOUR.clear;
-
+  
   // Lead lines: a round tube along every seam, through the middle of the
   // glass and standing proud of both faces, so it shows the same however
   // the pieces fold; a slightly fuller ball at every node joins the tubes
@@ -198,10 +189,10 @@ export function buildScene(mesh, pieces, glass, jig = null) {
     for (const [a, b, c] of jig) { const n = norm(cross(sub(b, a), sub(c, a))); tri(a, b, c, n, n, n, grey, 3); }
   }
 
-  // Glass, last, so it can be drawn see-through over the rest.
+  // Glass, last, so it's drawn translucent over the rest.
   pieces.forEach((p) => {
     if (!p.cut || p.cut.length < 3) return;
-    const { c, e1, e2, n } = p.frame, col = (p.tint && COLOUR[p.tint]) || clear;
+    const { c, e1, e2, n } = p.frame, col = colourOf(p.tint || 'clear');
     const at = (q, o) => [0, 1, 2].map((k) => c[k] + e1[k] * q[0] + e2[k] * q[1] + n[k] * o);
     const top = p.cut.map((q) => at(q, hi)), bot = p.cut.map((q) => at(q, lo)), m = mul(n, -1);
     for (const [a, b, d] of triangulate(p.cut)) {
@@ -281,15 +272,20 @@ export function createRender(canvas) {
       gl.uniform4fv(u.uProj, [(2 * cam.focal) / W, (2 * cam.cx) / W - 1, (2 * cam.focal) / H, 0]);
       gl.uniform2fv(u.uDepth, [(FAR + NEAR) / (FAR - NEAR), (-2 * FAR * NEAR) / (FAR - NEAR)]);
       gl.uniform1f(u.uAlpha, 1);
-      gl.drawArrays(gl.TRIANGLES, 0, jig ? split : count);
-      // With the jig showing, the glass over it is see-through.
-      if (jig && split < count) {
+      gl.drawArrays(gl.TRIANGLES, 0, split);
+      // The glass, translucent: the far side of the lamp shows faintly
+      // through the near one. Its inner faces go first, then the outer ones
+      // over them; with the jig showing, it's nearly clear.
+      if (split < count) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
         gl.enable(gl.CULL_FACE);
-        gl.uniform1f(u.uAlpha, 0.22);
-        gl.drawArrays(gl.TRIANGLES, split, count - split);
+        gl.uniform1f(u.uAlpha, jig ? 0.22 : 0.8);
+        for (const face of [gl.FRONT, gl.BACK]) {
+          gl.cullFace(face);
+          gl.drawArrays(gl.TRIANGLES, split, count - split);
+        }
         gl.disable(gl.CULL_FACE);
         gl.depthMask(true);
         gl.disable(gl.BLEND);

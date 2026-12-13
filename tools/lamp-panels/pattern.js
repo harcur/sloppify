@@ -24,7 +24,7 @@
 
 import { cross, dot, sub, norm, len } from './shape.js';
 import { faceNeighbours } from './mesh.js';
-import { PALETTE, hexOf } from './tint.js';
+import { colourRank, hexOf } from './tint.js';
 
 export const WARN = { corner: 'corner', sharp: 'sharp', small: 'small', flat: 'flat' };
 
@@ -400,7 +400,7 @@ export function sheetSVG(pattern, text, { width = 180, pageHeight = Infinity } =
  */
 export function piecesSVG(pattern, { width = 400, gap = 4, stroke = 0.2 } = {}) {
   const order = pattern.pieces.map((p, i) => i).filter((i) => pattern.pieces[i].cut?.length >= 3);
-  const rank = (i) => { const t = pattern.pieces[i].tint; return t ? PALETTE.findIndex(([id]) => id === t) : -1; };
+  const rank = (i) => { const t = pattern.pieces[i].tint; return t ? colourRank(t) : -1; };
   order.sort((a, b) => rank(a) - rank(b) || pattern.pieces[a].group - pattern.pieces[b].group || a - b);
   const items = order.map((i) => {
     const cut = pattern.pieces[i].cut, poly = offsetPolygon(cut, cut.map(() => -stroke / 2)) || cut;
