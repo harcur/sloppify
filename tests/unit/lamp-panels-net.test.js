@@ -460,3 +460,32 @@ test('corners of blanks and holes do not stop a drag', () => {
   const glass = N.moveNodes(rows, shape, [[i, q]]).f, hole = N.moveNodes(N.setHole(rows, shape, fi, true, {}), shape, [[i, q]]).f;
   assert.ok(hole > glass, `into a hole ${hole} > into glass ${glass}`);
 });
+
+// Curves: a run of short lines through marked points, edited as one line.
+test('a curved line is one run, fitted by one cubic, and bends where grabbed', () => {
+  const { shape, net } = start('dome', 'rows');
+  const k = net.edges.findIndex((e) => net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0);
+  const c = N.curveLines(net, shape, [k], SYM, 0.2);
+  const R = N.runs(c), curves = R.list.filter((r) => r.nodes.length > 2);
+  assert.equal(curves.length, 12, 'the curve and its copies');
+  assert.ok(curves.every((r) => r.nodes.slice(1, -1).every((i) => N.curvePoint(c, i) && R.at[i] >= 0)));
+  assert.ok(curves.every((r) => !c.nodes[r.nodes[0]].cv || !N.curvePoint(c, r.nodes[0])), 'ends are real nodes');
+  const run = curves[0], fit = N.fitRun(c, shape, run);
+  run.nodes.forEach((_, j) => { const q = N.bezAt(fit.C, fit.u[j]); assert.ok(Math.hypot(q[0] - fit.P[j][0], q[1] - fit.P[j][1]) < 0.5, 'the cubic runs through its points'); });
+  const C = N.bendAt(fit.C, 0.5, [3, 0]), a = N.bezAt(fit.C, 0.5), b = N.bezAt(C, 0.5);
+  assert.ok(Math.abs(b[0] - a[0] - 3) < 1e-9 && Math.abs(b[1] - a[1]) < 1e-9, 'the grabbed point follows exactly');
+  const T = N.runTargets(c, run, fit, C);
+  assert.equal(T.length, run.nodes.length - 2, 'ends stay');
+  const moved = N.moveNodes(c, shape, T);
+  assert.ok(moved.f > 0.5);
+});
+
+test('curve points come through drawing, and older nets get them marked', () => {
+  const { shape } = start();
+  const pts = Array.from({ length: 9 }, (_, k) => ({ th: 1 + k * 0.04, t: 0.5 + 0.03 * Math.sin((k / 8) * Math.PI), ...(k > 0 && k < 8 ? { cv: 1 } : {}) }));
+  const out = N.stampOutline(N.emptyNet(), shape, [...pts, { th: 1.16, t: 0.3 }], { snap: 0.5 });
+  assert.ok(N.runs(out).list.some((r) => r.nodes.length >= 8), 'the drawn curve is one run');
+  const old = { ...out, nodes: out.nodes.map(({ cv, ...n }) => n) };
+  assert.equal(N.runs(old).list.filter((r) => r.nodes.length > 2).length, 0);
+  assert.ok(N.runs(N.markCurves(old, shape)).list.some((r) => r.nodes.length >= 8), 'marked again');
+});
