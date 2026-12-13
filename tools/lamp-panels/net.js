@@ -61,6 +61,20 @@ function segDist(p, a, b) {
   return { d: Math.hypot(p[0] - a[0] - ux * s, p[1] - a[1] - uy * s), s };
 }
 
+// The same, on plain numbers: the distance from (px, py) to the segment
+// (ax, ay)–(bx, by), and whether segments P–Q and A–B cross (as crossAt).
+function segD(px, py, ax, ay, bx, by) {
+  const ux = bx - ax, uy = by - ay, l2 = ux * ux + uy * uy;
+  const s = l2 ? Math.max(0, Math.min(1, ((px - ax) * ux + (py - ay) * uy) / l2)) : 0;
+  return Math.hypot(px - ax - ux * s, py - ay - uy * s);
+}
+function crosses(px, py, qx, qy, ax, ay, bx, by) {
+  const rx = qx - px, ry = qy - py, sx = bx - ax, sy = by - ay, den = rx * sy - ry * sx;
+  if (Math.abs(den) < 1e-12) return false;
+  const u = ((ax - px) * sy - (ay - py) * sx) / den, v = ((ax - px) * ry - (ay - py) * rx) / den;
+  return u > 1e-9 && u < 1 - 1e-9 && v > 1e-9 && v < 1 - 1e-9;
+}
+
 // Incident edges of every node.
 const ADJ = new WeakMap();
 export function adjacency(net) {
@@ -1139,6 +1153,30 @@ function bareCorners(net, shape) {
   return out;
 }
 
+// Lines and nodes in bands up the lamp (by height, CELL mm each), so a check
+// near one node looks only at what's at about its height, not at every
+// line on the lamp.
+const CELL = 6;
+function bands(net, shape) {
+  const L = shape.L, n = Math.max(1, Math.ceil(L / CELL) + 1), cell = (t) => Math.min(n - 1, Math.max(0, Math.floor((t * L) / CELL)));
+  const edges = Array.from({ length: n }, () => []), nodes = Array.from({ length: n }, () => []);
+  net.edges.forEach((e, k) => {
+    const c0 = cell(Math.min(net.nodes[e.a].t, net.nodes[e.b].t)), c1 = cell(Math.max(net.nodes[e.a].t, net.nodes[e.b].t));
+    for (let c = c0; c <= c1; c++) edges[c].push(k);
+  });
+  net.nodes.forEach((q, i) => nodes[cell(q.t)].push(i));
+  let stamp = 0;
+  const seen = new Uint32Array(net.edges.length);
+  return {
+    // Each line (or node) with any part between heights y0 and y1 (mm), once.
+    edges(y0, y1, f) {
+      stamp++;
+      for (let c = cell(y0 / L); c <= cell(y1 / L); c++) for (const k of edges[c]) if (seen[k] !== stamp) { seen[k] = stamp; f(k); }
+    },
+    nodes(y0, y1, f) { for (let c = cell(y0 / L); c <= cell(y1 / L); c++) for (const i of nodes[c]) f(i); },
+  };
+}
+
 function quality(net, shape, moved, skip = null) {
   const A = adjacency(net), set = new Set(moved);
   const touched = new Set(moved);
@@ -1162,21 +1200,35 @@ function quality(net, shape, moved, skip = null) {
     corners.set(i, { ang, wide, deg: R.length });
     if (set.has(i)) for (const r of R) lens.set(r.k, r.len);
   }
+  // Only gaps under MIN_GAP matter (anything wider passes), so lines and
+  // nodes further than that up or down the lamp are passed over unmeasured:
+  // a drag moves many nodes (a curve, with its copies) on a lamp of
+  // thousands of lines, and this runs a dozen times a move.
+  const L = shape.L, G = MIN_GAP, B = bands(net, shape);
+  const nodes = net.nodes, edges = net.edges;
   for (const i of moved) {
-    const m = metric(shape, net.nodes[i]), inc = new Set(A[i]);
-    net.edges.forEach((e, k) => {
-      if (inc.has(k) || e.a === i || e.b === i) return;
-      const [a, b] = m.seg(net.nodes[e.a], net.nodes[e.b]);
-      if (Math.abs(a[0]) > 200 && Math.abs(b[0]) > 200) return;
-      gap = Math.min(gap, segDist([0, 0], a, b).d);
+    // As metric(shape, node i), on plain numbers.
+    const ref = nodes[i], R = Math.max(MIN_RADIUS, shape.radius(ref.th, ref.t)), inc = A[i], ti = ref.t * L;
+    B.edges(ti - G, ti + G, (k) => {
+      const e = edges[k];
+      if (e.a === i || e.b === i || inc.includes(k)) return;
+      const na = nodes[e.a], nb = nodes[e.b];
+      const ay = (na.t - ref.t) * L, by = (nb.t - ref.t) * L;
+      if ((ay > G && by > G) || (ay < -G && by < -G)) return;
+      const ax = wpi(na.th - ref.th) * R, bx = ax + wpi(nb.th - na.th) * R;
+      if ((ax > G && bx > G) || (ax < -G && bx < -G)) return;
+      gap = Math.min(gap, segD(0, 0, ax, ay, bx, by));
     });
-    for (const k of A[i]) {
-      const e = net.edges[k], o = other(e, i), Q = m(net.nodes[o]);
-      net.nodes.forEach((n, j) => {
+    for (const k of inc) {
+      const e = edges[k], o = other(e, i), qx = wpi(nodes[o].th - ref.th) * R, qy = (nodes[o].t - ref.t) * L;
+      const lo = Math.min(0, qy) - G, hi = Math.max(0, qy) + G, xl = Math.min(0, qx) - G, xh = Math.max(0, qx) + G;
+      B.nodes(ti + lo, ti + hi, (j) => {
         if (j === i || j === o) return;
-        const p = m(n);
-        if (Math.abs(p[0]) > 300) return;
-        gap = Math.min(gap, segDist(p, [0, 0], Q).d);
+        const py = (nodes[j].t - ref.t) * L;
+        if (py < lo || py > hi) return;
+        const px = wpi(nodes[j].th - ref.th) * R;
+        if (px < xl || px > xh) return;
+        gap = Math.min(gap, segD(px, py, 0, 0, qx, qy));
       });
     }
   }
@@ -1189,18 +1241,27 @@ function quality(net, shape, moved, skip = null) {
 
 // Whether any line at the moved nodes crosses another line.
 function crossing(net, shape, moved) {
-  const A = adjacency(net), ks = new Set();
+  const A = adjacency(net), ks = new Set(), B = bands(net, shape), L = shape.L;
   for (const i of moved) for (const k of A[i]) ks.add(k);
+  const nodes = net.nodes, edges = net.edges;
   for (const k of ks) {
-    const e = net.edges[k], m = metric(shape, net.nodes[e.a]), [P, Q] = m.seg(net.nodes[e.a], net.nodes[e.b]);
-    for (let j = 0; j < net.edges.length; j++) {
-      if (j === k) continue;
-      const f = net.edges[j];
-      if (f.a === e.a || f.a === e.b || f.b === e.a || f.b === e.b) continue;
-      const [a, b] = m.seg(net.nodes[f.a], net.nodes[f.b]);
-      if (Math.max(a[0], b[0]) < Math.min(P[0], Q[0]) - 1 || Math.min(a[0], b[0]) > Math.max(P[0], Q[0]) + 1) continue;
-      if (crossAt(P, Q, a, b)) return true;
-    }
+    // As metric(shape, its first node).seg, on plain numbers.
+    const e = edges[k], ref = nodes[e.a], R = Math.max(MIN_RADIUS, shape.radius(ref.th, ref.t));
+    const qx = wpi(nodes[e.b].th - ref.th) * R, qy = (nodes[e.b].t - ref.t) * L;
+    const x0 = Math.min(0, qx) - 1, x1 = Math.max(0, qx) + 1, y0 = Math.min(0, qy), y1 = Math.max(0, qy);
+    let hit = false;
+    B.edges(ref.t * L + y0, ref.t * L + y1, (j) => {
+      if (hit || j === k) return;
+      const f = edges[j];
+      if (f.a === e.a || f.a === e.b || f.b === e.a || f.b === e.b) return;
+      const na = nodes[f.a], nb = nodes[f.b];
+      const ay = (na.t - ref.t) * L, by = (nb.t - ref.t) * L;
+      if ((ay > y1 && by > y1) || (ay < y0 && by < y0)) return;
+      const ax = wpi(na.th - ref.th) * R, bx = ax + wpi(nb.th - na.th) * R;
+      if (Math.max(ax, bx) < x0 || Math.min(ax, bx) > x1) return;
+      if (crosses(0, 0, qx, qy, ax, ay, bx, by)) hit = true;
+    });
+    if (hit) return true;
   }
   return false;
 }

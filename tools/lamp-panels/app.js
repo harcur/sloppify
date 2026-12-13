@@ -47,7 +47,7 @@ const DEFAULTS = {
   sculpt: { mode: 'raise', radius: 60, strength: 4 },
   erase: { radius: 10 },
   paint: { colour: 'amber' },
-  render: { on: true },
+  render: { on: true, foil: 1.6 },
   jig: { ...JIG_DEFAULTS, parts: 1, show: false },
   fill: { by: 'count', count: 6 },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
@@ -79,6 +79,7 @@ function cleanSettings(s) {
     paint: { colour: COLOURS.includes((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
     render: {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
+      foil: num((o.render || {}).foil, 0, 5, DEFAULTS.render.foil),
     },
     jig: {
       width: num((o.jig || {}).width, 2, 30, DEFAULTS.jig.width),
@@ -546,6 +547,7 @@ const printArea = h('div', { class: 'lp-print', 'aria-hidden': 'true' });
 // The finished lamp: shown while the Pattern panel is open.
 const renderFields = [
   keep(checkField(T('render.on'), () => settings.render.on, (v) => { settings.render.on = v; save(); updateRender(); refreshFields(); })),
+  keep(numberField(T('render.foil'), () => settings.render.foil, (v) => { settings.render.foil = v; save(); showMesh(); }, { min: 0, max: 5, step: 0.1 }, T('render.foilHelp'))),
 ];
 // The piece holder: a 3D printed jig the glass sits on while it's tacked.
 const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; updateRender(); if (k === 'parts') jigButtons(); };
@@ -814,17 +816,24 @@ function redo() {
 // Working out panels -------------------------------------------------------
 
 // The mesh and pattern are redone right away, once a frame while anything
-// changes, so what you see always follows the pointer. The cutting sheet
-// waits until editing pauses.
-let rev = 0, computeFrame = 0, sheetTimer = 0;
+// changes, so what you see follows the pointer. On a big lamp, where that
+// takes long, a drag redoes them only every few frames (the lines being
+// dragged still follow the pointer) and in full when it's dropped, so a
+// slow update never holds the pointer up. The cutting sheet waits until
+// editing pauses.
+let rev = 0, computeFrame = 0, computeTimer = 0, sheetTimer = 0, computeCost = 0, computeEnd = 0;
 function requestCompute() {
   rev++;
   // Only a result for the current design counts as ready (tests wait on this).
   delete canvas.dataset.ready;
-  if (!computeFrame) computeFrame = requestAnimationFrame(runCompute);
+  if (computeFrame || computeTimer) return;
+  const wait = drag && computeCost > 30 ? computeEnd + Math.max(150, 2 * computeCost) - performance.now() : 0;
+  if (wait > 0) computeTimer = setTimeout(() => { computeTimer = 0; if (!computeFrame) computeFrame = requestAnimationFrame(runCompute); }, wait);
+  else computeFrame = requestAnimationFrame(runCompute);
 }
 function runCompute() {
   computeFrame = 0;
+  const started = performance.now();
   const id = rev;
   let r;
   try {
@@ -838,6 +847,8 @@ function runCompute() {
     canvas.dataset.ready = String(id);
     return;
   }
+  computeEnd = performance.now();
+  computeCost = computeCost ? 0.7 * computeCost + 0.3 * (computeEnd - started) : computeEnd - started;
   result = r;
   if (selected >= r.faces.length) selected = -1;
   view.setSelected(selected);
@@ -871,7 +882,7 @@ function showMesh() {
       return { lo: at(lo), hi: at(hi) };
     });
   }
-  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass } });
+  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass, foil: settings.render.foil } });
   if (settings.jig.show) updateRender();
 }
 
@@ -2092,7 +2103,17 @@ function startHandleDrag(e, h) {
   drag = { base: design, ids: [], start: [], from: hit, list: resolved(), x: e.clientX, y: e.clientY, moved: false, blocked: false, handle: h };
   return true;
 }
+// Pointer moves come faster than a step can be worked out on a big lamp:
+// only the latest is taken, once a frame.
+let dragFrame = 0;
 function moveDrag(e) {
+  drag.next = { clientX: e.clientX, clientY: e.clientY };
+  if (!dragFrame) dragFrame = requestAnimationFrame(() => {
+    dragFrame = 0;
+    if (drag?.next) { const n = drag.next; drag.next = null; moveDragNow(n); }
+  });
+}
+function moveDragNow(e) {
   if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
   drag.moved = true;
   const hit = view.pickNear(e.clientX, e.clientY, 400);
@@ -2127,6 +2148,12 @@ function moveDrag(e) {
 function endDrag() {
   const d = drag;
   drag = null;
+  cancelAnimationFrame(dragFrame);
+  dragFrame = 0;
+  // A step still waiting is taken, so the drop lands where the pointer let go.
+  if (d.next) { drag = d; moveDragNow(d.next); drag = null; }
+  // A slowed update still waiting: now, in full.
+  if (computeTimer) { clearTimeout(computeTimer); computeTimer = 0; requestCompute(); }
   if (!d.moved || design === d.base) return;
   const next = design;
   design = d.base;
@@ -2135,10 +2162,13 @@ function endDrag() {
 }
 function cancelDrag() {
   if (!drag) return;
+  cancelAnimationFrame(dragFrame);
+  dragFrame = 0;
   design = drag.base;
   keepSel(design.net, drag.list);
   drag = null;
   showSelection();
+  if (computeTimer) { clearTimeout(computeTimer); computeTimer = 0; }
   requestCompute();
 }
 function pieceOfFace(fi) {
