@@ -381,6 +381,19 @@ test('the pen: a click puts a corner, a drag a smooth node, the first node close
   await expect(page.getByRole('button', { name: /^Undo/ }).first()).toBeEnabled();
 });
 
+test('the magnet turns on and off with Q, and the setting follows', async ({ page, isMobile }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  await page.keyboard.press('q');
+  await expect(page.getByRole('status').first()).toHaveText(/^Magnet off/);
+  if (!isMobile) await expect(page.getByRole('region', { name: 'Tool settings' }).getByRole('checkbox', { name: 'Magnet (Q)' })).not.toBeChecked();
+  await page.keyboard.press('q');
+  await expect(page.getByRole('status').first()).toHaveText('Magnet on');
+  if (!isMobile) await expect(page.getByRole('region', { name: 'Tool settings' }).getByRole('checkbox', { name: 'Magnet (Q)' })).toBeChecked();
+});
+
 test('a click just off the lamp lands on its rim; far off, nothing', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);

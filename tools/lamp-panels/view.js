@@ -358,6 +358,22 @@ export function createView(canvas) {
         ctx.stroke();
         continue;
       }
+      if (ov.snap) {
+        // Where a click will land: a ring on a node, a diamond on a line, a
+        // cross on a guide or mirror line, a small ring anywhere else.
+        const [x, y] = project(ov.snap), r = (ov.kind === 'node' ? 9 : ov.kind === 'free' ? 4 : 7) * dpr;
+        ctx.beginPath();
+        if (ov.kind === 'line') { ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath(); }
+        else if (ov.kind === 'guide' || ov.kind === 'mirror') { ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); }
+        else ctx.arc(x, y, r, 0, TAU);
+        ctx.strokeStyle = colors.bg;
+        ctx.lineWidth = 4 * dpr;
+        ctx.stroke();
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 2 * dpr;
+        ctx.stroke();
+        continue;
+      }
       if (ov.dot) {
         // A handle: a square, filled when it's the active one.
         const [x, y] = project(ov.dot), r = (ov.active ? 7 : 5) * dpr;
@@ -373,7 +389,7 @@ export function createView(canvas) {
       if (!ov.open) ctx.closePath();
       ctx.setLineDash(ov.dash ? [5 * dpr, 4 * dpr] : []);
       ctx.strokeStyle = colors.sel;
-      ctx.lineWidth = 2.5 * dpr;
+      ctx.lineWidth = (ov.thin ? 1.25 : 2.5) * dpr;
       ctx.stroke();
       ctx.setLineDash([]);
     }
