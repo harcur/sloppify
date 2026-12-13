@@ -35,7 +35,7 @@ const saving = await guardStore(store, name);
 const TOOLS = ['select', 'draw', 'cut', 'stamp', 'fill', 'sculpt', 'erase'];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
-  tool: 'select', size: 45, labels: false, solid: true,
+  tool: 'select', size: 45, labels: false, solid: true, ghost: true,
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true },
   hole: false,
@@ -53,6 +53,7 @@ function cleanSettings(s) {
     size: num(o.size, 10, 300, DEFAULTS.size),
     labels: o.labels === true,
     solid: typeof o.solid === 'boolean' ? o.solid : DEFAULTS.solid,
+    ghost: typeof o.ghost === 'boolean' ? o.ghost : DEFAULTS.ghost,
     sym: { n: Math.round(num(sy.n, 1, 24, DEFAULTS.sym.n)), mirror: typeof sy.mirror === 'boolean' ? sy.mirror : DEFAULTS.sym.mirror },
     stamp: {
       sides: Math.round(num(st.sides, 3, 12, DEFAULTS.stamp.sides)),
@@ -67,7 +68,7 @@ function cleanSettings(s) {
     },
     erase: { radius: num((o.erase || {}).radius, 2, 100, DEFAULTS.erase.radius) },
     fill: {
-      by: ['count', 'size'].includes((o.fill || {}).by) ? o.fill.by : DEFAULTS.fill.by,
+      by: ['count', 'size', 'flat'].includes((o.fill || {}).by) ? o.fill.by : DEFAULTS.fill.by,
       count: Math.round(num((o.fill || {}).count, 2, 40, DEFAULTS.fill.count)),
     },
     hole: o.hole === true,
@@ -239,6 +240,7 @@ const canvas = h('canvas', {
   'aria-label': T('view'), 'aria-describedby': 'lp-view-help',
 });
 const view = createView(canvas);
+view.setGhost(settings.ghost);
 const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
 const status = h('p', { class: 'lp-state', role: 'status' }, name);
 const TOOL_KEYS = { select: 'v', draw: 'd', cut: 'k', stamp: 's', fill: 'f', sculpt: 'b', erase: 'e' };
@@ -306,7 +308,7 @@ const toolOpts = {
     keep(sliderField(T('turnBy'), () => settings.stamp.turn, (v) => { settings.stamp.turn = v; save(); }, { min: -180, max: 180, step: 5 })),
     keep(checkField(T('follow'), () => settings.stamp.follow, (v) => { settings.stamp.follow = v; save(); }))),
   fill: h('div', {}, h('p', { class: 'lp-help' }, T('help.fill')),
-    keep(segField(T('fill.by'), [['count', T('fill.byCount')], ['size', T('fill.bySize')]], () => settings.fill.by, (v) => { settings.fill.by = v; save(); refreshFields(); fillPreviewKey = ''; })),
+    keep(segField(T('fill.by'), [['count', T('fill.byCount')], ['size', T('fill.bySize')], ['flat', T('fill.byFlat')]], () => settings.fill.by, (v) => { settings.fill.by = v; save(); refreshFields(); fillPreviewKey = ''; })),
     fillCountField,
     fillSizeField),
   sculpt: h('div', {},
@@ -410,7 +412,9 @@ const panelsTab = h('div', {},
     h('p', { class: 'lp-help' }, T('layoutHelp')),
     keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300 })),
     h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('layout') },
-      ['rows', 'columns', 'organic'].map((k) => btn(T(`layout.${k}`), () => layOut(k))))),
+      ['rows', 'columns', 'organic'].map((k) => btn(T(`layout.${k}`), () => layOut(k)))),
+    h('p', { class: 'lp-help' }, T('flattenHelp')),
+    h('div', { class: 'lp-buttons' }, btn(T('flattenAll'), () => flattenAll()))),
   h('div', { class: 'lp-buttons' }, btn(T('relaxAll'), () => { commit({ ...design, net: N.relax(design.net, shape, null, settings.sym) }); announce(T('relaxed')); })),
   fieldset(T('symmetry'),
     h('p', { class: 'lp-help' }, T('symmetryHelp')),
@@ -418,6 +422,7 @@ const panelsTab = h('div', {},
       keep(numberField(T('repeat'), () => settings.sym.n, (v) => { settings.sym.n = Math.round(v); save(); }, { min: 1, max: 24 }))),
     keep(checkField(T('mirror'), () => settings.sym.mirror, (v) => { settings.sym.mirror = v; save(); }))),
   keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
+  keep(checkField(T('ghost'), () => settings.ghost, (v) => { settings.ghost = v; save(); view.setGhost(v); })),
   keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); })),
   h('div', { class: 'lp-buttons' },
     btn(T('startOver'), async () => {
@@ -920,6 +925,9 @@ function previewAt(hit) {
 let fillPreviewKey = '', fillPreviewLines = [];
 function fillPreview(fi) {
   const key = `${fi}|${settings.fill.by}|${settings.fill.count}|${settings.size}`;
+  // Until flat takes a few tries of working out the glass: too slow to
+  // show on every move.
+  if (settings.fill.by === 'flat') return [];
   if (key !== fillPreviewKey || fillPreviewNet !== design.net) {
     fillPreviewKey = key;
     fillPreviewNet = design.net;
@@ -1146,11 +1154,18 @@ function pushSel(dir, fine = false) {
 // Moves the selected nodes (and copies) a step across the shade, as far
 // as they can go.
 function moveSel(move) {
-  const net = design.net, R = resolved(), ids = nodesOf(net, R);
+  const net = design.net, R = resolved();
+  let ids = nodesOf(net, R), weights = null;
   if (!ids.length) return;
   const n0 = net.nodes[ids[0]], [th, t] = stepFrom(n0.th, n0.t, move);
   const dth = N.wpi(th - n0.th), dt = t - n0.t;
-  const r = moveNodes(net, ids, ids.map((i) => net.nodes[i]), dth, dt);
+  // One node on a drawn curve bends the curve, as a drag does.
+  if (R.length === 1 && R[0].kind === 'node') {
+    const run = N.smoothRun(net, shape, R[0].i, Math.max(15, settings.size * 0.5));
+    ids = run.map(([j]) => j);
+    weights = run.map(([, w]) => w);
+  }
+  const r = moveNodes(net, ids, ids.map((i) => net.nodes[i]), dth, dt, weights);
   if (r.f === 0) { announce(T('blocked')); return; }
   commit({ ...design, net: r.net });
   keepSel(r.net, R);
@@ -1159,11 +1174,11 @@ function moveSel(move) {
 }
 // Nodes ids (starting from `start`) moved by dth, dt with their copies,
 // from where they are now.
-function moveNodes(net, ids, start, dth, dt) {
+function moveNodes(net, ids, start, dth, dt, weights = null) {
   const moves = new Map();
   ids.forEach((i, k) => {
-    const s = start[k];
-    for (const [j, q] of N.dragTargets(net, i, { th: wrap(s.th + dth), t: s.t + dt }, settings.sym)) if (!moves.has(j)) moves.set(j, q);
+    const s = start[k], w = weights ? weights[k] : 1;
+    for (const [j, q] of N.dragTargets(net, i, { th: wrap(s.th + dth * w), t: s.t + dt * w }, settings.sym)) if (!moves.has(j)) moves.set(j, q);
   });
   return N.moveNodes(net, shape, [...moves]);
 }
@@ -1228,10 +1243,63 @@ function holeSel() {
   commit({ ...design, net: next });
   announce(T(on ? 'holeMade' : 'glassMade'));
 }
-// A piece filled as the Fill settings say: a number of pieces, or a size.
-const fillPiece = (net, fi) => (settings.fill.by === 'count'
-  ? N.fillFace(net, shape, fi, settings.size, settings.sym, settings.fill.count)
-  : N.fillFace(net, shape, fi, settings.size, settings.sym));
+// A piece filled as the Fill settings say: a number of pieces, a size, or
+// the fewest pieces that each come out flat.
+const fillPiece = (net, fi) => (settings.fill.by === 'flat' ? fillFlat(net, fi)
+  : settings.fill.by === 'count' ? N.fillFace(net, shape, fi, settings.size, settings.sym, settings.fill.count)
+    : N.fillFace(net, shape, fi, settings.size, settings.sym));
+// Flat glass can't follow a curved shape: a big piece on a curve stands off
+// it, and gaps open between it and its neighbours. This splits piece fi (and
+// its copies) into the fewest pieces that are each flat within "Flat within".
+function fillFlat(net, fi) {
+  const F = N.faces(net, shape), f = F[fi];
+  if (!f) return net;
+  const tol = settings.glass.fit, here = new Set([fi]);
+  const c = N.insidePoint(net, shape, fi);
+  for (const g of N.transforms(settings.sym)) { const j = N.faceAt(net, shape, g.f(c)); if (j >= 0) here.add(j); }
+  // The glass is worked out for the whole lamp at once, so a split can
+  // bend its neighbours too: every piece counts, except others that weren't
+  // flat to start with.
+  const before = computeMesh({ ...design, net }, settings, shape).faces.map((g) => g.dev > tol);
+  const worst = (out) => {
+    const mesh = computeMesh({ ...design, net: out }, settings, shape), G = N.faces(out, shape);
+    let d = 0;
+    G.forEach((g, k) => {
+      const was = N.faceAt(net, shape, N.insidePoint(out, shape, k));
+      if (here.has(was) || !before[was]) d = Math.max(d, mesh.faces[k].dev);
+    });
+    return d;
+  };
+  if (worst(net) <= tol) return net;
+  let last = net;
+  for (const k of [2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 22, 27, 33, 40]) {
+    const out = N.fillFace(net, shape, fi, settings.size, settings.sym, k);
+    if (out === net) continue;
+    last = out;
+    if (worst(out) <= tol) return out;
+  }
+  return last;
+}
+// Every piece that isn't flat within "Flat within", split until it is.
+function flattenAll() {
+  if (!result) return;
+  const devs = result.faces.map((f) => f.dev), F = N.faces(design.net, shape);
+  const pts = F.map((_, i) => i).filter((i) => devs[i] > settings.glass.fit).map((i) => N.insidePoint(design.net, shape, i));
+  if (!pts.length) { announce(T('allFlat')); return; }
+  let net = design.net;
+  for (const q of pts) {
+    const fi = N.faceAt(net, shape, q);
+    if (fi < 0) continue;
+    // A copy already split: its piece here is one of the new, smaller ones.
+    const area = N.faces(net, shape)[fi].area;
+    if (area < F[N.faceAt(design.net, shape, q)].area - 1) continue;
+    net = fillFlat(net, fi);
+  }
+  if (net === design.net) { announce(T('fillSmall')); return; }
+  select([], true);
+  commit({ ...design, net });
+  announce(T('flattened'));
+}
 function fillSel() {
   const pieces = sel.filter((r) => r.kind === 'piece');
   let net = design.net;
@@ -1308,7 +1376,7 @@ function stepFrom(th, t, move) {
 let drawPts = [];
 let drawHover = null;
 let pen = null;
-const drawStep = () => Math.max(3, settings.size * 0.08);
+const drawStep = () => Math.max(4, settings.size * 0.1);
 // The points of the line from a to b: a cubic through their handles, in
 // short straight steps, or just the two ends.
 function penSegment(a, b, last) {
@@ -1316,13 +1384,15 @@ function penSegment(a, b, last) {
   const m = N.metric(shape, a), [, B] = m.seg(a, b);
   const ha = a.h || [0, 0], hb = b.h || [0, 0];
   const c1 = ha, c2 = [B[0] - hb[0], B[1] - hb[1]];
-  const len = Math.hypot(c1[0], c1[1]) + Math.hypot(c2[0] - c1[0], c2[1] - c1[1]) + Math.hypot(B[0] - c2[0], B[1] - c2[1]);
-  const n = Math.min(64, Math.max(2, Math.ceil(len / drawStep())));
+  const at = (s) => { const r = 1 - s; return [3 * r * r * s * c1[0] + 3 * r * s * s * c2[0] + s * s * s * B[0], 3 * r * r * s * c1[1] + 3 * r * s * s * c2[1] + s * s * s * B[1]]; };
+  // Its length along the curve (not round its handles, which is longer and
+  // gave steps too short to move).
+  let len = 0;
+  for (let k = 1, p = [0, 0]; k <= 32; k++) { const q = at(k / 32); len += Math.hypot(q[0] - p[0], q[1] - p[1]); p = q; }
+  const n = Math.min(64, Math.max(2, Math.floor(len / drawStep())));
   const out = [];
   for (let k = 0; k < (last ? n + 1 : n); k++) {
-    const s = k / n, r = 1 - s;
-    const x = 3 * r * r * s * c1[0] + 3 * r * s * s * c2[0] + s * s * s * B[0];
-    const y = 3 * r * r * s * c1[1] + 3 * r * s * s * c2[1] + s * s * s * B[1];
+    const [x, y] = at(k / n);
     const q = k === 0 ? a : k === n ? b : tangentToShape(a, x, y);
     out.push({ th: q.th, t: Math.min(1, Math.max(0, q.t)) });
   }
@@ -1538,8 +1608,14 @@ function startDrag(e, pick) {
   const inSel = R.some((r) => r.kind === pick.kind && r.i === pick.i);
   const list = inSel && R.length > 1 ? R : [pick];
   if (!inSel || R.length <= 1) keepSel(net, list);
-  const ids = nodesOf(net, list);
-  drag = { base: design, ids, start: ids.map((i) => net.nodes[i]), from: hit, list, x: e.clientX, y: e.clientY, moved: false, blocked: false };
+  let ids = nodesOf(net, list), weights = ids.map(() => 1);
+  // One node on a drawn curve: the curve bends round it instead of making a spike.
+  if (list.length === 1 && list[0].kind === 'node') {
+    const run = N.smoothRun(net, shape, list[0].i, Math.max(15, settings.size * 0.5));
+    ids = run.map(([j]) => j);
+    weights = run.map(([, w]) => w);
+  }
+  drag = { base: design, ids, weights, start: ids.map((i) => net.nodes[i]), from: hit, list, x: e.clientX, y: e.clientY, moved: false, blocked: false };
   showSelection();
   return true;
 }
@@ -1548,7 +1624,7 @@ function moveDrag(e) {
   drag.moved = true;
   const hit = view.pickNear(e.clientX, e.clientY, 400);
   if (!hit) return;
-  const r = moveNodes(design.net, drag.ids, drag.start, N.wpi(hit.th - drag.from.th), hit.t - drag.from.t);
+  const r = moveNodes(design.net, drag.ids, drag.start, N.wpi(hit.th - drag.from.th), hit.t - drag.from.t, drag.weights);
   if (r.f > 0) design = { ...design, net: r.net };
   const blocked = r.f < 1;
   if (blocked !== drag.blocked) { drag.blocked = blocked; if (blocked) announce(T('blocked')); }
@@ -1843,6 +1919,10 @@ document.addEventListener('keydown', (e) => {
   } else if (k === 'g') {
     settings.solid = !settings.solid;
     refreshFields(); save(); showMesh();
+  } else if (k === 'o') {
+    settings.ghost = !settings.ghost;
+    refreshFields(); save(); view.setGhost(settings.ghost);
+    announce(T(settings.ghost ? 'ghostOn' : 'ghostOff'));
   } else if (k === 'l') {
     settings.labels = !settings.labels;
     refreshFields(); save(); showLabels();

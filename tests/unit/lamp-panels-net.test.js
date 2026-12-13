@@ -127,6 +127,35 @@ test('dragging never changes the pieces or makes bad ones', () => {
   }
 });
 
+test('a node on a drawn curve of short lines still moves', () => {
+  const { shape, net } = start();
+  // A gentle arc of 2 mm steps across a piece, from one line to another.
+  const fi = N.faceAt(net, shape, { th: 0.3, t: 0.5 }), p = N.insidePoint(net, shape, fi), R = shape.radius(p.th, p.t);
+  const arc = Array.from({ length: 41 }, (_, k) => { const x = (k - 20) * 2; return { th: wrap(p.th + x / R), t: p.t + (0.002 * x * x - 0.8) / shape.L }; });
+  const curved = N.addLines(net, shape, arc, { sym: SYM, snap: 0.5, endSnap: 30, keep: true });
+  assert.ok(pieces(curved, shape) > pieces(net, shape), 'the arc splits the piece');
+  // A node in the middle of the arc, between two short lines.
+  const A = N.adjacency(curved);
+  const i = curved.nodes.findIndex((q, j) => A[j].length === 2 && q.rim < 0 && Math.abs(wrap(q.th - p.th + Math.PI) - Math.PI) < 1 / R && Math.abs(q.t - p.t) < 3 / shape.L);
+  assert.ok(i >= 0);
+  const q = curved.nodes[i];
+  // Dragged with the run either side, as the editor does, the curve bends.
+  const run = N.smoothRun(curved, shape, i, 20);
+  assert.ok(run.length >= 9, `${run.length} nodes follow`);
+  assert.equal(run[0][1], 1);
+  assert.ok(run.every(([, w]) => w > 0 && w <= 1));
+  for (const [dx, dy] of [[3, 0], [-3, 0], [0, 4], [0, -4]]) {
+    const moves = new Map();
+    for (const [j, w] of run) {
+      const s0 = curved.nodes[j];
+      for (const [k, tq] of N.dragTargets(curved, j, { th: wrap(s0.th + (dx * w) / R), t: s0.t + (dy * w) / shape.L }, SYM)) if (!moves.has(k)) moves.set(k, tq);
+    }
+    const { f, net: moved } = N.moveNodes(curved, shape, [...moves]);
+    assert.ok(f > 0.9, `moved ${f.toFixed(2)} of the way (${dx}, ${dy})`);
+    checkSound(moved, shape, 'curve move');
+  }
+});
+
 test('a move stops short where lines would cross', () => {
   const { shape, net } = start();
   const i = net.nodes.findIndex((q) => q.rim < 0 && q.t > 0.4 && q.t < 0.6);
