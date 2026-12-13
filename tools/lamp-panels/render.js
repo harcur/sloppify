@@ -51,8 +51,8 @@ void main() {
     // The jig: matt plastic.
     col = vC * (0.35 + 0.65 * facing);
   } else if (vK > 0.5) {
-    // Lead lines: dark, flat.
-    col = vC * (0.6 + 0.4 * facing);
+    // Solder: round, with a soft sheen along the top.
+    col = vC * (0.45 + 0.55 * facing) + (vC + 0.04) * 0.8 * pow(facing, 12.0);
   } else {
     // Glass: glowing in its colour, a little uneven, as real glass is.
     float grain = 0.82 + 0.25 * noise(vP * vec3(0.05, 0.12, 0.05));
@@ -98,6 +98,10 @@ function compile(gl, vs, fs) {
   for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name.replace(/\[0\]$/, '')] = gl.getUniformLocation(p, a.name); }
   return { p, u };
 }
+
+// Solder as soldered, and the two usual patinas.
+export const FINISHES = ['silver', 'black', 'copper'];
+const FINISH = { silver: [0.42, 0.43, 0.45], black: [0.035, 0.035, 0.035], copper: [0.36, 0.14, 0.05] };
 
 const lin = (hex) => [1, 3, 5].map((k) => (parseInt(hex.slice(k, k + 2), 16) / 255) ** 2.2);
 const COLOUR = Object.fromEntries(PALETTE.map(([id, hex]) => [id, lin(hex)]));
@@ -146,36 +150,49 @@ export function buildScene(mesh, pieces, glass, jig = null) {
   const [lo, hi] = glassFaces(glass);
   const clear = COLOUR.clear;
 
-  // Lead lines: a flat band over every seam, outside and inside, and a flat
-  // patch at every node so the bands meet cleanly.
+  // Lead lines: a round tube along every seam, through the middle of the
+  // glass and standing proud of both faces, so it shows the same however
+  // the pieces fold; a slightly fuller ball at every node joins the tubes
+  // and rounds the inside corners a little, as solder does.
   const V = mesh.verts, X = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
   const seams = new Map(), vn = new Map();
   mesh.faces.forEach((f) => f.v.forEach((a, k) => {
     const b = f.v[(k + 1) % f.v.length], key = a < b ? `${a},${b}` : `${b},${a}`;
-    const s = seams.get(key);
-    if (s) s.n = add(s.n, f.n); else seams.set(key, { a, b, n: f.n });
+    if (!seams.has(key)) seams.set(key, { a, b });
     vn.set(a, add(vn.get(a) || [0, 0, 0], f.n));
   }));
-  const half = (glass.gap || 0) / 2 + 1.6, lift = 0.25, lead = [0.03, 0.03, 0.03];
+  // The foil wraps over each piece's edge by `foil` mm, so on each face the
+  // line covers the gap and that much of the glass either side; the tube is
+  // as big as that, so it meets the faces at that width.
+  const w = (glass.gap || 0) / 2 + (glass.foil ?? 1.6), ht = (hi - lo) / 2;
+  const r = Math.max(Math.hypot(w, ht), ht + 0.4), mid = (lo + hi) / 2, lead = FINISH[glass.finish] || FINISH.silver;
+  const at = (i) => add(X(i), mul(norm(vn.get(i)), mid));
+  const S = 10;
   // (With the jig showing, there are no lead lines yet: it's what holds the
   // pieces before they're soldered.)
   if (!jig) for (const s of seams.values()) {
-    const m = norm(s.n), A = X(s.a), B = X(s.b), d = sub(B, A);
+    const A = at(s.a), B = at(s.b), d = sub(B, A);
     if (dot(d, d) < 1e-6) continue;
-    const side = mul(norm(cross(d, m)), half);
-    for (const [o, g] of [[hi + lift, 1], [lo - lift, -1]]) {
-      const up = mul(m, o), nn = mul(m, g);
-      const a0 = add(add(A, up), side), a1 = sub(add(A, up), side), b0 = add(add(B, up), side), b1 = sub(add(B, up), side);
-      tri(a0, b0, b1, nn, nn, nn, lead, 1);
-      tri(a0, b1, a1, nn, nn, nn, lead, 1);
+    const t = norm(d), u = norm(cross(t, Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(t, u);
+    const ring = Array.from({ length: S }, (_, k) => { const c = Math.cos((k / S) * Math.PI * 2), q = Math.sin((k / S) * Math.PI * 2); return add(mul(u, c), mul(w, q)); });
+    for (let k = 0; k < S; k++) {
+      const n0 = ring[k], n1 = ring[(k + 1) % S];
+      const a0 = add(A, mul(n0, r)), a1 = add(A, mul(n1, r)), b0 = add(B, mul(n0, r)), b1 = add(B, mul(n1, r));
+      tri(a0, b0, b1, n0, n0, n1, lead, 1);
+      tri(a0, b1, a1, n0, n1, n1, lead, 1);
     }
   }
-  if (!jig) for (const [i, n] of vn) {
-    const m = norm(n), u = norm(cross(m, Math.abs(m[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(m, u), P = X(i), K = 10;
-    for (const [o, g] of [[hi + lift, 1], [lo - lift, -1]]) {
-      const c = add(P, mul(m, o)), nn = mul(m, g);
-      const ring = Array.from({ length: K }, (_, k) => add(c, add(mul(u, half * Math.cos((k / K) * Math.PI * 2)), mul(w, half * Math.sin((k / K) * Math.PI * 2)))));
-      for (let k = 0; k < K; k++) tri(c, ring[k], ring[(k + 1) % K], nn, nn, nn, lead, 1);
+  if (!jig) {
+    const R = r * 1.2, LAT = 6;
+    const pt = (i, j) => { const ph = (i / LAT) * Math.PI, th = (j / S) * Math.PI * 2; return [Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th)]; };
+    for (const i of vn.keys()) {
+      const c = at(i);
+      for (let y = 0; y < LAT; y++) for (let x = 0; x < S; x++) {
+        const n00 = pt(y, x), n01 = pt(y, x + 1), n10 = pt(y + 1, x), n11 = pt(y + 1, x + 1);
+        const p = (n) => add(c, mul(n, R));
+        if (y > 0) tri(p(n00), p(n01), p(n11), n00, n01, n11, lead, 1);
+        if (y < LAT - 1) tri(p(n00), p(n11), p(n10), n00, n11, n10, lead, 1);
+      }
     }
   }
 
