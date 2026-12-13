@@ -16,6 +16,8 @@ export function createView(canvas) {
   // lines drawn on it as wires (for sculpting, where pieces would hide the
   // bumps being made).
   let bare = false, wires = null;
+  // A selection box being dragged, in client coordinates.
+  let band = null;
   let frame = 0, W = 1, H = 1, dpr = 1;
 
   const readColors = () => {
@@ -330,6 +332,15 @@ export function createView(canvas) {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+    if (band) {
+      const r = canvas.getBoundingClientRect();
+      const x = (Math.min(band.x0, band.x1) - r.left) * dpr, y = (Math.min(band.y0, band.y1) - r.top) * dpr;
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.strokeStyle = colors.sel;
+      ctx.lineWidth = 1 * dpr;
+      ctx.strokeRect(x, y, Math.abs(band.x1 - band.x0) * dpr, Math.abs(band.y1 - band.y0) * dpr);
+      ctx.setLineDash([]);
+    }
     if (focusMark) {
       ctx.strokeStyle = colors.sel;
       ctx.lineWidth = 2 * dpr;
@@ -357,6 +368,7 @@ export function createView(canvas) {
       redraw();
     },
     setMesh(m) { mesh = m; redraw(); },
+    setBand(b) { band = b ? { ...b } : null; redraw(); },
     setBare(on) { if (bare !== on) { bare = on; redraw(); } },
     // Lines drawn on the bare surface: [{pts, n}] (points and their normals).
     setWires(list) { wires = list; redraw(); },

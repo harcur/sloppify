@@ -193,6 +193,68 @@ test('a curved outline drawn across a mirror line is one piece, the same in ever
   assert.ok(pat.pieces.every((p) => p.cut), 'every piece can be cut');
 });
 
+test('an outline wider than a mirror wedge drops only the line down its middle', () => {
+  const { shape, net } = start();
+  // Centred just off the mirror line at 0, reaching past the ones at ±30°.
+  const c = { th: 0.03, t: 0.5 }, R = shape.radius(c.th, c.t), r = R * (Math.PI / 6) * 1.15;
+  const outline = Array.from({ length: 64 }, (_, k) => {
+    const a = (k * 2 * Math.PI) / 64;
+    return { th: wrap(c.th + (r * Math.cos(a)) / R), t: c.t + (r * 0.4 * Math.sin(a)) / shape.L };
+  });
+  const st = N.stampOutline(net, shape, outline, { sym: SYM, snap: 1.5, attract: 2.7, minArea: 0.06 * SIZE * SIZE });
+  checkSound(st, shape, 'wide');
+  checkSymmetric(st, 'wide');
+  assert.equal(N.faceAt(st, shape, { th: -0.03, t: 0.5 }), N.faceAt(st, shape, c), 'no line down the middle');
+  assert.notEqual(N.faceAt(st, shape, { th: Math.PI / 6 - 0.03, t: 0.5 }), N.faceAt(st, shape, { th: Math.PI / 6 + 0.03, t: 0.5 }), 'the next mirror line stays');
+});
+
+test('nodes merge into one, copies and all, unless lines would cross', () => {
+  const { shape, net } = start();
+  // Two nodes joined by a line, away from the rims.
+  const k = net.edges.findIndex((e) => [e.a, e.b].every((i) => net.nodes[i].rim < 0 && net.nodes[i].t > 0.3 && net.nodes[i].t < 0.7));
+  const { a, b } = net.edges[k];
+  const merged = N.mergeNodes(net, shape, [a, b], SYM);
+  assert.notEqual(merged, net);
+  checkSound(merged, shape, 'merge nodes');
+  checkSymmetric(merged, 'merge nodes');
+  assert.equal(merged.nodes.length, net.nodes.length - N.transforms(SYM).length);
+  // Onto one of them: that node stays where it is.
+  const off = net.edges.find((e) => [e.a, e.b].every((i) => net.nodes[i].rim < 0 && net.nodes[i].t > 0.3 && !N.onMirror(net.nodes[i], SYM)));
+  const onto = N.mergeNodes(net, shape, [off.a, off.b], SYM, off.a);
+  checkSymmetric(onto, 'merge onto a node');
+  assert.ok(N.nodeAt(onto, net.nodes[off.a], 1e-6) >= 0 && N.nodeAt(onto, net.nodes[off.b], 1e-6) < 0);
+  // Nodes on different rims never merge.
+  const top = net.nodes.findIndex((q) => q.rim === 0), bottom = net.nodes.findIndex((q) => q.rim === 1);
+  assert.equal(N.mergeNodes(net, shape, [top, bottom], SYM), net);
+});
+
+test('deleting a node joins its neighbours and keeps the pieces around it', () => {
+  const { shape, net } = start();
+  const deg = net.nodes.map(() => 0);
+  for (const e of net.edges) { deg[e.a]++; deg[e.b]++; }
+  const area = (n) => N.faces(n, shape).reduce((x, f) => x + f.area, 0);
+  // A corner where three lines meet: it merges into a neighbour.
+  const three = net.nodes.findIndex((q, i) => q.rim < 0 && deg[i] === 3 && q.t > 0.3 && q.t < 0.7);
+  const a = N.dissolveNodes(net, shape, [three], SYM);
+  assert.notEqual(a, net);
+  checkSound(a, shape, 'dissolve');
+  checkSymmetric(a, 'dissolve');
+  assert.ok(N.nodeAt(a, net.nodes[three], 1e-6) < 0, 'the node is gone');
+  assert.ok(pieces(a, shape) >= pieces(net, shape) - N.transforms(SYM).length, 'the pieces stay');
+  // A node in the middle of a line: the line runs straight.
+  const split = N.splitLines(net, shape, [net.edges.findIndex((e) => net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0)], SYM);
+  const mid = split.nodes.findIndex((q) => N.nodeAt(net, q, 1e-6) < 0);
+  const b = N.dissolveNodes(split, shape, [mid], SYM);
+  assert.equal(b.nodes.length, net.nodes.length);
+  assert.equal(pieces(b, shape), pieces(net, shape));
+  assert.ok(Math.abs(area(b) - area(net)) < 1e-3 * area(net));
+  // A rim node merges along its rim.
+  const rim = net.nodes.findIndex((q) => q.rim === 1);
+  const c = N.dissolveNodes(net, shape, [rim], SYM);
+  checkSound(c, shape, 'dissolve on the rim');
+  assert.ok(c.nodes.every((q) => q.rim !== 1 || q.t === net.nodes[rim].t));
+});
+
 test('pieces next to each other merge into one, copies and all; apart they stay', () => {
   const { shape, net } = start();
   const F = N.faces(net, shape), side = new Map();

@@ -32,7 +32,7 @@ const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
-const TOOLS = ['select', 'draw', 'stamp', 'fill', 'sculpt', 'erase'];
+const TOOLS = ['select', 'draw', 'cut', 'stamp', 'fill', 'sculpt', 'erase'];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
   tool: 'select', size: 45, labels: false, solid: true,
@@ -207,6 +207,7 @@ const ICONS = {
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   done: '<path d="M5 12l5 5 9-10"/>',
   multi: '<path d="M3 3h8v8H3zM13 13h8v8h-8z"/><path d="M17 3v6M14 6h6"/>',
+  cut: '<path d="M4 20L20 4"/><path d="M14 4l6 0 0 6" stroke-dasharray="2 2"/><path d="M3 9l6-6M15 21l6-6"/>',
   merge: '<path d="M3 5h8v14H3zM13 5h8v14h-8z" stroke-dasharray="3 2"/><path d="M8 12h8M13 9l3 3-3 3"/>',
   keys: '<path d="M2 6h20v12H2z"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" stroke-linecap="round"/>',
 };
@@ -234,7 +235,7 @@ const canvas = h('canvas', {
 const view = createView(canvas);
 const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
 const status = h('p', { class: 'lp-state', role: 'status' }, name);
-const TOOL_KEYS = { select: 'v', draw: 'd', stamp: 's', fill: 'f', sculpt: 'b', erase: 'e' };
+const TOOL_KEYS = { select: 'v', draw: 'd', cut: 'k', stamp: 's', fill: 'f', sculpt: 'b', erase: 'e' };
 const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL_KEYS[k], {
   'data-tool': k, 'aria-pressed': String(settings.tool === k), onclick: () => toolClick(k),
 }));
@@ -249,7 +250,7 @@ document.body.append(optSheet.sheet);
 // kinds of selection it works on.
 const ctxInfo = h('span', { class: 'lp-ctx-info' });
 const CTX = [
-  ['merge', 'merge', ['piece'], () => mergeSel(), 'J'],
+  ['merge', 'merge', ['piece', 'node'], () => mergeSel(), 'J'],
   ['split', 'split', ['line'], () => splitSel(), 'N'],
   ['curve', 'curve', ['line'], () => curveSel(1), 'U'],
   ['hole', 'hole', ['piece'], () => holeSel(), 'H'],
@@ -279,6 +280,7 @@ const penBar = h('div', { class: 'lp-pen', role: 'toolbar', 'aria-label': T('dra
 const makesField = () => keep(segField(T('makes'), [[false, T('makes.glass')], [true, T('makes.hole')]], () => settings.hole, (v) => setHole(v)));
 const toolOpts = {
   select: h('div', {}, h('p', { class: 'lp-help' }, T('help.select'))),
+  cut: h('div', {}, h('p', { class: 'lp-help' }, T('help.cut'))),
   draw: h('div', {}, h('p', { class: 'lp-help' }, T('help.draw')),
     makesField(),
     h('div', { class: 'lp-buttons' }, drawFinish, drawBack, drawCancel)),
@@ -308,6 +310,7 @@ toolTitle.id = 'lp-tool-title';
 function setTool(k) {
   if (popTool && popTool !== k) closePop();
   if (k !== 'draw') cancelDraw(true);
+  if (k !== 'cut') cutStart = null;
   if (k !== 'select') select([], true);
   settings.tool = k;
   toolBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === k)));
@@ -509,7 +512,7 @@ tablist.addEventListener('keydown', (e) => {
 });
 
 // Keyboard shortcuts, listed in a dialog (? opens it).
-const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
+const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'band', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'zoom', 'toggles', 'undo', 'help'];
 const keysDialog = h('dialog', { class: 'dialog lp-keys', 'aria-labelledby': 'lp-keys-title' },
   h('h2', { class: 'dialog-title', id: 'lp-keys-title' }, T('keys.title')),
   h('dl', { class: 'lp-keys-list' }, KEYS.flatMap((k) => [h('dt', {}, T(`kk.${k}`)), h('dd', {}, T(`kd.${k}`))])),
@@ -1047,6 +1050,7 @@ function holeOverlays() {
 function restOverlays() {
   if (settings.tool === 'select') return selectionOverlays();
   if (settings.tool === 'draw') return drawOverlays();
+  if (settings.tool === 'cut') return cutOverlays();
   return [];
 }
 function selectionOverlays() {
@@ -1127,7 +1131,9 @@ function moveNodes(net, ids, start, dth, dt) {
 }
 
 function mergeSel() {
-  const net = design.net, pieces = resolved().filter((r) => r.kind === 'piece');
+  const R0 = resolved();
+  if (R0.length && R0.every((r) => r.kind === 'node')) { mergeNodesSel(R0); return; }
+  const net = design.net, pieces = R0.filter((r) => r.kind === 'piece');
   if (pieces.length < 2) { announce(T('mergeTwo')); return; }
   const keep = sel.find((r) => r.kind === 'piece');
   const next = N.mergeFaces(net, shape, pieces.map((r) => r.i), settings.sym);
@@ -1135,6 +1141,27 @@ function mergeSel() {
   commit({ ...design, net: next });
   select([{ kind: 'piece', q: keep.q }], true);
   announce(T('merged'));
+}
+// Nodes merge into one, in their middle, as joining nodes does in a vector
+// drawing app.
+function mergeNodesSel(R) {
+  if (R.length < 2) { announce(T('mergeTwoNodes')); return; }
+  const net = design.net, next = N.mergeNodes(net, shape, R.map((r) => r.i), settings.sym);
+  if (next === net) { announce(T('mergeNodesNo')); return; }
+  commit({ ...design, net: next });
+  // The merged node stays selected.
+  const q = mergedSpot(net, next, R.map((r) => r.i));
+  select(q ? [{ kind: 'node', q }] : [], true);
+  announce(T('nodesMerged'));
+}
+// Where merged nodes ended up: the node in the new lines none of the old
+// ones were at.
+function mergedSpot(before, after, ids) {
+  const fresh = after.nodes.find((n) => N.nodeAt(before, n, 1e-9) < 0);
+  if (fresh) return pos(fresh);
+  // Merged onto one of them (a rim node, say): that one.
+  const kept = ids.map((i) => before.nodes[i]).find((n) => N.nodeAt(after, n, 1e-9) >= 0);
+  return kept ? pos(kept) : null;
 }
 function splitSel() {
   const net = design.net, lines = resolved().filter((r) => r.kind === 'line');
@@ -1204,10 +1231,13 @@ function deleteSel() {
   }
   const nodes = R.filter((r) => r.kind === 'node').map((r) => net.nodes[r.i]);
   let next = lines.size ? N.removeLines(net, shape, [...lines], settings.sym) : net;
+  // A node goes and the pieces round it stay: its lines join up, or it
+  // joins its nearest neighbour.
   const ids = nodes.map((q) => N.nodeAt(next, q, 1e-7)).filter((i) => i >= 0);
-  if (ids.length) next = N.removeNodes(next, shape, ids, settings.sym);
+  if (ids.length) next = N.dissolveNodes(next, shape, ids, settings.sym);
   select([], true);
-  if (next !== net) commit({ ...design, net: next });
+  if (next === net) { announce(T('deleteNo')); return; }
+  commit({ ...design, net: next });
   announce(T('sel.deleted'));
 }
 
@@ -1268,7 +1298,13 @@ function drawOverlays() {
   const out = nodeOverlays();
   if (drawPts.length) {
     const pts = drawHover && !pen?.moved ? [...drawPts, drawHover] : drawPts;
-    if (pts.length >= 2) out.push({ pts: drawPath(pts, false).map(surf), open: true });
+    if (pts.length >= 2) {
+      const path = drawPath(pts, false);
+      out.push({ pts: path.map(surf), open: true });
+      // Its copies, dashed, so symmetry shows while drawing.
+      N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: path.map((q) => surf(g.f(q))), open: true, dash: true }));
+    }
+    if (drawHover?.mirror) out.push(mirrorOverlay(drawHover));
     drawPts.forEach((q, k) => {
       out.push({ dot: surf(q), active: k === 0 && drawPts.length >= 2 });
       if (q.h && k >= drawPts.length - 2) {
@@ -1289,11 +1325,31 @@ function drawOverlay() {
 }
 // The point under the pointer: on a node if one is close on screen, on the
 // lamp's edge or rim if the pointer is just off it.
+// A line under it: the nearest point on that line. With mirror symmetry,
+// close to a mirror line: on it, so a shape drawn across one comes out
+// whole (half of it is drawn, mirrored).
 function drawSnap(x, y) {
   const pick = pickAt(x, y, false);
-  if (pick?.kind === 'node') return pos(design.net.nodes[pick.i]);
-  return view.pickNear(x, y);
+  const net = design.net;
+  if (pick?.kind === 'node') return pos(net.nodes[pick.i]);
+  const hit = view.pickNear(x, y);
+  if (!hit) return null;
+  if (pick?.kind === 'line') {
+    const e = net.edges[pick.i], A = net.nodes[e.a], m = N.metric(shape, A), [P, Q] = m.seg(A, net.nodes[e.b]), H = m(hit);
+    const ux = Q[0] - P[0], uy = Q[1] - P[1], l2 = ux * ux + uy * uy || 1;
+    const f = Math.max(0, Math.min(1, ((H[0] - P[0]) * ux + (H[1] - P[1]) * uy) / l2));
+    const B = net.nodes[e.b];
+    return { th: wrap(A.th + N.wpi(B.th - A.th) * f), t: A.t + (B.t - A.t) * f, line: true };
+  }
+  if (settings.sym.mirror) {
+    const R = Math.max(1, shape.radius(hit.th, hit.t)), tol = (10 * mmPerPx(hit)) / R;
+    const th = N.snapMirror(hit.th, settings.sym, tol);
+    if (th !== hit.th) return { ...hit, th, mirror: true };
+  }
+  return hit;
 }
+// A mirror line (when a point snapped to one), faint, so the snap shows.
+const mirrorOverlay = (q) => ({ pts: Array.from({ length: 25 }, (_, k) => surf({ th: q.th, t: k / 24 })), open: true, dash: true });
 const nearFirst = (q) => {
   if (drawPts.length < 2) return false;
   const [x0, y0] = view.toClient(surf(drawPts[0])), [x1, y1] = view.toClient(surf(q));
@@ -1354,7 +1410,7 @@ function penUp() {
 }
 function finishDraw(closed = false) {
   if (closed ? !canClose() : drawPts.length < 2) return;
-  const pts = drawPath(drawPts, closed), sym = settings.sym;
+  const pts = drawPath(drawPts, closed), sym = settings.sym; window.__dbg = { pts: JSON.parse(JSON.stringify(pts)), sym, net: design.net, shape: design.shape, attract: Math.min(4, 0.06 * settings.size), minArea: minArea() };
   if (closed && pts.length > 2) {
     const a = pts[0], b = pts[pts.length - 1];
     if (Math.abs(N.wpi(a.th - b.th)) < 1e-9 && Math.abs(a.t - b.t) < 1e-9) pts.pop();
@@ -1393,12 +1449,48 @@ function cancelDraw(quiet = false) {
   if (!quiet) announce(T('draw.cancelled'));
 }
 
+// Cut: two clicks, a straight line between them splits the pieces it
+// crosses. The ends snap to nodes and lines, like the pen's.
+let cutStart = null, cutHover = null;
+function cutOverlays() {
+  const out = nodeOverlays();
+  const a = cutStart, b = cutHover;
+  if (a) out.push({ dot: surf(a), active: true });
+  if (a && b) {
+    const path = cutPath(a, b);
+    out.push({ pts: path.map(surf), open: true });
+    N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: path.map((q) => surf(g.f(q))), open: true, dash: true }));
+  }
+  if (b) out.push({ dot: surf(b) });
+  if (b?.mirror) out.push(mirrorOverlay(b));
+  return out;
+}
+// The cut, as short steps so it shows on the curved shade.
+function cutPath(a, b) {
+  const n = 16, dth = N.wpi(b.th - a.th);
+  return Array.from({ length: n + 1 }, (_, k) => ({ th: wrap(a.th + (dth * k) / n), t: a.t + ((b.t - a.t) * k) / n }));
+}
+function cutAt(q) {
+  if (!q) return;
+  if (!cutStart) { cutStart = q; announce(T('cut.start')); view.setOverlays(cutOverlays()); return; }
+  const a = cutStart;
+  cutStart = null;
+  const endSnap = Math.min(4, 5 * mmPerPx(a));
+  const net = N.addLines(design.net, shape, [a, q], { sym: settings.sym, snap: 1.5, endSnap, minArea: minArea() });
+  view.setOverlays(cutOverlays());
+  if (N.faces(net, shape).length === N.faces(design.net, shape).length && net.edges.length === design.net.edges.length) { announce(T('cut.none')); return; }
+  commit({ ...design, net });
+  announce(T('cut.done'));
+}
+
 // Dragging a node, a line or a piece (or everything selected, when it's
 // part of the selection): its nodes follow the pointer as far as they can
 // without lines crossing or pieces getting too thin, and stop there.
 let drag = null;
 function startDrag(e, pick) {
-  const hit = view.pickClient(e.clientX, e.clientY);
+  // A node on the lamp's edge, or pushed out off the shade, may have no
+  // shade right under the pointer: the nearest point of it then.
+  const hit = view.pickNear(e.clientX, e.clientY, 60);
   if (!hit) return false;
   const net = design.net, R = resolved();
   const inSel = R.some((r) => r.kind === pick.kind && r.i === pick.i);
@@ -1412,7 +1504,7 @@ function startDrag(e, pick) {
 function moveDrag(e) {
   if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
   drag.moved = true;
-  const hit = view.pickClient(e.clientX, e.clientY);
+  const hit = view.pickNear(e.clientX, e.clientY, 400);
   if (!hit) return;
   const r = moveNodes(design.net, drag.ids, drag.start, N.wpi(hit.th - drag.from.th), hit.t - drag.from.t);
   if (r.f > 0) design = { ...design, net: r.net };
@@ -1448,6 +1540,32 @@ function pieceOfFace(fi) {
 
 const pointers = new Map();
 let orbit = null;
+// A selection box: nodes inside it (seen from here) are selected.
+let band = null;
+function endBand() {
+  const b = band;
+  band = null;
+  view.setBand(null);
+  const net = design.net, Nn = normals();
+  const [x0, x1] = [Math.min(b.x0, b.x1), Math.max(b.x0, b.x1)], [y0, y1] = [Math.min(b.y0, b.y1), Math.max(b.y0, b.y1)];
+  if (x1 - x0 < 4 && y1 - y0 < 4) {
+    // Just a click off everything: nothing selected (unless adding).
+    if (!b.add) { select([], true); announce(T('sel.none')); }
+    return;
+  }
+  const inside = [];
+  net.nodes.forEach((_, i) => {
+    const p = nodePos(i);
+    if (!view.facing(p, Nn[i])) return;
+    const [x, y] = view.toClient(p);
+    if (x >= x0 && x <= x1 && y >= y0 && y <= y1) inside.push({ kind: 'node', i });
+  });
+  const R = b.add ? resolved() : [];
+  const have = new Set(R.filter((r) => r.kind === 'node').map((r) => r.i));
+  keepSel(net, [...R, ...inside.filter((r) => !have.has(r.i))]);
+  showSelection();
+  announce(selText());
+}
 canvas.addEventListener('pointerdown', (e) => {
   canvas.focus({ preventScroll: true });
   canvas.setPointerCapture(e.pointerId);
@@ -1462,7 +1580,8 @@ canvas.addEventListener('pointerdown', (e) => {
     orbit = { pinch: true, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
     return;
   }
-  if (e.button === 1 || e.button === 2 || e.shiftKey) {
+  const selecting = settings.tool === 'select' && e.pointerType !== 'touch';
+  if (e.button === 1 || e.button === 2 || e.altKey || (e.shiftKey && !selecting)) {
     orbit = { x: e.clientX, y: e.clientY, moved: 0 };
     return;
   }
@@ -1471,7 +1590,14 @@ canvas.addEventListener('pointerdown', (e) => {
   const tool = settings.tool;
   if (tool === 'select') {
     const pick = pickAt(e.clientX, e.clientY, e.pointerType === 'touch');
-    if (pick && (e.ctrlKey || e.metaKey || multiMode)) { toggle(pick); return; }
+    const add = e.ctrlKey || e.metaKey || e.shiftKey || multiMode;
+    // Off everything with a mouse, or with Shift: a box selects the nodes
+    // in it, as in a vector drawing app. A touch off the lamp turns it.
+    if ((!pick || (e.shiftKey && pick.kind === 'piece')) && e.pointerType !== 'touch') {
+      band = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add };
+      return;
+    }
+    if (pick && add) { toggle(pick); return; }
     if (pick && startDrag(e, pick)) return;
     select([], true);
     orbit = { x: e.clientX, y: e.clientY, moved: 0 };
@@ -1480,6 +1606,7 @@ canvas.addEventListener('pointerdown', (e) => {
   // The pen never turns the view on its own: right-drag, Shift-drag or two
   // fingers do.
   if (tool === 'draw') { penDown(e); return; }
+  if (tool === 'cut') { cutAt(drawSnap(e.clientX, e.clientY)); return; }
   if (tool === 'fill') {
     orbit = { x: e.clientX, y: e.clientY, moved: 0, tap: hit };
     return;
@@ -1500,6 +1627,9 @@ canvas.addEventListener('pointermove', (e) => {
     orbit.moved += Math.abs(e.clientX - orbit.x) + Math.abs(e.clientY - orbit.y);
     orbit.x = e.clientX; orbit.y = e.clientY;
     view.setOverlays(restOverlays());
+  } else if (band) {
+    band.x1 = e.clientX; band.y1 = e.clientY;
+    view.setBand(band);
   } else if (pen) {
     penMove(e);
   } else if (drag) {
@@ -1509,9 +1639,12 @@ canvas.addEventListener('pointermove', (e) => {
     if (hit) extendStroke(hit);
   } else if (e.pointerType !== 'touch') {
     const hit = view.pickClient(e.clientX, e.clientY);
-    if (settings.tool === 'draw') {
+    if (settings.tool === 'cut') {
+      cutHover = drawSnap(e.clientX, e.clientY);
+      view.setOverlays(cutOverlays());
+    } else if (settings.tool === 'draw') {
       drawHover = drawSnap(e.clientX, e.clientY);
-      if (drawPts.length) drawOverlay();
+      drawOverlay();
     } else if (settings.tool !== 'select') view.setOverlays(previewAt(hit));
   }
 });
@@ -1519,6 +1652,7 @@ const pointerEnd = (e) => {
   pointers.delete(e.pointerId);
   if (stroke) endStroke();
   if (pen) penUp();
+  if (band) endBand();
   if (drag) {
     const moved = drag.moved;
     endDrag();
@@ -1528,10 +1662,10 @@ const pointerEnd = (e) => {
   if (!pointers.size) orbit = null;
 };
 canvas.addEventListener('pointerup', pointerEnd);
-canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pen = null; pointerEnd(e); });
+canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pen = null; band = null; view.setBand(null); pointerEnd(e); });
 canvas.addEventListener('pointerleave', (e) => {
   if (e.pointerType === 'touch' || stroke || drag || pen) return;
-  if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else view.setOverlays(restOverlays());
+  if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else if (settings.tool === 'cut') { cutHover = null; view.setOverlays(cutOverlays()); } else view.setOverlays(restOverlays());
 });
 canvas.addEventListener('dblclick', () => { if (settings.tool === 'draw') finishDraw(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1539,6 +1673,7 @@ canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.zoom(Math.exp
 
 const centreOverlay = () => {
   if (settings.tool === 'select') showSelection();
+  else if (settings.tool === 'cut') { cutHover = view.pickCentre(); view.setOverlays(cutOverlays()); }
   else if (settings.tool === 'draw') { drawHover = view.pickCentre(); drawOverlay(); } else view.setOverlays(previewAt(view.pickCentre()));
 };
 canvas.addEventListener('focus', () => { if (!pointers.size) { view.setFocusMark(true); centreOverlay(); } });
@@ -1554,6 +1689,7 @@ function useAtCentre(key, add = false) {
     else select(pick ? [refOf(design.net, pick.kind, pick.i)] : []);
     return;
   }
+  if (settings.tool === 'cut') { cutAt(drawSnap(cx, cy)); return; }
   if (settings.tool === 'draw') {
     if (key === 'Enter' && drawPts.length >= 2) finishDraw();
     else { const at = drawSnap(cx, cy); if (at) addDrawPoint(at); }
@@ -1594,6 +1730,7 @@ document.addEventListener('keydown', (e) => {
     useAtCentre(e.key);
   } else if (e.key === 'Escape') {
     if (settings.tool === 'draw' && drawPts.length) cancelDraw();
+    else if (settings.tool === 'cut' && cutStart) { cutStart = null; view.setOverlays(cutOverlays()); announce(T('cut.cancelled')); }
     else if (R.length) { select([], true); announce(T('sel.none')); } else return;
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && !onButton) {
     if (settings.tool === 'draw' && drawPts.length) drawBackStep(); else if (R.length) deleteSel(); else return;
@@ -1606,7 +1743,7 @@ document.addEventListener('keydown', (e) => {
     announce(T('toolNow', { tool: T(`tool.${settings.tool}`) }));
   } else if (k === 'h' && !e.shiftKey) {
     if (has('piece')) holeSel(); else setHole(!settings.hole);
-  } else if (k === 'j' && has('piece')) {
+  } else if (k === 'j' && (has('piece') || has('node'))) {
     mergeSel();
   } else if (k === 'n' && has('line')) {
     splitSel();
