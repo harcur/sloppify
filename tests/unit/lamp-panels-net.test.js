@@ -503,3 +503,20 @@ test('an outline filling a narrow gap stays, sharp tip and all', () => {
   const out = N.stampOutline(net, shape, fill, { sym: SYM, snap: 1.5, attract: 2.7, minArea: 20 });
   assert.equal(N.faces(out, shape).length, N.faces(net, shape).length + 6, 'a new piece in each gap, the panels as they were');
 });
+
+// A line along a mirror line, a little off it between its ends: it and its
+// mirror copy made a sliver too thin to cut, a dark wedge along the joint.
+test('a line along a mirror line makes no sliver, and old slivers close up', () => {
+  const { shape } = start();
+  const W = (th) => (th + 2 * Math.PI) % (2 * Math.PI);
+  const net = N.stampOutline(N.emptyNet(), shape, [[-0.25, 0.2], [0.25, 0.2], [0.25, 0.8], [-0.25, 0.8]].map(([th, t]) => ({ th: W(th), t })), { sym: SYM, snap: 1.5 });
+  const line = Array.from({ length: 9 }, (_, k) => ({ th: W(k === 0 || k === 8 ? 0 : 0.012 * Math.sin((k / 8) * Math.PI)), t: 0.2 + 0.6 * (k / 8), ...(k > 0 && k < 8 ? { cv: 1 } : {}) }));
+  const n = N.faces(net, shape).length;
+  const raw = N.addLines(net, shape, line, { sym: SYM, snap: 1.5 });
+  assert.equal(N.faces(raw, shape).length, 3 * n, 'drawn as is: a sliver between each line and its copy');
+  assert.equal(N.faces(N.mendMirrorSlivers(raw, shape, SYM), shape).length, 2 * n, 'closed up');
+  assert.equal(N.faces(N.addLines(net, shape, N.alongMirrors(line, shape, SYM), { sym: SYM, snap: 1.5 }), shape).length, 2 * n, 'put on the mirror line');
+  // A leaf across the mirror line, well wide of it, stays as drawn.
+  const leaf = line.map((q, k) => (k === 0 || k === 8 ? q : { ...q, th: W(0.08 * Math.sin((k / 8) * Math.PI)) }));
+  assert.deepEqual(N.alongMirrors(leaf, shape, SYM), leaf);
+});

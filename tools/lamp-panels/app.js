@@ -98,7 +98,8 @@ function loadDesign(src) {
   const net = N.cleanNet(src.net);
   // Lines cut off from the rest (left by an older version) are joined up.
   // Curves drawn before they were kept as curves get their points marked.
-  if (net) { const sh = buildShape(shapeDef); return { shape: shapeDef, net: N.markCurves(N.mend(net, sh, editOpts().sym), sh) }; }
+  // Slivers along mirror lines (a line and its copy just apart) close up.
+  if (net) { const sh = buildShape(shapeDef), sym = editOpts().sym; return { shape: shapeDef, net: N.markCurves(N.mendMirrorSlivers(N.mend(net, sh, sym), sh, sym), sh) }; }
   if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
   try {
     const old = E.cleanDesign(src, shapeDef);
@@ -1769,7 +1770,9 @@ function penUp() {
 }
 function finishDraw(closed = false) {
   if (closed ? !canClose() : drawPts.length < 2) return;
-  const pts = drawPath(drawPts, closed).map((q) => ({ th: q.th, t: q.t, ...(q.cv ? { cv: 1 } : {}) })), sym = settings.sym;
+  const sym = settings.sym;
+  // A stretch along a mirror line goes on it, so it and its copy are one line.
+  const pts = N.alongMirrors(drawPath(drawPts, closed).map((q) => ({ th: q.th, t: q.t, ...(q.cv ? { cv: 1 } : {}) })), shape, sym);
   if (closed && pts.length > 2) {
     const a = pts[0], b = pts[pts.length - 1];
     if (Math.abs(N.wpi(a.th - b.th)) < 1e-9 && Math.abs(a.t - b.t) < 1e-9) pts.pop();
@@ -1779,9 +1782,9 @@ function finishDraw(closed = false) {
   // too short to cut, more at an open line's ends to land on the line
   // clicked. Snapping more pulls a curve onto lines it passes near.
   const endSnap = Math.min(4, 5 * mmPerPx(pts[0])), attract = Math.min(4, 0.06 * settings.size);
-  const net = closed
+  const net = N.mendMirrorSlivers(closed
     ? N.stampOutline(design.net, shape, ccw(pts), { sym, hole: settings.hole, snap: 1.5, attract, minArea: minArea() })
-    : N.addLines(design.net, shape, pts, { sym, snap: 1.5, endSnap, attract, minArea: minArea() });
+    : N.addLines(design.net, shape, pts, { sym, snap: 1.5, endSnap, attract, minArea: minArea() }), shape, sym);
   drawPts = [];
   drawHover = null;
   pen = null;

@@ -546,6 +546,20 @@ function cornerAngles(net, shape, f) {
  * goes, an old one (or with removeNew, a new one), the one towards the
  * biggest neighbour. A node left in a straight line goes too.
  */
+// How wide a piece is on average, mm: twice its area over its outline,
+// both measured flat, unwrapped round from its first corner.
+function meanWidth(net, shape, f) {
+  const r = net.nodes[f.v[0]], R = Math.max(MIN_RADIUS, shape.radius(r.th, r.t));
+  let p = [0, 0], area = 0, len = 0;
+  for (let k = 1; k <= f.v.length; k++) {
+    const a = net.nodes[f.v[k - 1]], b = net.nodes[f.v[k % f.v.length]];
+    const q = [p[0] + wpi(b.th - a.th) * R, p[1] + (b.t - a.t) * shape.L];
+    len += Math.hypot(q[0] - p[0], q[1] - p[1]);
+    area += p[0] * q[1] - q[0] * p[1];
+    p = q;
+  }
+  return len > 0 ? Math.abs(area) / len : 0;
+}
 export function tidy(net, shape, { minArea, removeNew = false }) {
   let out = net;
   const skip = new Set();
@@ -564,7 +578,8 @@ export function tidy(net, shape, { minArea, removeNew = false }) {
       // stamp, filling a narrow gap, say), stays even with a sharp corner:
       // taken for a sliver, it was merged into its neighbour and the
       // shape drawn was lost.
-      if (f.area >= minArea && f.he.every((h) => out.edges[h >> 1].path)) continue;
+      // Not a sliver, though: on average a few millimetres across or more.
+      if (f.area >= minArea && f.he.every((h) => out.edges[h >> 1].path) && meanWidth(out, shape, f) > 3) continue;
       const removable = (h) => {
         const e = out.edges[h >> 1];
         if (!!e.fresh !== removeNew) return false;
@@ -854,6 +869,81 @@ export function curveLines(net, shape, list, sym = {}, bulge = 0.15, step = 6) {
     // Mirrored copies bow the mirrored way already, since points are mapped.
     const next = addLines(cut, shape, pts, { sym, snap: 0.01 });
     if (faces(next, shape).length >= faces(out, shape).length) out = next;
+  }
+  return out;
+}
+
+// Mirror lines --------------------------------------------------------------------
+
+const mirrorStep = (sym) => Math.PI / Math.max(1, sym.n | 0);
+// Which mirror line a point on one is on (0 .. 2n-1).
+// On a mirror line, to a tenth of a millimetre.
+const nearMirror = (q, sym, shape) => sym.mirror && Math.abs(wpi(q.th - Math.round(q.th / mirrorStep(sym)) * mirrorStep(sym))) * Math.max(MIN_RADIUS, shape.radius(q.th, q.t)) < 0.1;
+const mirrorIndex = (q, sym) => { const n2 = 2 * Math.max(1, sym.n | 0); return ((Math.round(q.th / mirrorStep(sym)) % n2) + n2) % n2; };
+
+/**
+ * A line drawn along a mirror line, from a point on it to another on the
+ * same one, but a little off it in between: its mirror copy runs just the
+ * other side, and the two make a sliver too thin to cut, a dark wedge along
+ * the joint. Such a stretch, within 3 mm of the mirror line (or 6% of its
+ * length, on a long one), is put on it. A wider one (a leaf drawn across
+ * the mirror line, say) stays as drawn.
+ */
+export function alongMirrors(pts, shape, sym) {
+  if (!sym.mirror || pts.length < 3) return pts;
+  const step = mirrorStep(sym), out = pts.slice();
+  const on = pts.map((q) => nearMirror(q, sym, shape));
+  let i = on.indexOf(true);
+  while (i >= 0) {
+    const j = on.indexOf(true, i + 1);
+    if (j < 0) break;
+    if (j > i + 1 && mirrorIndex(pts[i], sym) === mirrorIndex(pts[j], sym)) {
+      const th = wrap(mirrorIndex(pts[i], sym) * step);
+      let len = 0, dev = 0;
+      for (let k = i + 1; k <= j; k++) { const [, q] = metric(shape, pts[k - 1]).seg(pts[k - 1], pts[k]); len += Math.hypot(q[0], q[1]); }
+      for (let k = i + 1; k < j; k++) dev = Math.max(dev, Math.abs(wpi(pts[k].th - th)) * Math.max(MIN_RADIUS, shape.radius(pts[k].th, pts[k].t)));
+      if (dev <= Math.max(3, 0.06 * len)) for (let k = i + 1; k < j; k++) out[k] = { ...pts[k], th };
+    }
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * Slivers along mirror lines (as alongMirrors prevents, left by an older
+ * version or a line drawn before): a thin piece between two points on the
+ * same mirror line, its two sides plain runs of lines. One side goes and
+ * the other is put on the mirror line, so the joint is one line.
+ */
+export function mendMirrorSlivers(net, shape, sym) {
+  if (!sym.mirror) return net;
+  const step = mirrorStep(sym);
+  const off = (q) => Math.abs(wpi(q.th - Math.round(q.th / step) * step)) * Math.max(MIN_RADIUS, shape.radius(q.th, q.t));
+  let out = net;
+  for (let guard = 0; guard < 50; guard++) {
+    const A = adjacency(out), F = faces(out, shape);
+    // Its corners: where its two sides meet (nodes with other lines, or on
+    // a rim); every other node is just on a side.
+    const corners = (f) => f.v.map((v, k) => (A[v].length !== 2 || out.nodes[v].rim >= 0 ? k : -1)).filter((k) => k >= 0);
+    const job = F.find((f) => {
+      if (meanWidth(out, shape, f) > 3) return false;
+      const c = corners(f);
+      if (c.length !== 2 || c[1] - c[0] < 2 || c[0] + f.v.length - c[1] < 2) return false;
+      const a = out.nodes[f.v[c[0]]], b = out.nodes[f.v[c[1]]];
+      return off(a) < 3 && off(b) < 3 && mirrorIndex(a, sym) === mirrorIndex(b, sym) && f.v.every((v) => off(out.nodes[v]) < 3);
+    });
+    if (!job) break;
+    const v = job.v, c = corners(job);
+    const sideA = v.slice(c[0] + 1, c[1]), sideB = [...v.slice(c[1] + 1), ...v.slice(0, c[0])];
+    // Keep the side with more points (the smoother one), on the mirror line.
+    const [keep, drop] = sideA.length >= sideB.length ? [sideA, sideB] : [sideB, sideA];
+    const th = wrap(mirrorIndex(out.nodes[v[c[0]]], sym) * step);
+    const w = work(out);
+    for (const x of drop) w.dead.add(x);
+    for (const x of [...keep, v[c[0]], v[c[1]]]) w.nodes[x] = { ...w.nodes[x], th };
+    const next = finish(w);
+    if (next.edges.length === out.edges.length) break;
+    out = next;
   }
   return out;
 }
