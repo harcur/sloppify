@@ -642,13 +642,21 @@ test('the piece holder downloads as STL, whole or in parts', async ({ page }) =>
   expect(one.tris + two.tris).toBe(whole.tris);
 });
 
-test('the outlines open in svg panels, handed over in the link', async ({ page, context }) => {
+test('the outlines open in svg panels, handed over in the link, with their colours', async ({ page, context }) => {
   await page.goto('./tools/lamp-panels/');
-  await ready(page);
+  const ready0 = await ready(page);
   const n = await pieces(page);
+  // One piece (and its copies) in gold.
+  await canvas(page).focus();
+  await page.keyboard.press('p');
+  await page.keyboard.press('[');
+  await canvas(page).focus();
+  await page.keyboard.press('Enter');
+  await ready(page, ready0);
   await openPanel(page, 'Pattern');
   const [other] = await Promise.all([context.waitForEvent('page'), page.getByRole('button', { name: 'Open in svg panels' }).click()]);
   await expect(other.getByText(`${n} panels found in the drawing from the link.`)).toBeVisible({ timeout: 20000 });
+  await expect(other.getByText('In 1 colour.')).toBeVisible({ timeout: 20000 });
   // The link is cleared once read, so a reload doesn't open it again.
   expect(new URL(other.url()).hash).toBe('');
 });
