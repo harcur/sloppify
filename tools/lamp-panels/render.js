@@ -3,15 +3,17 @@
 
 /**
  * The finished lamp, drawn with WebGL: every piece as glass of its real
- * thickness, glowing in its colour, with the lead lines as plain flat bands
- * over the seams, outside and in. Kept simple on purpose: no lighting to
- * speak of, just glow and a little shading so the shape reads. Optionally
- * the piece holder (jig, see jig.js) shows under the glass. Draws only
+ * thickness, one even colour, with the lead lines as a black
+ * band round every piece, on both faces, as wide as the gap and the foil
+ * over its edge. Kept simple on purpose: no lighting to speak of, just
+ * glow and a hint of shading so the shape reads. Optionally the piece
+ * holder (jig, see jig.js) shows on the glass. Draws only
  * when asked, with the editor's camera.
  */
 
 import { sub, dot, cross, norm, add, mul } from './shape.js';
 import { hexOf } from './tint.js';
+import { offsetPolygon } from './pattern.js';
 
 const VS = `
 attribute vec3 aP;
@@ -137,51 +139,37 @@ export function buildScene(mesh, pieces, glass, jig = null) {
   const tri = (a, b, c, na, nb, nc, col, k) => { push(a, na, col, k); push(b, nb, col, k); push(c, nc, col, k); };
   const [lo, hi] = glassFaces(glass);
   
-  // Lead lines: a round tube along every seam, through the middle of the
-  // glass and standing proud of both faces, so it shows the same however
-  // the pieces fold; a slightly fuller ball at every node joins the tubes
-  // and rounds the inside corners a little, as solder does.
-  const V = mesh.verts, X = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
-  const seams = new Map(), vn = new Map();
-  mesh.faces.forEach((f) => f.v.forEach((a, k) => {
-    const b = f.v[(k + 1) % f.v.length], key = a < b ? `${a},${b}` : `${b},${a}`;
-    if (!seams.has(key)) seams.set(key, { a, b });
-    vn.set(a, add(vn.get(a) || [0, 0, 0], f.n));
-  }));
-  // The foil wraps over each piece's edge by `foil` mm, so on each face the
-  // line covers the gap and that much of the glass either side; the tube is
-  // as big as that, so it meets the faces at that width.
-  const w = (glass.gap || 0) / 2 + (glass.foil ?? 1.6), ht = (hi - lo) / 2;
-  const r = Math.max(Math.hypot(w, ht), ht + 0.4), mid = (lo + hi) / 2, lead = [0, 0, 0];
-  const at = (i) => add(X(i), mul(norm(vn.get(i)), mid));
-  const S = 10;
-  // (With the jig showing, there are no lead lines yet: it's what holds the
-  // pieces before they're soldered.)
-  if (!jig) for (const s of seams.values()) {
-    const A = at(s.a), B = at(s.b), d = sub(B, A);
-    if (dot(d, d) < 1e-6) continue;
-    const t = norm(d), u = norm(cross(t, Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(t, u);
-    const ring = Array.from({ length: S }, (_, k) => { const c = Math.cos((k / S) * Math.PI * 2), q = Math.sin((k / S) * Math.PI * 2); return add(mul(u, c), mul(w, q)); });
-    for (let k = 0; k < S; k++) {
-      const n0 = ring[k], n1 = ring[(k + 1) % S];
-      const a0 = add(A, mul(n0, r)), a1 = add(A, mul(n1, r)), b0 = add(B, mul(n0, r)), b1 = add(B, mul(n1, r));
-      tri(a0, b0, b1, n0, n0, n1, lead, 1);
-      tri(a0, b1, a1, n0, n1, n1, lead, 1);
-    }
-  }
-  if (!jig) {
-    const R = r * 1.2, LAT = 6;
-    const pt = (i, j) => { const ph = (i / LAT) * Math.PI, th = (j / S) * Math.PI * 2; return [Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th)]; };
-    for (const i of vn.keys()) {
-      const c = at(i);
-      for (let y = 0; y < LAT; y++) for (let x = 0; x < S; x++) {
-        const n00 = pt(y, x), n01 = pt(y, x + 1), n10 = pt(y + 1, x), n11 = pt(y + 1, x + 1);
-        const p = (n) => add(c, mul(n, R));
-        if (y > 0) tri(p(n00), p(n01), p(n11), n00, n01, n11, lead, 1);
-        if (y < LAT - 1) tri(p(n00), p(n11), p(n10), n00, n11, n10, lead, 1);
+  // Lead lines: on both faces of every piece, a black band round its edge,
+  // from 1 mm past the line between it and its neighbours (so the two
+  // bands overlap where the pieces fold apart) to `foil` mm in from its cut edge, where the foil wraps over
+  // the glass; and the glass's own edges black, so the gap between pieces
+  // is filled whichever way it's seen. (With the jig showing, there are no
+  // lead lines yet: it's what holds the pieces before they're soldered.)
+  const foil = glass.foil ?? 1.6, lift = 0.15, black = [0, 0, 0];
+  if (!jig) pieces.forEach((p) => {
+    if (!p.ref || p.ref.length < 3) return;
+    const { c, e1, e2, n } = p.frame, m = mul(n, -1);
+    const at = (q, o) => [0, 1, 2].map((k) => c[k] + e1[k] * q[0] + e2[k] * q[1] + n[k] * o);
+    const outer = offsetPolygon(p.ref, p.insets.map((d) => (d > 0 ? -1 : 0))) || p.ref;
+    const inner = offsetPolygon(p.ref, p.insets.map((d) => d + foil));
+    for (const [o, nn] of [[hi + lift, n], [lo - lift, m]]) {
+      if (!inner) { for (const [a, b, d] of triangulate(outer)) tri(at(outer[a], o), at(outer[b], o), at(outer[d], o), nn, nn, nn, black, 1); continue; }
+      const k = outer.length;
+      for (let i = 0; i < k; i++) {
+        const j = (i + 1) % k, A = at(outer[i], o), B = at(outer[j], o), C = at(inner[j], o), D = at(inner[i], o);
+        tri(A, B, C, nn, nn, nn, black, 1);
+        tri(A, C, D, nn, nn, nn, black, 1);
       }
     }
-  }
+    if (p.cut && p.cut.length >= 3) {
+      const top = p.cut.map((q) => at(q, hi)), bot = p.cut.map((q) => at(q, lo)), k = p.cut.length;
+      for (let i = 0; i < k; i++) {
+        const j = (i + 1) % k, w = norm(cross(sub(top[j], top[i]), n));
+        tri(bot[i], bot[j], top[j], w, w, w, black, 1);
+        tri(bot[i], top[j], top[i], w, w, w, black, 1);
+      }
+    }
+  });
 
   // The jig, in dark blue plastic, to stand out under the glass.
   if (jig) {
@@ -189,7 +177,7 @@ export function buildScene(mesh, pieces, glass, jig = null) {
     for (const [a, b, c] of jig) { const n = norm(cross(sub(b, a), sub(c, a))); tri(a, b, c, n, n, n, grey, 3); }
   }
 
-  // Glass, last, so it's drawn translucent over the rest.
+  // Glass, last, so it can be drawn see-through over the jig.
   pieces.forEach((p) => {
     if (!p.cut || p.cut.length < 3) return;
     const { c, e1, e2, n } = p.frame, col = colourOf(p.tint || 'clear');
@@ -199,7 +187,9 @@ export function buildScene(mesh, pieces, glass, jig = null) {
       tri(top[a], top[b], top[d], n, n, n, col, 0);
       tri(bot[a], bot[d], bot[b], m, m, m, col, 0);
     }
-    const k = p.cut.length;
+    // Its edges are glass only with the jig showing; otherwise they're
+    // under the lead (above).
+    const k = jig ? p.cut.length : 0;
     for (let i = 0; i < k; i++) {
       const j = (i + 1) % k, w = norm(cross(sub(top[j], top[i]), n));
       tri(bot[i], bot[j], top[j], w, w, w, col, 0);
@@ -272,16 +262,16 @@ export function createRender(canvas) {
       gl.uniform4fv(u.uProj, [(2 * cam.focal) / W, (2 * cam.cx) / W - 1, (2 * cam.focal) / H, 0]);
       gl.uniform2fv(u.uDepth, [(FAR + NEAR) / (FAR - NEAR), (-2 * FAR * NEAR) / (FAR - NEAR)]);
       gl.uniform1f(u.uAlpha, 1);
-      gl.drawArrays(gl.TRIANGLES, 0, split);
-      // The glass, translucent: the far side of the lamp shows faintly
-      // through the near one. Its inner faces go first, then the outer ones
-      // over them; with the jig showing, it's nearly clear.
-      if (split < count) {
+      gl.drawArrays(gl.TRIANGLES, 0, jig ? split : count);
+      // The glass is opaque (seeing the far side through it looked wrong);
+      // with the jig showing, it's nearly clear over it: its inner faces go
+      // first, then the outer ones over them.
+      if (jig && split < count) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
         gl.enable(gl.CULL_FACE);
-        gl.uniform1f(u.uAlpha, jig ? 0.22 : 0.8);
+        gl.uniform1f(u.uAlpha, 0.22);
         for (const face of [gl.FRONT, gl.BACK]) {
           gl.cullFace(face);
           gl.drawArrays(gl.TRIANGLES, split, count - split);
