@@ -1,0 +1,613 @@
+// SPDX-FileCopyrightText: 2026 sloppify contributors
+// SPDX-License-Identifier: MIT
+
+// The 3D view: flat polygons drawn back to front on a 2D canvas, an orbiting
+// camera, and picking points on the shape under the pointer. Draws only when
+// something changed.
+
+import { TAU, sub, dot, cross, norm, add, mul } from './shape.js';
+import { hexOf } from './tint.js';
+import { createRender, buildScene } from './render.js';
+
+export function createView(canvas) {
+  const ctx = canvas.getContext('2d');
+  const cam = { yaw: 0.6, pitch: 0.35, dist: 900, target: [0, 100, 0], pan: [0, 0, 0] };
+  let shape = null, surf = null, mesh = null;
+  let overlays = [], labels = null, selected = -1, focusMark = false, colors = {};
+  // Bare: the shape's own surface, finely and strongly shaded, with the lead
+  // lines drawn on it as wires (for sculpting, where pieces would hide the
+  // bumps being made).
+  let bare = false, wires = null;
+  // Ghost: the bare surface, faint, over the pieces, so the shape being
+  // drawn on shows where flat glass can't follow it.
+  let ghost = true, ghostCells = null;
+  // Render: the finished lamp drawn with WebGL on a canvas behind this one
+  // (made when first wanted), this one then showing only what's drawn over it.
+  let render = null, gl = null, glCanvas = null, sceneOf = null, sceneJig = null;
+  // The piece holder, shown under the glass: triangles, or null.
+  let jig = null;
+  // A selection box being dragged, in client coordinates.
+  let band = null;
+  let frame = 0, W = 1, H = 1, dpr = 1;
+  let inset = [0, 0];
+  // The middle of the part of the view that isn't covered.
+  const CX = () => { const l = inset[0] * dpr, r = inset[1] * dpr; return l + r < W * 0.6 ? (W + l - r) / 2 : W / 2; };
+
+  const readColors = () => {
+    const cs = getComputedStyle(canvas);
+    const v = (n) => cs.getPropertyValue(n).trim();
+    colors = {
+      glass: v('--lp-glass'), back: v('--lp-back'), stamp: v('--lp-stamp'), lead: v('--lp-lead'),
+      warn: v('--danger'), sel: v('--tool'), line: v('--lp-wire'), text: v('--text'), bg: v('--lp-bg'), gap: v('--lp-gap'), ghost: v('--lp-ghost'),
+    };
+  };
+
+  function basis() {
+    // The view looks at the lamp's middle, moved by however far it's panned.
+    const target = add(cam.target, cam.pan);
+    const cp = Math.cos(cam.pitch), eye = add(target, [Math.sin(cam.yaw) * cp * cam.dist, Math.sin(cam.pitch) * cam.dist, Math.cos(cam.yaw) * cp * cam.dist]);
+    const f = norm(sub(target, eye));
+    const r = norm(cross(f, [0, 1, 0]));
+    const u = cross(r, f);
+    return { eye, f, r, u, focal: (0.5 * H) / Math.tan((35 * Math.PI) / 360) };
+  }
+  let B = null;
+  const project = (p) => {
+    const v = sub(p, B.eye), z = dot(v, B.f);
+    return [CX() + (dot(v, B.r) * B.focal) / z, H / 2 - (dot(v, B.u) * B.focal) / z, z];
+  };
+
+  // Display and picking mesh of the bare shape.
+  function buildSurface() {
+    const nu = 96, nv = 40, P = [], T = [];
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) P.push({ th: (i * TAU) / nu, t: j / nv, p: shape.point((i * TAU) / nu, j / nv) });
+    const id = (i, j) => j * (nu + 1) + i;
+    for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+      T.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)], [id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+    }
+    surf = { P, T, nu, nv };
+    ghostCells = null;
+  }
+
+  function pick(sx, sy) {
+    if (!surf) return null;
+    B = basis();
+    const d = norm(add(B.f, add(mul(B.r, (sx - CX()) / B.focal), mul(B.u, -(sy - H / 2) / B.focal))));
+    let best = null;
+    for (const tri of surf.T) {
+      const [a, b, c] = tri.map((k) => surf.P[k]);
+      const e1 = sub(b.p, a.p), e2 = sub(c.p, a.p), h = cross(d, e2), det = dot(e1, h);
+      if (Math.abs(det) < 1e-9) continue;
+      const s = sub(B.eye, a.p), u = dot(s, h) / det;
+      if (u < 0 || u > 1) continue;
+      const q = cross(s, e1), v = dot(d, q) / det;
+      if (v < 0 || u + v > 1) continue;
+      const t = dot(e2, q) / det;
+      if (t > 0 && (!best || t < best.dist)) {
+        const w = 1 - u - v;
+        best = { dist: t, th: w * a.th + u * b.th + v * c.th, t: w * a.t + u * b.t + v * c.t };
+      }
+    }
+    if (!best) return null;
+    return { th: ((best.th % TAU) + TAU) % TAU, t: Math.min(1, Math.max(0, best.t)) };
+  }
+
+  // Each piece as a slab of glass: its cut outline on both faces of the glass
+  // and the walls between them, over the full lead-line outline (the gap).
+  function solidPolys() {
+    const out = [], V = mesh.verts, { solids } = mesh;
+    mesh.faces.forEach((f, i) => {
+      const s = solids[i];
+      const n = f.n, pts = f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]);
+      // The panel surface itself is watertight, so the lead behind the gaps sits there.
+      const group = { i, face: f, c: pts.reduce((a, p) => add(a, mul(p, 1 / pts.length)), [0, 0, 0]) };
+      // The lead outline in the plane of the glass's inner face, so the
+      // amber shows the gap round the glass, not how far the shape curves
+      // away from flat glass (the ghost shows that).
+      const flat = s ? pts.map((p) => sub(p, mul(n, dot(sub(p, s.lo[0]), n)))) : pts;
+      out.push({ ...group, part: 'gap', order: 0, pts: flat, n });
+      if (!s) return;
+      const k = s.lo.length;
+      for (let e = 0; e < k; e++) {
+        const a = s.lo[e], b = s.lo[(e + 1) % k];
+        const wn = norm(cross(sub(b, a), n));
+        out.push({ ...group, part: 'side', order: 1, pts: [a, b, s.hi[(e + 1) % k], s.hi[e]], n: wn });
+      }
+      out.push({ ...group, part: 'cap', order: 2, pts: s.hi, n });
+      out.push({ ...group, part: 'cap', order: 2, pts: s.lo.slice().reverse(), n: mul(n, -1) });
+    });
+    return out;
+  }
+
+  function drawSolid(list, light) {
+    // Pieces back to front; within a piece the gap, then the walls and the
+    // face of the glass turned towards the camera.
+    const faceZ = new Map();
+    for (const o of list) if (o.part === 'gap') faceZ.set(o.i, o.z);
+    list = list.filter((o) => o.part === 'gap' || o.front);
+    // Pieces facing away first; then, of those facing the camera, every gap
+    // before any glass: seen at a slant, the lead outline of a piece stands
+    // a little proud of its neighbour's flat glass, and drawn after it, it
+    // painted over the glass as a wide amber wedge.
+    const facing = (o) => dot(o.face.n, sub(B.eye, o.c)) > 0;
+    const pass = (o) => (!facing(o) ? 0 : o.part === 'gap' ? 1 : 2);
+    list.sort((a, b) => pass(a) - pass(b) || faceZ.get(b.i) - faceZ.get(a.i) || a.i - b.i || a.order - b.order);
+    for (const o of list) {
+      ctx.beginPath();
+      o.sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      if (o.part === 'gap') {
+        ctx.fillStyle = colors.gap;
+        ctx.fill();
+        continue;
+      }
+      const outside = dot(o.n, o.face.n) > 0.5, inside = dot(o.n, o.face.n) < -0.5;
+      ctx.fillStyle = inside ? colors.back : o.face.tint ? hexOf(o.face.tint) : o.face.kind >= 0 ? colors.stamp : colors.glass;
+      ctx.fill();
+      ctx.fillStyle = '#000';
+      ctx.globalAlpha = o.part === 'side' ? 0.35 : 0.28 * (1 - o.lit);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = colors.line;
+      ctx.lineWidth = 0.6 * dpr;
+      ctx.stroke();
+      const warn = mesh.warn?.[o.i];
+      if (outside && (warn || o.i === selected)) {
+        ctx.save();
+        ctx.clip();
+        ctx.strokeStyle = o.i === selected ? colors.sel : colors.warn;
+        ctx.lineWidth = (o.i === selected ? 6 : 3) * dpr;
+        if (o.i !== selected) ctx.setLineDash([4 * dpr, 3 * dpr]);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    return list;
+  }
+
+  function polys() {
+    const out = [];
+    if (mesh?.solids && !bare) return solidPolys();
+    if (mesh && !bare) {
+      const V = mesh.verts;
+      mesh.faces.forEach((f, i) => out.push({ pts: f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]), face: f, i }));
+    } else if (surf) {
+      const { P, nu, nv } = surf, si = bare ? 1 : 3, sj = bare ? 1 : 2;
+      for (let j = 0; j < nv; j += sj) for (let i = 0; i < nu; i += si) {
+        const q = (a, b) => P[Math.min(nv, b) * (nu + 1) + Math.min(nu, a)].p;
+        out.push({ pts: [q(i, j), q(i + si, j), q(i + si, j + sj), q(i, j + sj)] });
+      }
+    }
+    return out;
+  }
+
+  function draw() {
+    frame = 0;
+    const rect = canvas.getBoundingClientRect();
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.round(rect.width * dpr)), h = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    W = w; H = h;
+    readColors();
+    if (render && shape && mesh?.pieces && drawRender()) return;
+    ctx.fillStyle = colors.bg;
+    ctx.fillRect(0, 0, W, H);
+    if (!shape) return;
+    B = basis();
+    const light = norm(add(mul(B.f, -1), add(mul(B.u, 0.6), mul(B.r, -0.4))));
+    const list = polys().map((o) => {
+      const sp = o.pts.map(project);
+      const c = o.pts.reduce((a, p) => add(a, mul(p, 1 / o.pts.length)), [0, 0, 0]);
+      const n = o.n || (o.face ? o.face.n : norm(cross(sub(o.pts[1], o.pts[0]), sub(o.pts[2], o.pts[0]))));
+      const front = dot(n, sub(B.eye, o.part ? o.pts[0] : c)) > 0;
+      return { ...o, sp, z: sp.reduce((a, q) => a + q[2], 0) / sp.length, front, lit: Math.abs(dot(n, light)), c: o.c || c };
+    }).filter((o) => o.sp.every((q) => q[2] > 1));
+    ctx.lineJoin = 'round';
+    if (mesh?.solids && !bare) drawLabels(drawSolid(list, light).filter((o) => o.part === 'cap' && dot(o.n, o.face.n) > 0));
+    else drawFlat(list);
+    if (bare && wires) drawWires();
+    if (ghost && !bare && mesh) drawGhost(light);
+    drawTop();
+  }
+
+  function drawRender() {
+    if (!gl) {
+      glCanvas = document.createElement('canvas');
+      glCanvas.className = 'lp-gl';
+      glCanvas.setAttribute('aria-hidden', 'true');
+      canvas.before(glCanvas);
+      gl = createRender(glCanvas);
+      if (!gl.ok) { glCanvas.remove(); return false; }
+    }
+    if (!gl.ok) { glCanvas.hidden = true; return false; }
+    glCanvas.hidden = false;
+    B = basis();
+    if (sceneOf !== mesh || sceneJig !== jig) { gl.setScene(buildScene(mesh, mesh.pieces, mesh.glass, jig)); sceneOf = mesh; sceneJig = jig; }
+    const mid = [0, (shape.minY + shape.maxY) / 2, 0], [bx, by, bz] = project(mid), size = Math.max(shape.maxR, (shape.maxY - shape.minY) / 2);
+    gl.draw({ ...B, W, H, cx: CX() }, bz > 1 ? [(bx / W) * 2 - 1, 1 - (by / H) * 2, (2.2 * size * B.focal) / bz / H] : [0, 0, 0.0001]);
+    ctx.clearRect(0, 0, W, H);
+    // The selected piece's outline, over the render.
+    const s = selected >= 0 && mesh.solids?.[selected];
+    if (s) {
+      ctx.beginPath();
+      s.hi.map(project).forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.strokeStyle = colors.sel;
+      ctx.lineWidth = 3 * dpr;
+      ctx.stroke();
+    }
+    drawTop();
+    return true;
+  }
+
+  function drawFlat(list) {
+    list.sort((a, b) => b.z - a.z);
+    for (const o of list) {
+      ctx.beginPath();
+      o.sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      if (o.face) {
+        const warn = mesh.warn?.[o.i];
+        ctx.fillStyle = !o.front ? colors.back : o.face.tint ? hexOf(o.face.tint) : o.face.kind >= 0 ? colors.stamp : colors.glass;
+        ctx.globalAlpha = 1;
+        ctx.fill();
+        ctx.fillStyle = '#000';
+        ctx.globalAlpha = o.front ? 0.28 * (1 - o.lit) : 0.1;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = colors.lead;
+        ctx.lineWidth = 1.6 * dpr;
+        ctx.stroke();
+        if (o.front && (warn || o.i === selected)) {
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = o.i === selected ? colors.sel : colors.warn;
+          ctx.lineWidth = (o.i === selected ? 6 : 3) * dpr;
+          if (o.i !== selected) ctx.setLineDash([4 * dpr, 3 * dpr]);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else if (bare) {
+        // Fine cells, shaded hard so bumps show; outlined in their own
+        // shade so no seams show between them.
+        ctx.fillStyle = o.front ? colors.glass : colors.back;
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 0.6 * dpr;
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = ctx.strokeStyle = '#000';
+        ctx.globalAlpha = o.front ? 0.6 * (1 - o.lit) ** 1.5 : 0.15;
+        ctx.fill();
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = o.front ? colors.glass : colors.back;
+        ctx.fill();
+        ctx.fillStyle = '#000';
+        ctx.globalAlpha = o.front ? 0.25 * (1 - o.lit) : 0.1;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = colors.line;
+        ctx.lineWidth = 1 * dpr;
+        ctx.stroke();
+      }
+    }
+    drawLabels(list.filter((o) => o.front && o.face));
+  }
+
+  // The bare surface, faint and shaded, front faces only.
+  function drawGhost(light) {
+    if (!ghostCells) {
+      // Cells of the surface, with their outward normals (worked out once per shape).
+      const { P, nu, nv } = surf, k = 2;
+      const q = (a, b) => P[Math.min(nv, b) * (nu + 1) + Math.min(nu, a)];
+      ghostCells = [];
+      for (let j = 0; j < nv; j += k) for (let i = 0; i < nu; i += k) {
+        const c = q(i, j), d = q(i + k, j + k);
+        ghostCells.push({ pts: [q(i, j).p, q(i + k, j).p, q(i + k, j + k).p, q(i, j + k).p], n: shape.frame((c.th + d.th) / 2, (c.t + d.t) / 2).n, c: shape.point((c.th + d.th) / 2, (c.t + d.t) / 2) });
+      }
+    }
+    ctx.fillStyle = colors.ghost;
+    for (const g of ghostCells) {
+      // Only the side facing out shows: the inside stays clear.
+      if (dot(g.n, sub(B.eye, g.c)) <= 0) continue;
+      const sp = g.pts.map(project);
+      if (sp.some((p) => p[2] <= 1)) continue;
+      ctx.beginPath();
+      sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.globalAlpha = 0.08 + 0.2 * Math.abs(dot(g.n, light)) ** 2;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // The lead lines over the bare surface: each a run of points on it, with
+  // the surface normal at each, hidden where it faces away.
+  function drawWires() {
+    ctx.strokeStyle = colors.lead;
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (const w of wires) {
+      let pen = false;
+      w.pts.forEach((p, k) => {
+        if (dot(w.n[k], sub(B.eye, p)) < 0) { pen = false; return; }
+        const [x, y, z] = project(p);
+        if (z <= 1) { pen = false; return; }
+        if (pen) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+        pen = true;
+      });
+    }
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+  }
+
+  function drawLabels(list) {
+    if (labels && mesh) {
+      ctx.font = `${11 * dpr}px ui-monospace, Menlo, Consolas, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const o of list) {
+        if (!labels[o.i]) continue;
+        const [x, y] = project(o.c);
+        ctx.fillStyle = colors.glass;
+        const tw = ctx.measureText(labels[o.i]).width + 4 * dpr;
+        ctx.fillRect(x - tw / 2, y - 7 * dpr, tw, 14 * dpr);
+        ctx.fillStyle = colors.text;
+        ctx.fillText(labels[o.i], x, y);
+      }
+    }
+  }
+
+  function drawTop() {
+    for (const ov of overlays) {
+      if (ov.orb) {
+        // An orb: filled when fixed, hollow when placed by filling, small on a
+        // stamped edge, square for a stamped panel; hidden round the back.
+        if (ov.n && dot(ov.n, sub(B.eye, ov.orb)) < 0) continue;
+        const [x, y] = project(ov.orb);
+        const r = (ov.style === 'edge' ? 3 : ov.style === 'stamp' || ov.style === 'hole' ? 4.5 : 5.5) * dpr * (ov.active ? 1.5 : 1);
+        ctx.beginPath();
+        if (ov.style === 'stamp' || ov.style === 'hole') ctx.rect(x - r, y - r, 2 * r, 2 * r);
+        else ctx.arc(x, y, r, 0, TAU);
+        ctx.fillStyle = ov.style === 'fixed' || ov.style === 'stamp' || ov.active ? colors.sel : colors.bg;
+        ctx.fill();
+        ctx.strokeStyle = ov.style === 'fixed' || ov.style === 'stamp' ? colors.bg : colors.sel;
+        ctx.lineWidth = (ov.style === 'edge' ? 1.5 : 2) * dpr;
+        ctx.stroke();
+        if (ov.active) {
+          ctx.beginPath();
+          ctx.arc(x, y, r + 4 * dpr, 0, TAU);
+          ctx.strokeStyle = colors.sel;
+          ctx.stroke();
+        }
+        continue;
+      }
+      if (ov.node) {
+        // A node of the lead lines: a small ring, filled when selected;
+        // hidden round the back.
+        if (ov.n && dot(ov.n, sub(B.eye, ov.node)) < 0) continue;
+        const [x, y] = project(ov.node), r = (ov.active ? 5 : 2.5) * dpr;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.fillStyle = ov.active ? colors.sel : colors.bg;
+        ctx.fill();
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.stroke();
+        continue;
+      }
+      if (ov.copy) {
+        // A copy of a selected node, which moves with it: a hollow ring.
+        const [x, y] = project(ov.copy), r = 5 * dpr;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.setLineDash([2.5 * dpr, 2 * dpr]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        continue;
+      }
+      if (ov.handle) {
+        // A curve's handle: a small filled circle.
+        const [x, y] = project(ov.handle), r = 4.5 * dpr;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.fillStyle = colors.sel;
+        ctx.fill();
+        ctx.strokeStyle = colors.bg;
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.stroke();
+        continue;
+      }
+      if (ov.snap) {
+        // Where a click will land: a ring on a node, a diamond on a line, a
+        // cross on a guide or mirror line, a small ring anywhere else.
+        const [x, y] = project(ov.snap), r = (ov.kind === 'node' ? 9 : ov.kind === 'free' ? 4 : 7) * dpr;
+        ctx.beginPath();
+        if (ov.kind === 'line') { ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath(); }
+        else if (ov.kind === 'guide' || ov.kind === 'mirror') { ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); }
+        else ctx.arc(x, y, r, 0, TAU);
+        ctx.strokeStyle = colors.bg;
+        ctx.lineWidth = 4 * dpr;
+        ctx.stroke();
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 2 * dpr;
+        ctx.stroke();
+        continue;
+      }
+      if (ov.dot) {
+        // A handle: a square, filled when it's the active one.
+        const [x, y] = project(ov.dot), r = (ov.active ? 7 : 5) * dpr;
+        ctx.fillStyle = ov.active ? colors.sel : colors.bg;
+        ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 2 * dpr;
+        ctx.strokeRect(x - r, y - r, 2 * r, 2 * r);
+        continue;
+      }
+      ctx.beginPath();
+      ov.pts.map(project).forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      if (!ov.open) ctx.closePath();
+      ctx.setLineDash(ov.dash ? [5 * dpr, 4 * dpr] : []);
+      ctx.strokeStyle = colors.sel;
+      ctx.lineWidth = (ov.thin ? 1.25 : 2.5) * dpr;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (band) {
+      const r = canvas.getBoundingClientRect();
+      const x = (Math.min(band.x0, band.x1) - r.left) * dpr, y = (Math.min(band.y0, band.y1) - r.top) * dpr;
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.strokeStyle = colors.sel;
+      ctx.lineWidth = 1 * dpr;
+      ctx.strokeRect(x, y, Math.abs(band.x1 - band.x0) * dpr, Math.abs(band.y1 - band.y0) * dpr);
+      ctx.setLineDash([]);
+    }
+    if (focusMark) {
+      ctx.strokeStyle = colors.sel;
+      ctx.lineWidth = 2 * dpr;
+      const s = 10 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(CX() - s, H / 2); ctx.lineTo(CX() + s, H / 2);
+      ctx.moveTo(CX(), H / 2 - s); ctx.lineTo(CX(), H / 2 + s);
+      ctx.stroke();
+    }
+  }
+
+  const redraw = () => { if (!frame) frame = requestAnimationFrame(draw); };
+  new ResizeObserver(redraw).observe(canvas);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
+  new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+  return {
+    cam,
+    setShape(s) {
+      const first = !shape;
+      shape = s;
+      buildSurface();
+      cam.target = [0, (s.minY + s.maxY) / 2, 0];
+      if (first) cam.dist = (1.2 * Math.hypot(s.maxR, (s.maxY - s.minY) / 2)) / Math.sin((17.5 * Math.PI) / 180);
+      redraw();
+    },
+    setMesh(m) { mesh = m; redraw(); },
+    setBand(b) { band = b ? { ...b } : null; redraw(); },
+    setBare(on) { if (bare !== on) { bare = on; redraw(); } },
+    setGhost(on) { if (ghost !== on) { ghost = on; redraw(); } },
+    // The piece holder to show with the finished lamp (triangles), or null.
+    setJig(tris) { jig = tris; redraw(); },
+    // The finished lamp (WebGL), or the editing view. False where WebGL
+    // isn't there.
+    setRender(on) {
+      render = on;
+      if (!on && glCanvas) glCanvas.hidden = true;
+      draw();
+      return !on || !!gl?.ok;
+    },
+    // Lines drawn on the bare surface: [{pts, n}] (points and their normals).
+    setWires(list) { wires = list; redraw(); },
+    setOverlays(list) { overlays = list; redraw(); },
+    setLabels(l) { labels = l; redraw(); },
+    setSelected(i) { selected = i; redraw(); },
+    setFocusMark(on) { focusMark = on; redraw(); },
+    orbit(dx, dy) {
+      cam.yaw -= dx;
+      cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch + dy));
+      redraw();
+    },
+    // Moves the view by dx, dy CSS pixels, as a middle-drag does in a CAD
+    // program: the lamp follows the pointer. Never so far it's lost.
+    pan(dx, dy) {
+      B = basis();
+      const k = (cam.dist / B.focal) * dpr, s = shape ? Math.max(shape.maxR, shape.maxY - shape.minY) : 300;
+      let p = add(cam.pan, add(mul(B.r, -dx * k), mul(B.u, dy * k)));
+      const l = Math.hypot(...p);
+      if (l > 1.5 * s) p = mul(p, (1.5 * s) / l);
+      cam.pan = p;
+      redraw();
+    },
+    resetPan() { cam.pan = [0, 0, 0]; redraw(); },
+    zoom(f) {
+      const s = shape ? Math.max(shape.maxR, shape.maxY - shape.minY) : 300;
+      cam.dist = Math.max(s * 1.2, Math.min(s * 12, cam.dist * f));
+      redraw();
+    },
+    // Point on the shape under a client position (CSS pixels), or null.
+    pickClient(clientX, clientY) {
+      const r = canvas.getBoundingClientRect();
+      return pick((clientX - r.left) * dpr, (clientY - r.top) * dpr);
+    },
+    pickCentre() { return pick(CX(), H / 2); },
+    // Parts of the view covered by floating boxes (CSS pixels from the left
+    // and right edges): the lamp centres in what's left.
+    setInsets(left, right) { inset = [left, right]; redraw(); },
+    // Like pickClient, but a point just off the lamp lands on its nearest
+    // visible edge or rim (within maxPx CSS pixels), so nothing is placed off
+    // the shade. Points past a rim come back with t exactly 0 or 1.
+    pickNear(clientX, clientY, maxPx = 80) {
+      const r = canvas.getBoundingClientRect();
+      const sx = (clientX - r.left) * dpr, sy = (clientY - r.top) * dpr;
+      const hit = pick(sx, sy);
+      if (hit || !surf) return hit;
+      B = basis();
+      const lim = (maxPx * dpr) ** 2, cand = [];
+      surf.P.forEach((q, k) => {
+        const [x, y, z] = project(q.p);
+        const d = (x - sx) ** 2 + (y - sy) ** 2;
+        if (z > 0 && d < lim) cand.push([d, x, y, k]);
+      });
+      cand.sort((a, b) => a[0] - b[0]);
+      const cell = (TAU / surf.nu) * 2.5, row = 2.5 / surf.nv;
+      for (const [, x, y, k] of cand.slice(0, 40)) {
+        const q = surf.P[k], l = Math.hypot(sx - x, sy - y) || 1;
+        // Seen at all: a step into the lamp, away from the pointer, hits near it.
+        let ix = x - ((sx - x) / l) * 2 * dpr, iy = y - ((sy - y) / l) * 2 * dpr;
+        let best = pick(ix, iy);
+        if (!best) continue;
+        const dth = Math.abs(((best.th - q.th + TAU * 1.5) % TAU) - Math.PI);
+        if (dth > cell || Math.abs(best.t - q.t) > row) continue;
+        // Then the edge between there and the pointer.
+        let ox = sx, oy = sy;
+        for (let n = 0; n < 16; n++) {
+          const mx = (ix + ox) / 2, my = (iy + oy) / 2, m = pick(mx, my);
+          if (m) { best = m; ix = mx; iy = my; } else { ox = mx; oy = my; }
+        }
+        if (best.t < 0.02) best.t = 0;
+        else if (best.t > 0.98) best.t = 1;
+        return best;
+      }
+      return null;
+    },
+    // A 3D point in client coordinates (CSS pixels).
+    toClient(p) {
+      B = basis();
+      const r = canvas.getBoundingClientRect(), [x, y] = project(p);
+      return [r.left + x / dpr, r.top + y / dpr];
+    },
+    // Whether a point with normal n faces the camera.
+    facing(p, n) { B = basis(); return dot(n, sub(B.eye, p)) > 0; },
+    centreClient() { const r = canvas.getBoundingClientRect(); return [r.left + CX() / dpr, r.top + r.height / 2]; },
+    // Face index under a client position.
+    faceAt(clientX, clientY) {
+      if (!mesh) return -1;
+      const r = canvas.getBoundingClientRect();
+      const x = (clientX - r.left) * dpr, y = (clientY - r.top) * dpr;
+      B = basis();
+      let best = -1, bz = Infinity;
+      const V = mesh.verts;
+      mesh.faces.forEach((f, i) => {
+        const sp = f.v.map((k) => project([V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]));
+        let inside = false;
+        for (let a = 0, b = sp.length - 1; a < sp.length; b = a++) {
+          if ((sp[a][1] > y) !== (sp[b][1] > y) && x < ((sp[b][0] - sp[a][0]) * (y - sp[a][1])) / (sp[b][1] - sp[a][1]) + sp[a][0]) inside = !inside;
+        }
+        const z = sp.reduce((s, q) => s + q[2], 0) / sp.length;
+        if (inside && z < bz) { bz = z; best = i; }
+      });
+      return best;
+    },
+    redraw,
+  };
+}
