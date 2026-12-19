@@ -102,6 +102,26 @@ function around(net, shape, i) {
  * reach anything) are left out.
  */
 const FACES = new WeakMap();
+// The area under the profile: L times the integral of the radius from the
+// top down to t, at fine steps (kept per shape). A loop's area on the shade
+// is the sum of its steps round (dth) times this at their middle (Green's
+// theorem with dA = r dth ds), exact however fast the radius changes. An
+// older shortcut weighted a flat shoelace sum by the radius, which isn't
+// the same from one place to another: where a shape narrows fast (the
+// bottom of an egg) real pieces came out with no area and weren't drawn.
+const UNDER = new WeakMap();
+function underProfile(shape) {
+  let U = UNDER.get(shape);
+  if (U) return U;
+  const n = 512, F = new Float64Array(n + 1), L = shape.L;
+  for (let k = 1; k <= n; k++) {
+    const a = Math.max(MIN_RADIUS, shape.rAt((k - 1) / n)), b = Math.max(MIN_RADIUS, shape.rAt(k / n));
+    F[k] = F[k - 1] + ((a + b) / 2) * (L / n);
+  }
+  U = (t) => { const x = Math.min(n, Math.max(0, t * n)), i = Math.min(n - 1, Math.floor(x)), f = x - i; return F[i] + (F[i + 1] - F[i]) * f; };
+  UNDER.set(shape, U);
+  return U;
+}
 export function faces(net, shape) {
   let F = FACES.get(net);
   if (F) return F;
@@ -130,7 +150,7 @@ export function faces(net, shape) {
     const v = loop.map(from);
     // Unwrapped round the loop: its winding (2π round an opening) and area.
     let th = net.nodes[v[0]].th, wind = 0, area = 0;
-    const L = shape.L;
+    const U = underProfile(shape);
     const pts = [[th, net.nodes[v[0]].t]];
     for (let k = 1; k <= v.length; k++) {
       const q = net.nodes[v[k % v.length]], d = wpi(q.th - net.nodes[v[k - 1]].th);
@@ -140,8 +160,7 @@ export function faces(net, shape) {
     }
     for (let k = 0; k < pts.length; k++) {
       const p = pts[k], q = pts[(k + 1) % pts.length];
-      const r = Math.max(MIN_RADIUS, shape.rAt((p[1] + q[1]) / 2));
-      area += (p[0] * q[1] - q[0] * p[1]) * r * L / 2;
+      area -= (q[0] - p[0]) * (U(p[1]) + U(q[1])) / 2;
     }
     if (Math.abs(wind) > Math.PI || area <= 0 || v.length < 3) { rest.push(loop); continue; }
     F.push({ v, he: loop, pts, area });
@@ -853,11 +872,18 @@ export function splitLines(net, shape, list, sym = {}, pieces = 2) {
 /**
  * Bows a line into a curve: replaced by a few short lines along an arc that
  * bulges by `bulge` (share of the line's length; negative bulges the other
- * way), with copies.
+ * way), with copies. A line along a mirror line stays straight: its mirror
+ * copy would bow the other way, and the two would make a new piece. So
+ * does one whose curve (or its copies' curves) would cross a line: a curve
+ * never adds or takes away pieces.
  */
-export function curveLines(net, shape, list, sym = {}, bulge = 0.15, step = 6) {
+export function onMirrorLine(net, k, sym, shape) {
+  const e = net.edges[k], a = net.nodes[e.a], b = net.nodes[e.b];
+  return nearMirror(a, sym, shape) && nearMirror(b, sym, shape) && mirrorIndex(a, sym) === mirrorIndex(b, sym);
+}
+export function curveLines(net, shape, list, sym = {}, bulge = 0.08, step = 6) {
   let out = net;
-  const jobs = list.map((k) => net.edges[k]).filter(Boolean).map((e) => [net.nodes[e.a], net.nodes[e.b]]);
+  const jobs = list.filter((k) => net.edges[k] && !(sym.mirror && onMirrorLine(net, k, sym, shape))).map((k) => net.edges[k]).map((e) => [net.nodes[e.a], net.nodes[e.b]]);
   for (const [A, B] of jobs) {
     const m = metric(shape, A), Q = m(B), len = Math.hypot(Q[0], Q[1]);
     if (len < 1e-6) continue;
@@ -884,7 +910,7 @@ export function curveLines(net, shape, list, sym = {}, bulge = 0.15, step = 6) {
     const cut = finish(w);
     // Mirrored copies bow the mirrored way already, since points are mapped.
     const next = addLines(cut, shape, pts, { sym, snap: 0.01 });
-    if (faces(next, shape).length >= faces(out, shape).length) out = next;
+    if (faces(next, shape).length === faces(out, shape).length) out = next;
   }
   return out;
 }

@@ -57,6 +57,69 @@ export function createView(canvas) {
     return [CX() + (dot(v, B.r) * B.focal) / z, H / 2 - (dot(v, B.u) * B.focal) / z, z];
   };
 
+  // A coarse depth map of what's drawn (the pieces, or the bare shape),
+  // nearest depth per cell of 4 CSS px, redone only when the view or the
+  // pieces change. It tells what's hidden behind the lamp: a node there
+  // isn't drawn or picked, and a piece there isn't drawn, so nothing far
+  // can be painted over something near (polygons drawn back to front go
+  // wrong where big ones overlap, or the inside shows through).
+  let zmap = null, zkey = '';
+  function depthMap() {
+    const key = `${cam.yaw},${cam.pitch},${cam.dist},${cam.pan},${W},${H},${inset},${bare},${dpr}`;
+    const src = mesh && !bare ? mesh : surf;
+    if (zmap && zkey === key && zmap.src === src) return zmap;
+    B = basis();
+    const s = 4 * dpr, gw = Math.ceil(W / s), gh = Math.ceil(H / s), z = new Float32Array(gw * gh).fill(Infinity);
+    // And which piece is nearest in each cell: the pieces that show at all.
+    const id = new Int32Array(gw * gh).fill(-1);
+    const tris = [];
+    let P;
+    if (src === mesh) {
+      const V = mesh.verts;
+      P = [];
+      for (let k = 0; k < V.length; k += 3) P.push(project([V[k], V[k + 1], V[k + 2]]));
+      mesh.faces.forEach((f, fi) => { for (let k = 1; k + 1 < f.v.length; k++) tris.push([f.v[0], f.v[k], f.v[k + 1], fi]); });
+    } else if (surf) {
+      P = surf.P.map((q) => project(q.p));
+      tris.push(...surf.T);
+    } else P = [];
+    for (const [ia, ib, ic, fi = -1] of tris) {
+      const a = P[ia], b = P[ib], c = P[ic];
+      if (a[2] <= 1 || b[2] <= 1 || c[2] <= 1) continue;
+      const det = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      if (Math.abs(det) < 1e-9) continue;
+      const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]) / s)), x1 = Math.min(gw - 1, Math.floor(Math.max(a[0], b[0], c[0]) / s));
+      const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]) / s)), y1 = Math.min(gh - 1, Math.floor(Math.max(a[1], b[1], c[1]) / s));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const px = (x + 0.5) * s, py = (y + 0.5) * s;
+        const u = ((px - a[0]) * (c[1] - a[1]) - (py - a[1]) * (c[0] - a[0])) / det;
+        const v = ((b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])) / det;
+        if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+        const d = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]), i = y * gw + x;
+        if (d < z[i]) { z[i] = d; id[i] = fi; }
+      }
+    }
+    const size = shape ? Math.max(shape.maxR, shape.maxY - shape.minY) : 300;
+    const shown = new Set(id);
+    zmap = { src, s, gw, gh, z, shown, tol: 4 + 0.02 * size };
+    zkey = key;
+    return zmap;
+  }
+  // Whether a projected point ([x, y, depth]) is in front of, or on, what's
+  // drawn there (the map's cell and its neighbours, so a point on an edge
+  // between near and far isn't lost).
+  function seenAt(q) {
+    const m = depthMap();
+    const cx = Math.floor(q[0] / m.s), cy = Math.floor(q[1] / m.s);
+    let near = Infinity;
+    for (let y = cy - 1; y <= cy + 1; y++) for (let x = cx - 1; x <= cx + 1; x++) {
+      if (x < 0 || y < 0 || x >= m.gw || y >= m.gh) return true;
+      near = Math.min(near, m.z[y * m.gw + x] === Infinity ? -Infinity : m.z[y * m.gw + x]);
+    }
+    return near === -Infinity || q[2] <= near + m.tol;
+  }
+  const seen = (p) => seenAt(project(p));
+
   // Display and picking mesh of the bare shape.
   function buildSurface() {
     const nu = 96, nv = 40, P = [], T = [];
@@ -195,13 +258,21 @@ export function createView(canvas) {
     if (!shape) return;
     B = basis();
     const light = norm(add(mul(B.f, -1), add(mul(B.u, 0.6), mul(B.r, -0.4))));
-    const list = polys().map((o) => {
+    let list = polys().map((o) => {
       const sp = o.pts.map(project);
       const c = o.pts.reduce((a, p) => add(a, mul(p, 1 / o.pts.length)), [0, 0, 0]);
       const n = o.n || (o.face ? o.face.n : norm(cross(sub(o.pts[1], o.pts[0]), sub(o.pts[2], o.pts[0]))));
       const front = dot(n, sub(B.eye, o.part ? o.pts[0] : c)) > 0;
       return { ...o, sp, z: sp.reduce((a, q) => a + q[2], 0) / sp.length, front, lit: Math.abs(dot(n, light)), c: o.c || c };
     }).filter((o) => o.sp.every((q) => q[2] > 1));
+    // Pieces wholly hidden behind nearer ones aren't drawn: a piece is drawn
+    // if it's nearest anywhere on the depth map, or its outline or middle
+    // can be seen (a piece's walls and faces go together).
+    const hidden = new Map();
+    const isHidden = (o) => !(o.sp.some(seenAt) || seenAt(project(o.c)));
+    const shown = depthMap().shown;
+    for (const o of list) if (o.part === 'gap' || (!o.part && o.face)) hidden.set(o.i, !shown.has(o.i) && isHidden(o));
+    list = list.filter((o) => (o.face ? !hidden.get(o.i) : !isHidden(o)));
     ctx.lineJoin = 'round';
     if (mesh?.solids && !bare) drawLabels(drawSolid(list, light).filter((o) => o.part === 'cap' && dot(o.n, o.face.n) > 0));
     else drawFlat(list);
@@ -365,7 +436,7 @@ export function createView(canvas) {
       if (ov.orb) {
         // An orb: filled when fixed, hollow when placed by filling, small on a
         // stamped edge, square for a stamped panel; hidden round the back.
-        if (ov.n && dot(ov.n, sub(B.eye, ov.orb)) < 0) continue;
+        if ((ov.n && dot(ov.n, sub(B.eye, ov.orb)) < 0) || !seen(ov.orb)) continue;
         const [x, y] = project(ov.orb);
         const r = (ov.style === 'edge' ? 3 : ov.style === 'stamp' || ov.style === 'hole' ? 4.5 : 5.5) * dpr * (ov.active ? 1.5 : 1);
         ctx.beginPath();
@@ -387,7 +458,7 @@ export function createView(canvas) {
       if (ov.node) {
         // A node of the lead lines: a small ring, filled when selected;
         // hidden round the back.
-        if (ov.n && dot(ov.n, sub(B.eye, ov.node)) < 0) continue;
+        if ((ov.n && dot(ov.n, sub(B.eye, ov.node)) < 0) || !seen(ov.node)) continue;
         const [x, y] = project(ov.node), r = (ov.active ? 5 : 2.5) * dpr;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, TAU);
@@ -593,7 +664,8 @@ export function createView(canvas) {
       return [r.left + x / dpr, r.top + y / dpr];
     },
     // Whether a point with normal n faces the camera.
-    facing(p, n) { B = basis(); return dot(n, sub(B.eye, p)) > 0; },
+    // Facing the viewer, and not hidden behind another part of the lamp.
+    facing(p, n) { B = basis(); return dot(n, sub(B.eye, p)) > 0 && seen(p); },
     centreClient() { const r = canvas.getBoundingClientRect(); return [r.left + CX() / dpr, r.top + r.height / 2]; },
     // Face index under a client position.
     faceAt(clientX, clientY) {
