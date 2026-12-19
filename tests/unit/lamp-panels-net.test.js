@@ -166,6 +166,21 @@ test('a move stops short where lines would cross', () => {
   assert.equal(pieces(r.net, shape), pieces(net, shape));
 });
 
+test('a node held up can always go straight back to where the drag started', () => {
+  const { shape, net } = start();
+  const i = net.nodes.findIndex((q) => q.rim < 0 && q.t > 0.4 && q.t < 0.6);
+  const s = net.nodes[i];
+  // Pushed into a limit, then a step back towards the start: from where it
+  // stopped that can be blocked, but from the start it never is.
+  const far = N.moveNodes(net, shape, [[i, { th: s.th + 0.3, t: s.t + 0.12 }]]);
+  assert.ok(far.f < 1 && far.f > 0);
+  const home = N.moveNodes(net, shape, [[i, { th: s.th, t: s.t }]]);
+  assert.equal(home.f, 1);
+  const back = N.moveNodes(far.net, shape, [[i, { th: s.th, t: s.t }]]);
+  assert.ok(back.f > 0, 'and from where it stopped, back home');
+  assert.equal(crossings(far.net, shape), 0);
+});
+
 test('a line drawn across pieces splits them, copies and all; a loose one is dropped', () => {
   const { shape, net } = start();
   const n0 = pieces(net, shape);

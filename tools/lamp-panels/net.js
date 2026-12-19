@@ -78,11 +78,13 @@ function crosses(px, py, qx, qy, ax, ay, bx, by) {
 // Incident edges of every node.
 const ADJ = new WeakMap();
 export function adjacency(net) {
-  let A = ADJ.get(net);
-  if (A) return A;
-  A = net.nodes.map(() => []);
+  // Kept by the list of lines, not the net: moving nodes makes a new net
+  // with the same lines, many times a drag.
+  const c = ADJ.get(net.edges);
+  if (c && c.e === net.edges.length && c.n === net.nodes.length) return c.A;
+  const A = net.nodes.map(() => []);
   net.edges.forEach((e, k) => { A[e.a].push(k); A[e.b].push(k); });
-  ADJ.set(net, A);
+  ADJ.set(net.edges, { A, e: net.edges.length, n: net.nodes.length });
   return A;
 }
 const other = (e, i) => (e.a === i ? e.b : e.a);
@@ -1144,7 +1146,16 @@ export function markCurves(net, shape) {
 // panels drawn on a bare shade). How sharp or wide they are doesn't matter;
 // checked like a piece's, a blank area's wide corner at a drawn panel's
 // tip stopped that tip moving out.
+// Kept for the same lines and holes: a drag makes a new net every step.
+const BARE = new WeakMap();
 function bareCorners(net, shape) {
+  const c = BARE.get(net.edges);
+  if (c && c.holes === net.holes && c.e === net.edges.length && c.n === net.nodes.length && c.shape === shape) return c.out;
+  const out = bareCornersOf(net, shape);
+  BARE.set(net.edges, { out, holes: net.holes, e: net.edges.length, n: net.nodes.length, shape });
+  return out;
+}
+function bareCornersOf(net, shape) {
   const F = faces(net, shape), out = new Set();
   const to = (h) => (h & 1 ? net.edges[h >> 1].a : net.edges[h >> 1].b);
   const add = (he) => he.forEach((h, k) => out.add(`${to(h)}:${he[(k + 1) % he.length] >> 1}`));
@@ -1155,16 +1166,20 @@ function bareCorners(net, shape) {
 
 // Lines and nodes in bands up the lamp (by height, CELL mm each), so a check
 // near one node looks only at what's at about its height, not at every
-// line on the lamp.
+// line on the lamp. With also (the same lines, nodes moved), each line and
+// node is listed wherever it is in either, so one set of bands serves every
+// step of a move between the two.
 const CELL = 6;
-function bands(net, shape) {
+function bands(net, shape, also = null) {
   const L = shape.L, n = Math.max(1, Math.ceil(L / CELL) + 1), cell = (t) => Math.min(n - 1, Math.max(0, Math.floor((t * L) / CELL)));
   const edges = Array.from({ length: n }, () => []), nodes = Array.from({ length: n }, () => []);
+  const N2 = also ? also.nodes : net.nodes;
   net.edges.forEach((e, k) => {
-    const c0 = cell(Math.min(net.nodes[e.a].t, net.nodes[e.b].t)), c1 = cell(Math.max(net.nodes[e.a].t, net.nodes[e.b].t));
+    const ts = [net.nodes[e.a].t, net.nodes[e.b].t, N2[e.a].t, N2[e.b].t];
+    const c0 = cell(Math.min(...ts)), c1 = cell(Math.max(...ts));
     for (let c = c0; c <= c1; c++) edges[c].push(k);
   });
-  net.nodes.forEach((q, i) => nodes[cell(q.t)].push(i));
+  net.nodes.forEach((q, i) => { const c0 = cell(Math.min(q.t, N2[i].t)), c1 = cell(Math.max(q.t, N2[i].t)); for (let c = c0; c <= c1; c++) nodes[c].push(i); });
   let stamp = 0;
   const seen = new Uint32Array(net.edges.length);
   return {
@@ -1177,7 +1192,7 @@ function bands(net, shape) {
   };
 }
 
-function quality(net, shape, moved, skip = null) {
+function quality(net, shape, moved, skip = null, B = bands(net, shape)) {
   const A = adjacency(net), set = new Set(moved);
   const touched = new Set(moved);
   for (const i of moved) for (const k of A[i]) touched.add(other(net.edges[k], i));
@@ -1204,7 +1219,7 @@ function quality(net, shape, moved, skip = null) {
   // nodes further than that up or down the lamp are passed over unmeasured:
   // a drag moves many nodes (a curve, with its copies) on a lamp of
   // thousands of lines, and this runs a dozen times a move.
-  const L = shape.L, G = MIN_GAP, B = bands(net, shape);
+  const L = shape.L, G = MIN_GAP;
   const nodes = net.nodes, edges = net.edges;
   for (const i of moved) {
     // As metric(shape, node i), on plain numbers.
@@ -1240,8 +1255,8 @@ function quality(net, shape, moved, skip = null) {
 }
 
 // Whether any line at the moved nodes crosses another line.
-function crossing(net, shape, moved) {
-  const A = adjacency(net), ks = new Set(), B = bands(net, shape), L = shape.L;
+function crossing(net, shape, moved, B = bands(net, shape)) {
+  const A = adjacency(net), ks = new Set(), L = shape.L;
   for (const i of moved) for (const k of A[i]) ks.add(k);
   const nodes = net.nodes, edges = net.edges;
   for (const k of ks) {
@@ -1277,7 +1292,6 @@ function crossing(net, shape, moved) {
 export function moveNodes(net, shape, moves) {
   if (!moves.length) return { net, f: 1 };
   const ids = moves.map(([i]) => i), skip = bareCorners(net, shape);
-  const before = quality(net, shape, ids, skip);
   const at = (f) => {
     const nodes = net.nodes.slice();
     for (const [i, q] of moves) {
@@ -1286,9 +1300,11 @@ export function moveNodes(net, shape, moves) {
     }
     return { nodes, edges: net.edges, holes: net.holes };
   };
+  const end = at(1), B = bands(net, shape, end);
+  const before = quality(net, shape, ids, skip, B);
   const ok = (cand) => {
-    if (crossing(cand, shape, ids)) return false;
-    const q = quality(cand, shape, ids, skip);
+    if (crossing(cand, shape, ids, B)) return false;
+    const q = quality(cand, shape, ids, skip, B);
     const fine = (v, lim, was) => v >= lim || v >= was - 1e-6;
     // Each node's corners: within the limits, or no worse than they were.
     for (const [i, c] of q.corners) {
@@ -1303,8 +1319,7 @@ export function moveNodes(net, shape, moves) {
     for (const [k, { l, min }] of q.lens) if (!fine(l, min, before.lens.get(k)?.l ?? Infinity)) return false;
     return fine(q.gap, MIN_GAP, before.gap);
   };
-  let cand = at(1);
-  if (ok(cand)) return { net: cand, f: 1 };
+  if (ok(end)) return { net: end, f: 1 };
   let lo = 0, hi = 1, best = null;
   for (let it = 0; it < 10; it++) {
     const mid = (lo + hi) / 2, c = at(mid);

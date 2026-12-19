@@ -171,10 +171,20 @@ body {
 .lp-profile-dot:focus-visible { stroke: var(--tool); stroke-width: 4; }
 
 .lp-h2 { margin: 20px 0 8px; font-family: var(--mono); font-size: 16px; font-weight: 400; }
+.lp-h2-first { margin-top: 0; }
 .lp-totals { display: grid; grid-template-columns: auto auto; gap: 4px 16px; margin: 0; font-size: 15px; }
 .lp-totals dt { color: var(--muted); }
 .lp-totals dd { margin: 0; font-family: var(--mono); text-align: right; }
 .lp-checks { margin: 0; padding: 0; list-style: none; max-height: 240px; overflow: auto; }
+.lp-designs { margin: 12px 0 0; padding: 0; list-style: none; }
+.lp-design {
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center;
+  padding: 8px 0; border-top: 1px solid var(--line);
+}
+.lp-design.is-current .lp-design-name { font-weight: 600; }
+.lp-design-name { overflow-wrap: anywhere; }
+.lp-design-when { grid-column: 1; margin: 0; }
+.lp-design-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px; }
 .lp-link {
   min-height: 32px; padding: 4px 0;
   border: 0; background: transparent; text-align: left;

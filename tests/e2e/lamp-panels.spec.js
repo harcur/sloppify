@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 sloppify contributors
 // SPDX-License-Identifier: MIT
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { trackExternalRequests, markNoticeSeen, expectAccessible } from './helpers.js';
 
@@ -211,7 +211,7 @@ test('dragging moves the lines but keeps every piece', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
   // Stretched pieces may come out not quite flat, but never with needle
   // points or inside corners too tight to cut.
-  await openPanel(page, 'Pattern');
+  await openPanel(page, 'Panels');
   await expect(page.locator('.lp-checks')).not.toContainText(/sharp|too tight/);
 });
 
@@ -620,6 +620,73 @@ test('the Pattern panel shows the finished lamp, and closing it brings the editi
   await expect.poll(async () => (await canvas(page).getAttribute('data-render')) === 'true' || (await note.isVisible())).toBe(true);
   await page.getByRole('button', { name: 'Pattern', exact: true }).click();
   await expect(canvas(page)).toHaveAttribute('data-render', 'false');
+});
+
+test('the pieces to check are listed with the panels, and picking one selects it', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  await openOptions(page);
+  const size = page.getByRole('spinbutton', { name: 'Piece size (mm)' });
+  await size.fill('150');
+  await size.press('Tab');
+  await page.getByRole('button', { name: 'Rows' }).click();
+  r = await ready(page, r);
+  const item = page.locator('.lp-checks button').first();
+  await expect(item).toBeVisible();
+  const label = (await item.textContent()).match(/^Piece (\w+)/)[1];
+  await item.click();
+  await expect(page.getByRole('button', { name: 'Select and move (V)' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('status').first()).toHaveText(/^Piece, \d+ corners/);
+  expect(label).toBeTruthy();
+});
+
+test('designs save as files and in this browser, and open again', async ({ page }, info) => {
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  const n = await pieces(page);
+  await openPanel(page, 'Designs');
+  await expect(page.getByText('Kept in this browser’s local storage, on this device only.')).toBeVisible();
+  const name = page.getByRole('textbox', { name: 'Design name' });
+  await name.fill('Test dome');
+  await name.press('Tab');
+  const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save file' }).click()]);
+  expect(d.suggestedFilename()).toBe('test-dome.lamp.json');
+  const path = info.outputPath('test-dome.lamp.json');
+  await d.saveAs(path);
+  const file = JSON.parse(readFileSync(path, 'utf8'));
+  expect(file).toMatchObject({ format: 'sloppify-lamp-panels', version: 1, name: 'Test dome' });
+  await page.getByRole('button', { name: 'Save in this browser' }).click();
+  await expect(page.locator('.lp-designs')).toContainText('Test dome');
+
+  // Something else on the lamp, then the file back.
+  await openOptions(page);
+  const size = page.getByRole('spinbutton', { name: 'Piece size (mm)' });
+  await size.fill('90');
+  await size.press('Tab');
+  await page.getByRole('button', { name: 'Rows' }).click();
+  r = await ready(page, r);
+  expect(await pieces(page)).not.toBe(n);
+  await page.locator('.lp-group input[type=file]').setInputFiles(path);
+  r = await ready(page, r);
+  expect(await pieces(page)).toBe(n);
+
+  // A file from a newer version is refused.
+  writeFileSync(info.outputPath('newer.lamp.json'), JSON.stringify({ ...file, version: 99 }));
+  await page.locator('.lp-group input[type=file]').setInputFiles(info.outputPath('newer.lamp.json'));
+  await expect(page.getByRole('status').first()).toContainText('newer version');
+
+  // Kept in this browser after a reload, and opened from there.
+  await page.reload();
+  r = await ready(page);
+  await openPanel(page, 'Designs');
+  await expect(page.locator('.lp-designs')).toContainText('Test dome');
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Test dome');
+  await page.getByRole('button', { name: 'Open Test dome' }).click();
+  await ready(page, r);
+  expect(await pieces(page)).toBe(n);
+  await page.getByRole('button', { name: 'Delete Test dome' }).click();
+  await page.getByRole('dialog', { name: 'Delete the saved design?' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(page.locator('.lp-designs')).toContainText('No designs saved in this browser yet.');
 });
 
 test('the piece holder downloads as STL, whole or for a few segments', async ({ page }) => {

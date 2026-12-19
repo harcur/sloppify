@@ -529,6 +529,12 @@ export function createView(canvas) {
       redraw();
     },
     resetPan() { cam.pan = [0, 0, 0]; redraw(); },
+    // Turns the lamp so a place facing n (outward) faces the viewer.
+    turnTo(n) {
+      cam.yaw = Math.atan2(n[0], n[2]);
+      cam.pitch = Math.max(-1.2, Math.min(1.2, Math.asin(Math.max(-1, Math.min(1, n[1])))));
+      redraw();
+    },
     zoom(f) {
       const s = shape ? Math.max(shape.maxR, shape.maxY - shape.minY) : 300;
       cam.dist = Math.max(s * 1.2, Math.min(s * 12, cam.dist * f));

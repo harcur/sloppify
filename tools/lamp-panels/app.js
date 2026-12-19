@@ -21,6 +21,7 @@ import { computeMesh, drift } from './compute.js';
 import { layoutNet, netFromDesign } from './convert.js';
 import { buildJig, segmentsOf, stl, JIG_DEFAULTS } from './jig.js';
 import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints } from './tint.js';
+import { toFile, fromFile, fileName } from './file.js';
 
 extendStrings(strings);
 
@@ -473,7 +474,11 @@ document.addEventListener('pointerdown', (e) => {
 // Panels tab
 const recomputeSetting = () => { save(); requestCompute(); };
 
+// Pieces to check, beside the lamp as it's edited (not the finished-lamp
+// render), so the piece picked shows selected.
+const checks = h('ul', { class: 'lp-checks' });
 const panelsTab = h('div', {},
+  h('h2', { class: 'lp-h2 lp-h2-first' }, T('check')), h('p', { class: 'lp-help' }, T('checkHelp')), checks,
   fieldset(T('layout'),
     h('p', { class: 'lp-help' }, T('layoutHelp')),
     keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300 })),
@@ -492,7 +497,7 @@ const panelsTab = h('div', {},
   keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); })),
   h('div', { class: 'lp-buttons' },
     btn(T('startOver'), async () => {
-      if (await confirmDialog({ title: T('startOverTitle'), body: T('startOverBody'), confirmLabel: T('startOver') })) { select([], true); commit(freshDesign()); }
+      if (await confirmDialog({ title: T('startOverTitle'), body: T('startOverBody'), confirmLabel: T('startOver') })) { select([], true); commit(freshDesign()); setName(''); currentId = null; if (saving) store.remove('current'); renderLocal(); }
     })),
 );
 
@@ -553,7 +558,6 @@ const refRadios = ['inner', 'middle', 'outer'].map((k) => {
   return h('div', { class: 'lp-check' }, input, h('label', { for: id }, T(`ref.${k}`)));
 });
 const totals = h('dl', { class: 'lp-totals' });
-const checks = h('ul', { class: 'lp-checks' });
 const sheet = h('div', { class: 'lp-sheet' });
 const printArea = h('div', { class: 'lp-print', 'aria-hidden': 'true' });
 // The finished lamp: shown while the Pattern panel is open.
@@ -601,7 +605,6 @@ const patternTab = h('div', {},
       keep(numberField(T('fit'), () => settings.glass.fit, (v) => { settings.glass.fit = v; recomputeSetting(); }, { min: 0, max: 5, step: 0.5 }, T('fitHelp')))),
     h('fieldset', { class: 'lp-radios' }, h('legend', {}, T('ref')), refRadios, h('p', { class: 'lp-help' }, T('refHelp')))),
   h('h2', { class: 'lp-h2' }, T('totals')), totals,
-  h('h2', { class: 'lp-h2' }, T('check')), checks,
   h('h2', { class: 'lp-h2' }, T('sheet')),
   h('p', { class: 'lp-help' }, T('sheetHelp')),
   h('div', { class: 'lp-buttons' }, btn(T('download'), () => download(), 'btn btn-primary'), btn(T('print'), () => printPattern())),
@@ -614,8 +617,110 @@ const patternTab = h('div', {},
   jigFields,
 );
 
+// Designs tab: design files, and designs kept in this browser's local
+// storage (on this device only: not uploaded, no account).
+let designName = saving ? String(store.get('name') || '') : '';
+// The browser-saved design the one on screen was opened from or saved as.
+let currentId = saving ? store.get('current') : null;
+const nameInput = h('input', { type: 'text', maxlength: 120, autocomplete: 'off', spellcheck: 'false', placeholder: T('file.untitled') });
+nameInput.value = designName;
+const setName = (v) => { designName = v.trim().slice(0, 120); nameInput.value = designName; if (saving) store.set('name', designName); };
+nameInput.addEventListener('change', () => setName(nameInput.value));
+const fileInput = h('input', { type: 'file', accept: '.json,application/json', hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
+fileInput.addEventListener('change', async () => {
+  const f = fileInput.files[0];
+  fileInput.value = '';
+  if (!f) return;
+  let o = null;
+  try { if (f.size < 20e6) o = JSON.parse(await f.text()); } catch { o = null; }
+  if (openData(o, f.name.replace(/(\.lamp)?\.json$/i, ''))) { currentId = null; if (saving) store.remove('current'); renderLocal(); }
+});
+const designFile = () => toFile(design, settings, N.compactNet, compactTints, designName);
+function saveDesignFile() {
+  saveFile(new Blob([JSON.stringify(designFile())], { type: 'application/json' }), fileName(designName));
+  announce(T('file.saved'));
+}
+function openDesignFile() { fileInput.click(); }
+// A design from a file (or the browser): its lines replace the lamp's, which
+// Undo brings back; its symmetry, glass and holder settings come with it.
+function openData(o, fallback = '') {
+  const r = fromFile(o);
+  if (!r.ok) { announce(T(`file.${r.error}`, { v: r.version })); return false; }
+  const prev = structuredClone(settings);
+  const s = r.settings;
+  Object.assign(settings, cleanSettings({
+    ...settings, ...s,
+    jig: { ...settings.jig, ...(s.jig || {}), show: settings.jig.show },
+    render: { ...settings.render, ...(s.render || {}), on: settings.render.on },
+  }));
+  const d = loadDesign(r.design);
+  if (!d) { Object.assign(settings, prev); announce(T('file.damaged')); return false; }
+  select([], true);
+  jigCache = null;
+  commit(d);
+  for (const el of refRadios) { const i = el.querySelector('input'); i.checked = i.value === settings.glass.ref; }
+  jigNote.refresh();
+  updateRender();
+  setName(r.name || fallback);
+  announce(T('file.opened', { name: designName || T('file.untitled') }));
+  return true;
+}
+const localIndex = () => { const a = saving ? store.get('designs', []) : []; return Array.isArray(a) ? a.filter((d) => d && typeof d.id === 'string' && typeof d.name === 'string') : []; };
+const localList = h('ul', { class: 'lp-designs' });
+const when = (iso) => { const d = new Date(iso); return Number.isNaN(+d) ? '' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); };
+function renderLocal() {
+  const list = localIndex();
+  localList.replaceChildren(...(list.length ? list.map((d) => h('li', { class: d.id === currentId ? 'lp-design is-current' : 'lp-design' },
+    h('span', { class: 'lp-design-name' }, d.name),
+    h('span', { class: 'lp-help lp-design-when' }, d.id === currentId ? T('local.current', { when: when(d.savedAt) }) : when(d.savedAt)),
+    h('span', { class: 'lp-design-actions' },
+      h('button', { type: 'button', class: 'btn', 'aria-label': T('local.openNamed', { name: d.name }), onclick: () => openLocal(d) }, T('local.open')),
+      h('button', { type: 'button', class: 'btn', 'aria-label': T('local.deleteNamed', { name: d.name }), onclick: () => deleteLocal(d) }, T('local.delete'))),
+  )) : [h('li', { class: 'lp-help' }, T('local.none'))]));
+}
+async function saveLocal() {
+  if (!saving) { announce(T('local.off')); return; }
+  const name = designName || T('file.untitled');
+  const list = localIndex(), same = list.find((d) => d.name === name);
+  if (same && same.id !== currentId && !(await confirmDialog({ title: T('local.replaceTitle'), body: T('local.replaceBody', { name }), confirmLabel: T('local.replace') }))) return;
+  const id = same?.id || `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const f = designFile();
+  if (!store.set(`design-${id}`, f)) { announce(T('local.full')); return; }
+  store.set('designs', [{ id, name, savedAt: f.savedAt }, ...list.filter((d) => d.id !== id)]);
+  currentId = id;
+  store.set('current', id);
+  if (!designName) setName(name);
+  renderLocal();
+  announce(T('local.saved', { name }));
+}
+function openLocal(d) {
+  if (openData(store.get(`design-${d.id}`), d.name)) { currentId = d.id; store.set('current', d.id); renderLocal(); }
+}
+async function deleteLocal(d) {
+  if (!(await confirmDialog({ title: T('local.deleteTitle'), body: T('local.deleteBody', { name: d.name }), confirmLabel: T('local.delete') }))) return;
+  store.remove(`design-${d.id}`);
+  store.set('designs', localIndex().filter((x) => x.id !== d.id));
+  if (currentId === d.id) { currentId = null; store.remove('current'); }
+  renderLocal();
+  announce(T('local.deleted', { name: d.name }));
+}
+renderLocal();
+const designsTab = h('div', {},
+  field(T('file.name'), nameInput),
+  fieldset(T('file'),
+    h('p', { class: 'lp-help' }, T('file.help')),
+    h('div', { class: 'lp-buttons' },
+      btn(T('file.save'), saveDesignFile, 'btn btn-primary'),
+      btn(T('file.open'), openDesignFile)),
+    fileInput),
+  fieldset(T('local'),
+    h('p', { class: 'lp-help' }, T(saving ? 'local.help' : 'local.off')),
+    h('div', { class: 'lp-buttons' }, btn(T('local.save'), saveLocal, 'btn btn-primary')),
+    localList),
+);
+
 // Tabs
-const tabs = [['panels', panelsTab], ['shape', shapeTab], ['pattern', patternTab]];
+const tabs = [['panels', panelsTab], ['shape', shapeTab], ['pattern', patternTab], ['designs', designsTab]];
 const tabBtns = tabs.map(([k], i) => h('button', {
   type: 'button', role: 'tab', id: `lp-tab-${k}`, 'aria-controls': `lp-panel-${k}`, class: 'lp-tab',
   'aria-selected': String(i === 0), tabindex: i === 0 ? '0' : '-1',
@@ -652,7 +757,7 @@ tablist.addEventListener('keydown', (e) => {
 });
 
 // Keyboard shortcuts, listed in a dialog (? opens it).
-const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'band', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'pan', 'zoom', 'toggles', 'undo', 'help'];
+const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'band', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'pan', 'zoom', 'toggles', 'undo', 'file', 'help'];
 // On wide screens the page fills the window, so the footer's text and
 // source link are here instead.
 const keysFoot = h('div', { class: 'sheet-foot lp-keys-foot' },
@@ -834,40 +939,70 @@ function redo() {
 
 // Working out panels -------------------------------------------------------
 
-// The mesh and pattern are redone right away, once a frame while anything
-// changes, so what you see follows the pointer. On a big lamp, where that
-// takes long, a drag redoes them only every few frames (the lines being
-// dragged still follow the pointer) and in full when it's dropped, so a
-// slow update never holds the pointer up. The cutting sheet waits until
-// editing pauses.
+// The mesh and pattern are worked out in a Worker, so the page never waits
+// on them: lines being dragged follow the pointer however big the lamp is,
+// and the pieces catch up as fast as they can be worked out (one job at a
+// time, always the latest design). Without Workers, on the page: a drag on
+// a big lamp then redoes them only every few frames, and in full when it's
+// dropped. The cutting sheet waits until editing pauses.
 let rev = 0, computeFrame = 0, computeTimer = 0, sheetTimer = 0, computeCost = 0, computeEnd = 0;
+let worker = null, job = null;
+try {
+  worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = (e) => {
+    const j = job;
+    job = null;
+    if (!j || e.data.id !== j.id) return;
+    if (e.data.error) failed(j.id, e.data.error);
+    else finish(j.id, { net: j.net, verts: e.data.verts, faces: e.data.faces, pattern: e.data.pattern });
+    if (rev !== j.id && !computeFrame) computeFrame = requestAnimationFrame(runCompute);
+  };
+  // A Worker that can't start (or breaks): back to working on the page.
+  worker.onerror = (e) => {
+    e.preventDefault?.();
+    worker = null;
+    job = null;
+    if (!computeFrame) computeFrame = requestAnimationFrame(runCompute);
+  };
+} catch { worker = null; }
 function requestCompute() {
   rev++;
   // Only a result for the current design counts as ready (tests wait on this).
   delete canvas.dataset.ready;
-  if (computeFrame || computeTimer) return;
-  const wait = drag && computeCost > 30 ? computeEnd + Math.max(150, 2 * computeCost) - performance.now() : 0;
+  if (computeFrame || computeTimer || job) return;
+  const wait = !worker && drag && computeCost > 30 ? computeEnd + Math.max(150, 2 * computeCost) - performance.now() : 0;
   if (wait > 0) computeTimer = setTimeout(() => { computeTimer = 0; if (!computeFrame) computeFrame = requestAnimationFrame(runCompute); }, wait);
   else computeFrame = requestAnimationFrame(runCompute);
 }
 function runCompute() {
   computeFrame = 0;
-  const started = performance.now();
+  if (job) return;
   const id = rev;
+  if (worker) {
+    job = { id, net: design.net };
+    worker.postMessage({ id, design: { shape: design.shape, net: design.net, tints: design.tints }, glass: settings.glass });
+    return;
+  }
+  const started = performance.now();
   let r;
   try {
-    const st = { size: settings.size, sym: settings.sym, glass: settings.glass };
-    const mesh = computeMesh(design, st, shape);
+    const mesh = computeMesh(design, {}, shape);
     const pattern = buildPattern(mesh, settings.glass);
     pattern.totals.drift = drift(shape, mesh);
     r = { net: design.net, verts: mesh.verts, faces: mesh.faces, pattern };
   } catch (err) {
-    status.textContent = T('failed', { error: err.message });
-    canvas.dataset.ready = String(id);
+    failed(id, err.message);
     return;
   }
   computeEnd = performance.now();
   computeCost = computeCost ? 0.7 * computeCost + 0.3 * (computeEnd - started) : computeEnd - started;
+  finish(id, r);
+}
+function failed(id, error) {
+  status.textContent = T('failed', { error });
+  if (id === rev) canvas.dataset.ready = String(id);
+}
+function finish(id, r) {
   result = r;
   if (selected >= r.faces.length) selected = -1;
   view.setSelected(selected);
@@ -882,7 +1017,7 @@ function runCompute() {
     renderTotals();
     if (tabs[currentTab][0] === 'pattern') renderSheet();
   }, drag || stroke ? 400 : 0);
-  canvas.dataset.ready = String(id);
+  if (id === rev) canvas.dataset.ready = String(id);
 }
 
 // The 3D view shows either the bare panels or every piece as glass of its
@@ -923,7 +1058,7 @@ function renderTotals() {
   const items = result.pattern.pieces.filter((p) => p.warn.length).slice(0, 60);
   checks.replaceChildren(...(items.length ? items.map((p) => h('li', {}, h('button', {
     type: 'button', class: 'lp-link',
-    onclick: () => pieceOfFace(p.face),
+    onclick: () => showPiece(p),
   }, T('piece', { label: p.label, issues: p.warn.map((w) => T(`warn.${w}`)).join(', ') })))) : [h('li', { class: 'lp-help' }, T('checkNone'))]));
 }
 
@@ -2165,14 +2300,26 @@ function moveDragNow(e) {
     let C;
     if (drag.bend) C = N.bendAt(fit.C, drag.bend.u, d);
     else { C = fit.C.map((p) => p.slice()); C[drag.handle.end] = [fit.C[drag.handle.end][0] + d[0], fit.C[drag.handle.end][1] + d[1]]; }
-    r = moveTo(design.net, N.runTargets(base, run, fit, C));
-  } else r = moveNodes(design.net, drag.ids, drag.start, dth, dt, null, base);
+    const targets = N.runTargets(base, run, fit, C);
+    r = moveTo(design.net, targets);
+    if (r.f < 1) r = fromBase(r, () => moveTo(base, targets));
+  } else {
+    r = moveNodes(design.net, drag.ids, drag.start, dth, dt, null, base);
+    if (r.f < 1) r = fromBase(r, () => moveNodes(base, drag.ids, drag.start, dth, dt, null, base));
+  }
   if (r.f > 0) design = { ...design, net: r.net };
   const blocked = r.f < 1;
   if (blocked !== drag.blocked) { drag.blocked = blocked; if (blocked) announce(T('blocked')); }
   keepSel(design.net, drag.list);
   showSelection();
   requestCompute();
+}
+// A node held up where it stands may still get there straight from where
+// the drag started: the way from where it stopped can run through a place
+// it can't go (round a corner it slid along). Then that, so it never sticks.
+function fromBase(r, again) {
+  const b = again();
+  return b.f >= 1 || (r.f <= 0 && b.f > 0) ? b : r;
 }
 function endDrag() {
   const d = drag;
@@ -2199,6 +2346,15 @@ function cancelDrag() {
   showSelection();
   if (computeTimer) { clearTimeout(computeTimer); computeTimer = 0; }
   requestCompute();
+}
+// A piece from the list to check: selected, and the lamp turned so it
+// faces you. On a phone the options sheet closes to show it.
+function showPiece(p) {
+  pieceOfFace(p.face);
+  if (!result || result.net !== design.net) return;
+  const { c, n } = p.frame || {};
+  if (c && n && !view.facing(c, n)) view.turnTo(n);
+  if (narrow.matches) optSheet.close();
 }
 function pieceOfFace(fi) {
   const F = result?.faces[fi];
@@ -2390,6 +2546,8 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (e.ctrlKey || e.metaKey) {
     if (k === 'z' && !e.shiftKey) undo();
+    else if (k === 's' && !e.shiftKey) saveLocal();
+    else if (k === 'o' && !e.shiftKey) openDesignFile();
     else if ((k === 'z' && e.shiftKey) || k === 'y') redo();
     else if ((e.key === 'Enter' || e.key === ' ') && e.target === canvas) useAtCentre(e.key, true);
     else return;

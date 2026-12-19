@@ -8,7 +8,9 @@ Shape a lamp shade, draw its lead lines, and print the flat glass pieces to cut.
 - `net.js`: the design as lead lines: nodes and lines on the shade, the pieces between them, and every edit (add, stamp, fill, erase, split, curve, move, relax, holes), each returning a new network.
 - `solve.js`: from lead lines to flat glass: each node moves only in or out along the shade so the pieces round it come out as flat as they can.
 - `pattern.js`: lays each piece flat, cuts it back for the gap and the glass thickness, rounds inside corners, groups identical pieces, and draws the SVG pattern.
-- `compute.js`: one full update (solve, then pattern), run on the page every frame something changes.
+- `compute.js`: one full update (solve, then pattern).
+- `worker.js`: runs that update off the page's thread, so editing never waits on it (on the page if Workers can't start).
+- `file.js`: design files (and designs saved in the browser): the format, its version, and what's refused.
 - `convert.js`, `mesh.js`, `edit.js`: the layouts (rows, columns, scattered), worked out from evenly spread points as before lead lines and turned into lines once; the same turns designs saved before lead lines into lines when they're opened. `edit.js` also has the sculpting brush.
 - `tint.js`: glass colours: the palette, and the colour of each piece, kept as points like holes and carried across edits.
 - `render.js`: the finished lamp, drawn with WebGL (see below).
@@ -21,7 +23,7 @@ Shape a lamp shade, draw its lead lines, and print the flat glass pieces to cut.
 
 A design is a network of nodes and straight lines on the shade, in shape coordinates (around, and down the profile from the top opening to the bottom rim). The two rims are lines too. The pieces are the areas the lines enclose; a piece can be marked as a hole (no glass). Pieces only appear or go when lines are added or taken away: moving nodes never changes which pieces there are.
 
-A move goes as far as it can towards where it was asked to go, and stops short where a line would cross another, a corner would get sharper than 30°, an inside corner wider than 200° (235° at a node between just two lines, as along a curve), a line shorter than 3 mm (1 mm next to a node on a smooth run, where the short lines of a drawn curve aren't corners to cut round), or a node closer than 1.5 mm to a line it isn't on (a line or node that is already past a limit may stay there, but not get worse). Dragging (or moving with the arrow keys) a single node on a drawn curve takes the curve's nodes either side along, fading out over about half the piece size, so the curve bends instead of growing a spike. So however you drag, the pieces stay whole, with no overlaps, needle points or corners too tight to cut. Nodes on a rim stay on it; nodes on a mirror line stay on it.
+A move goes as far as it can towards where it was asked to go, and stops short where a line would cross another, a corner would get sharper than 30°, an inside corner wider than 200° (235° at a node between just two lines, as along a curve), a line shorter than 3 mm (1 mm next to a node on a smooth run, where the short lines of a drawn curve aren't corners to cut round), or a node closer than 1.5 mm to a line it isn't on (a line or node that is already past a limit may stay there, but not get worse). Dragging (or moving with the arrow keys) a single node on a drawn curve takes the curve's nodes either side along, fading out over about half the piece size, so the curve bends instead of growing a spike. So however you drag, the pieces stay whole, with no overlaps, needle points or corners too tight to cut. Nodes on a rim stay on it; nodes on a mirror line stay on it. A drag never sticks: when the dragged nodes can't move on from where they stopped, the move is tried again straight from where the drag started, which always works on the way back.
 
 After every edit, a group of lines cut off from the rest (a rim left on its own by the eraser, say) is joined to it by the shortest line that crosses nothing, and its copies: the area between would otherwise be a ring, which can't be a piece, and showed blank. Designs saved with such a blank are mended when they're opened.
 
@@ -43,6 +45,12 @@ The page is an editor, laid out like a drawing app. On desktop the lamp fills th
 - **The base shape** shows faintly over the pieces (O, or in the settings), so the shape being drawn on is always visible, and where flat glass can't follow it.
 
 The view turns with right-drag, Alt-drag or two fingers, moves with a middle-button drag, and zooms with the scroll wheel, as in CAD apps. Home centres it again.
+
+## Designs and files
+
+The Designs panel names the design, saves it as a file (`name.lamp.json`) and opens one, and keeps designs in this browser. A file is JSON: `format` (`sloppify-lamp-panels`), `version` (the file format's version), `name`, `savedAt`, the design (shape, lead lines, colours) and the settings that belong to it (piece size, symmetry, glass, holder, lead line width), not the editor's (tool, brushes, what the view shows). `version` goes up only when a change means older code would read a new file wrongly; older files keep opening, as the design loader upgrades old designs, and a file from a newer version is refused with a message to reload for the latest version rather than half read. Opening a design replaces the lamp's lines, which Undo brings back.
+
+"Saved in this browser" keeps designs in the browser's local storage through the shared store (`designs`, an index, and one `design-<id>` key each, in the same file format), so they're part of the site-wide export, import and reset. It says plainly that they stay on this device and this browser, aren't uploaded anywhere, and go if the browser's data is cleared. Ctrl+S saves in the browser, Ctrl+O opens a file.
 
 ## Colours
 
