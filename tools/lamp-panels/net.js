@@ -881,14 +881,14 @@ export function onMirrorLine(net, k, sym, shape) {
   const e = net.edges[k], a = net.nodes[e.a], b = net.nodes[e.b];
   return nearMirror(a, sym, shape) && nearMirror(b, sym, shape) && mirrorIndex(a, sym) === mirrorIndex(b, sym);
 }
-export function curveLines(net, shape, list, sym = {}, bulge = 0.08, step = 6) {
+export function curveLines(net, shape, list, sym = {}, bulge = 0.08, step = 3) {
   let out = net;
   const jobs = list.filter((k) => net.edges[k] && !(sym.mirror && onMirrorLine(net, k, sym, shape))).map((k) => net.edges[k]).map((e) => [net.nodes[e.a], net.nodes[e.b]]);
   for (const [A, B] of jobs) {
     const m = metric(shape, A), Q = m(B), len = Math.hypot(Q[0], Q[1]);
     if (len < 1e-6) continue;
     const R = Math.max(MIN_RADIUS, shape.radius(A.th, A.t));
-    const pieces = Math.min(32, Math.max(6, Math.round(len / step)));
+    const pieces = Math.min(48, Math.max(8, Math.round(len / step)));
     const pts = [];
     for (let s = 0; s <= pieces; s++) {
       const u = s / pieces, h = 4 * bulge * len * u * (1 - u);

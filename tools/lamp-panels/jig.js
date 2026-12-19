@@ -299,11 +299,14 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       return { pts: pts.map(([x, z]) => [x, lift(Math.min(z, capOf(at(x))))]), x0, x1, zc };
     };
 
-    // At a junction the rib runs on past the node, half its width, so the
-    // ribs meeting there overlap.
+    // At a junction the rib runs on past the node, so the ribs meeting
+    // there overlap: at each height as far as it is wide there, so it
+    // closes the joint but doesn't stick out past the other ribs' sides
+    // (the wall at the bed is thinner than the top), and its end slopes
+    // like its sides, with no overhang.
     const past = (S, k, g) => {
       const away = norm(sub(S.p, st[k].p)), p = add(S.p, mul(away, hw));
-      return { ...S, p, s: S.s + g * hw, sh: S.sh + g * Math.hypot(...horiz(mul(away, hw))), end: true };
+      return { ...S, p, s: S.s + g * hw, sh: S.sh + g * Math.hypot(...horiz(mul(away, hw))), away };
     };
     const ends = [j0 ? [past(st[0], 1, -1)] : [], j1 ? [past(st[st.length - 1], st.length - 2, 1)] : []];
     const stationAt = (s) => {
@@ -378,7 +381,11 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
   function extrude(st, outline) {
     if (st.length < 2) return;
     const O = st.map(outline), n = O[0].length;
-    const R = st.map((S, k) => O[k].map(([x, z]) => { const q = add(S.p, mul(S.h, x * S.miter)); return add(q, mul(d, z - dot(q, d))); }));
+    const R = st.map((S, k) => O[k].map(([x, z]) => {
+      let q = add(S.p, mul(S.h, x * S.miter));
+      if (S.away) q = add(q, mul(S.away, Math.max(0.3, widthAt(O[k], Math.min(...O[k].map((q) => q[1]))) * S.miter) - hw));
+      return add(q, mul(d, z - dot(q, d)));
+    }));
     const list = [];
     for (let k = 0; k + 1 < R.length; k++) for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
@@ -413,6 +420,19 @@ export function segmentsOf(pieces, n) {
     if (d > bestD + 1e-9) { bestD = d; best = off; }
   }
   return ths.map((th) => (th == null ? -1 : Math.floor(((((th - best) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / unit + 1e-9) % n));
+}
+
+// How far out from x = 0 a closed outline (x across, z up) reaches at the
+// height z.
+function widthAt(poly, z) {
+  let w = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ax, az] = poly[j], [bx, bz] = poly[i];
+    if (z < Math.min(az, bz) - 1e-9 || z > Math.max(az, bz) + 1e-9) continue;
+    const t = Math.abs(bz - az) < 1e-9 ? null : (z - az) / (bz - az);
+    w = Math.max(w, ...(t == null ? [Math.abs(ax), Math.abs(bx)] : [Math.abs(ax + t * (bx - ax))]));
+  }
+  return w;
 }
 
 // Whether the point p is inside the polygon, or within r of it.

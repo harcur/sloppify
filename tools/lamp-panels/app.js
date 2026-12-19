@@ -49,11 +49,27 @@ const DEFAULTS = {
   sculpt: { mode: 'raise', radius: 60, strength: 4 },
   erase: { radius: 10 },
   paint: { colour: 'amber' },
-  render: { on: true, foil: 1.6 },
+  render: { on: true, tape: 5.6 },
+  open: {},
   jig: { ...JIG_DEFAULTS, span: 0, show: false },
   fill: { by: 'count', count: 6 },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
 };
+// Copper foil as it's sold, by width (mm, and the inch size on the reel).
+// It wraps round the edge of the glass: what's left after the glass's
+// thickness shows on the two faces, half on each.
+const TAPES = [[4, '5/32'], [4.8, '3/16'], [5.6, '7/32'], [6.4, '1/4'], [9.5, '3/8']];
+// A foil width from the settings; older settings kept how far the foil
+// came onto the face (foil, mm), turned into the nearest width.
+function tapeOf(rs, g) {
+  if (TAPES.some(([w]) => w === rs.tape)) return rs.tape;
+  if (typeof rs.foil === 'number' && Number.isFinite(rs.foil)) {
+    const want = 2 * rs.foil + (typeof g.thickness === 'number' ? g.thickness : 3);
+    return TAPES.reduce((a, [w]) => (Math.abs(w - want) < Math.abs(a - want) ? w : a), TAPES[0][0]);
+  }
+  return 5.6;
+}
+const foilOver = () => Math.max(0, (settings.render.tape - settings.glass.thickness) / 2);
 const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
 function cleanSettings(s) {
   const o = s && typeof s === 'object' ? s : {};
@@ -81,8 +97,10 @@ function cleanSettings(s) {
     paint: { colour: isColour((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
     render: {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
-      foil: num((o.render || {}).foil, 0, 5, DEFAULTS.render.foil),
+      tape: tapeOf(o.render || {}, g),
     },
+    // Which sections of the settings are open.
+    open: Object.fromEntries(Object.entries(o.open && typeof o.open === 'object' ? o.open : {}).filter(([k, v]) => /^[a-z]{1,20}$/.test(k) && typeof v === 'boolean')),
     jig: {
       width: num((o.jig || {}).width, 2, 30, DEFAULTS.jig.width),
       wall: num((o.jig || {}).wall, 0.8, 10, DEFAULTS.jig.wall),
@@ -101,7 +119,9 @@ function cleanSettings(s) {
     glass: {
       thickness: num(g.thickness, 0, 20, DEFAULTS.glass.thickness),
       gap: num(g.gap, 0, 10, DEFAULTS.glass.gap),
-      ref: ['inner', 'middle', 'outer'].includes(g.ref) ? g.ref : DEFAULTS.glass.ref,
+      // The shape is always the inside of the glass (the outside face
+      // follows it, however thick the glass).
+      ref: 'inner',
       round: num(g.round, 0, 20, DEFAULTS.glass.round),
       fit: num(g.fit, 0, 5, DEFAULTS.glass.fit),
     },
@@ -477,26 +497,6 @@ const recomputeSetting = () => { save(); requestCompute(); };
 // Pieces to check, beside the lamp as it's edited (not the finished-lamp
 // render), so the piece picked shows selected.
 const checks = h('ul', { class: 'lp-checks' });
-const panelsTab = h('div', {},
-  h('h2', { class: 'lp-h2 lp-h2-first' }, T('check')), h('p', { class: 'lp-help' }, T('checkHelp')), checks,
-  fieldset(T('layout'),
-    h('p', { class: 'lp-help' }, T('layoutHelp')),
-    keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300 })),
-    h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('layout') },
-      ['rows', 'columns', 'organic'].map((k) => btn(T(`layout.${k}`), () => layOut(k)))),
-    h('p', { class: 'lp-help' }, T('flattenHelp')),
-    h('div', { class: 'lp-buttons' }, btn(T('flattenAll'), () => flattenAll()))),
-  h('div', { class: 'lp-buttons' }, btn(T('relaxAll'), () => { commit({ ...design, net: N.relax(design.net, shape, null, settings.sym) }); announce(T('relaxed')); })),
-  fieldset(T('symmetry'),
-    h('p', { class: 'lp-help' }, T('symmetryHelp')),
-    h('div', { class: 'lp-row' },
-      keep(numberField(T('repeat'), () => settings.sym.n, (v) => { settings.sym.n = Math.round(v); save(); jigNote.refresh(); if (settings.jig.show) updateRender(); }, { min: 1, max: 24 }))),
-    keep(checkField(T('mirror'), () => settings.sym.mirror, (v) => { settings.sym.mirror = v; save(); }))),
-  keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
-  keep(checkField(T('ghost'), () => settings.ghost, (v) => { settings.ghost = v; save(); view.setGhost(v); })),
-  keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); })),
-  h('div', { class: 'lp-buttons' }, btn(T('startOver'), () => startOver())),
-);
 // Back to a plain dome with even pieces (Undo brings the lamp back): on the
 // Panels and the Shape panels.
 async function startOver() {
@@ -539,42 +539,73 @@ const extent = () => {
   const ys = design.shape.pts.map((p) => p[1]);
   return { h: Math.round(Math.max(...ys) - Math.min(...ys)), d: Math.round(2 * shape.maxR / (1 + shape.profile.depth)) };
 };
-const shapeTab = h('div', {},
-  h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('presets') },
-    h('span', { class: 'lp-buttons-label', 'aria-hidden': 'true' }, T('presets')),
-    Object.keys(PRESETS).map((k) => btn(T(`preset.${k}`), () => commit({ ...design, shape: cleanProfile(structuredClone(PRESETS[k])) })))),
-  h('figure', { class: 'lp-profile-wrap' }, profileEditor.el, h('figcaption', { class: 'lp-help' }, T('profileHelp'))),
-  h('div', { class: 'lp-buttons' },
-    btn(T('addPoint'), () => profileEditor.add()),
-    btn(T('removePoint'), () => profileEditor.remove()),
-    btn(T('sculpt.flatten'), () => flattenSculpt())),
-  h('p', { class: 'lp-help' }, T('sculptHelp')),
-  h('div', { class: 'lp-row' },
-    (shapeFields[0] = numberField(T('height'), () => extent().h, (v) => scaleProfile(1, v / Math.max(1, extent().h)), { min: 20, max: 2000 })),
-    (shapeFields[1] = numberField(T('diameter'), () => extent().d, (v) => scaleProfile(v / Math.max(1, extent().d), 1), { min: 30, max: 2000 }))),
-  h('div', { class: 'lp-row' },
-    (shapeFields[2] = numberField(T('lobes'), () => design.shape.lobes, (v) => commit({ ...design, shape: cleanProfile({ ...design.shape, lobes: Math.round(v), depth: design.shape.depth || (v ? 0.06 : 0) }) }), { min: 0, max: 24 })),
-    (shapeFields[3] = numberField(T('lobeDepth'), () => Math.round(design.shape.depth * 100), (v) => commit({ ...design, shape: cleanProfile({ ...design.shape, depth: v / 100 }) }), { min: 0, max: 30 }))),
-  h('p', { class: 'lp-help' }, T('startOverHelp')),
-  h('div', { class: 'lp-buttons' }, btn(T('startOver'), () => startOver())),
+// A section of the settings that opens and closes (remembered), with its
+// heading as the button; and "How it works", folded away, for the longer
+// explanations.
+function section(id, title, open, ...kids) {
+  const el = h('details', { class: 'lp-sec' }, h('summary', { class: 'lp-sec-head' }, h('h2', { class: 'lp-sec-title' }, title)), h('div', { class: 'lp-sec-body' }, ...kids));
+  el.open = settings.open[id] ?? open;
+  el.dataset.section = id;
+  el.addEventListener('toggle', () => { settings.open[id] = el.open; save(); });
+  return el;
+}
+const about = (...keys) => h('details', { class: 'lp-tool-help' }, h('summary', {}, T('howItWorks')), keys.map((k) => h('p', { class: 'lp-help' }, T(k))));
+// The Lamp tab: the shape, the pieces on it and how they repeat.
+const lampTab = h('div', {},
+  section('check', T('check'), true, h('p', { class: 'lp-help' }, T('checkHelp')), checks),
+  section('shape', T('tab.shape'), true,
+    h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('presets') },
+      h('span', { class: 'lp-buttons-label', 'aria-hidden': 'true' }, T('presets')),
+      Object.keys(PRESETS).map((k) => btn(T(`preset.${k}`), () => commit({ ...design, shape: cleanProfile(structuredClone(PRESETS[k])) })))),
+    h('figure', { class: 'lp-profile-wrap' }, profileEditor.el),
+    h('div', { class: 'lp-buttons' },
+      btn(T('addPoint'), () => profileEditor.add()),
+      btn(T('removePoint'), () => profileEditor.remove()),
+      btn(T('sculpt.flatten'), () => flattenSculpt())),
+    h('div', { class: 'lp-row' },
+      (shapeFields[0] = numberField(T('height'), () => extent().h, (v) => scaleProfile(1, v / Math.max(1, extent().h)), { min: 20, max: 2000 })),
+      (shapeFields[1] = numberField(T('diameter'), () => extent().d, (v) => scaleProfile(v / Math.max(1, extent().d), 1), { min: 30, max: 2000 }))),
+    h('div', { class: 'lp-row' },
+      (shapeFields[2] = numberField(T('lobes'), () => design.shape.lobes, (v) => commit({ ...design, shape: cleanProfile({ ...design.shape, lobes: Math.round(v), depth: design.shape.depth || (v ? 0.06 : 0) }) }), { min: 0, max: 24 })),
+      (shapeFields[3] = numberField(T('lobeDepth'), () => Math.round(design.shape.depth * 100), (v) => commit({ ...design, shape: cleanProfile({ ...design.shape, depth: v / 100 }) }), { min: 0, max: 30 }))),
+    about('profileHelp', 'sculptHelp')),
+  section('layout', T('layout'), true,
+    keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300 })),
+    h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('layout') },
+      ['rows', 'columns', 'organic'].map((k) => btn(T(`layout.${k}`), () => layOut(k)))),
+    h('div', { class: 'lp-buttons' },
+      btn(T('flattenAll'), () => flattenAll()),
+      btn(T('relaxAll'), () => { commit({ ...design, net: N.relax(design.net, shape, null, settings.sym) }); announce(T('relaxed')); })),
+    about('layoutHelp', 'flattenHelp')),
+  section('symmetry', T('symmetry'), false,
+    h('div', { class: 'lp-row' },
+      keep(numberField(T('repeat'), () => settings.sym.n, (v) => { settings.sym.n = Math.round(v); save(); jigNote.refresh(); if (settings.jig.show) updateRender(); }, { min: 1, max: 24 }))),
+    keep(checkField(T('mirror'), () => settings.sym.mirror, (v) => { settings.sym.mirror = v; save(); })),
+    about('symmetryHelp')),
+  section('show', T('show'), false,
+    keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
+    keep(checkField(T('ghost'), () => settings.ghost, (v) => { settings.ghost = v; save(); view.setGhost(v); })),
+    keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); }))),
+  h('div', { class: 'lp-buttons lp-start-over' }, btn(T('startOver'), () => startOver())),
 );
 
 // Pattern tab
-const refName = uid('ref');
-const refRadios = ['inner', 'middle', 'outer'].map((k) => {
-  const id = uid('r');
-  const input = h('input', { type: 'radio', name: refName, id, value: k });
-  input.checked = settings.glass.ref === k;
-  input.addEventListener('change', () => { if (input.checked) { settings.glass.ref = k; recomputeSetting(); } });
-  return h('div', { class: 'lp-check' }, input, h('label', { for: id }, T(`ref.${k}`)));
-});
 const totals = h('dl', { class: 'lp-totals' });
 const sheet = h('div', { class: 'lp-sheet' });
 const printArea = h('div', { class: 'lp-print', 'aria-hidden': 'true' });
 // The finished lamp: shown while the Pattern panel is open.
+// Foil width: a drop-down of the widths sold. How far it comes onto each
+// face follows from it and the glass's thickness, and shows under it.
+const tapeSelect = h('select', {}, TAPES.map(([w, inch]) => h('option', { value: String(w) }, T('render.tapeOption', { inch, mm: fmt(w, 1) }))));
+tapeSelect.addEventListener('change', () => { settings.render.tape = Number(tapeSelect.value); save(); showMesh(); tapeField.refresh(); });
+const tapeNote = h('p', { class: 'lp-help', id: uid('tape') });
+tapeSelect.setAttribute('aria-describedby', tapeNote.id);
+const tapeField = keep(h('div', {}, field(T('render.tape'), tapeSelect), tapeNote));
+tapeField.refresh = () => { tapeSelect.value = String(settings.render.tape); tapeNote.textContent = T('render.tapeHelp', { v: fmt(foilOver(), 1) }); };
+tapeField.refresh();
 const renderFields = [
   keep(checkField(T('render.on'), () => settings.render.on, (v) => { settings.render.on = v; save(); updateRender(); refreshFields(); })),
-  keep(numberField(T('render.foil'), () => settings.render.foil, (v) => { settings.render.foil = v; save(); showMesh(); }, { min: 0, max: 5, step: 0.1 }, T('render.foilHelp'))),
+  tapeField,
 ];
 // The piece holder: a 3D printed jig the glass sits on while it's tacked.
 const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; updateRender(); jigNote.refresh(); };
@@ -607,25 +638,23 @@ const jigFields = h('div', {},
 );
 const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
 const patternTab = h('div', {},
-  fieldset(T('render'), h('p', { class: 'lp-help' }, T('render.help')), ...renderFields, renderNote),
-  fieldset(T('glass'),
+  section('glass', T('glass'), true,
     h('div', { class: 'lp-row' },
-      keep(numberField(T('thickness'), () => settings.glass.thickness, (v) => { settings.glass.thickness = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.1 })),
-      keep(numberField(T('gap'), () => settings.glass.gap, (v) => { settings.glass.gap = v; recomputeSetting(); }, { min: 0, max: 10, step: 0.1 }, T('gapHelp'))),
-      keep(numberField(T('round'), () => settings.glass.round, (v) => { settings.glass.round = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.5 }, T('roundHelp'))),
-      keep(numberField(T('fit'), () => settings.glass.fit, (v) => { settings.glass.fit = v; recomputeSetting(); }, { min: 0, max: 5, step: 0.5 }, T('fitHelp')))),
-    h('fieldset', { class: 'lp-radios' }, h('legend', {}, T('ref')), refRadios, h('p', { class: 'lp-help' }, T('refHelp')))),
-  h('h2', { class: 'lp-h2' }, T('totals')), totals,
-  h('h2', { class: 'lp-h2' }, T('sheet')),
-  h('p', { class: 'lp-help' }, T('sheetHelp')),
-  h('div', { class: 'lp-buttons' }, btn(T('download'), () => download(), 'btn btn-primary'), btn(T('print'), () => printPattern())),
-  sheet,
-  h('h2', { class: 'lp-h2' }, T('outlines')),
-  h('p', { class: 'lp-help' }, T('outlinesHelp')),
-  h('div', { class: 'lp-buttons' }, btn(T('outlines.download'), () => downloadOutlines()), btn(T('outlines.open'), () => openInSvgPanels())),
-  h('h2', { class: 'lp-h2' }, T('jig')),
-  h('p', { class: 'lp-help' }, T('jig.help')),
-  jigFields,
+      keep(numberField(T('thickness'), () => settings.glass.thickness, (v) => { settings.glass.thickness = v; recomputeSetting(); tapeField.refresh(); }, { min: 0, max: 20, step: 0.1 })),
+      keep(numberField(T('gap'), () => settings.glass.gap, (v) => { settings.glass.gap = v; recomputeSetting(); }, { min: 0, max: 10, step: 0.1 })),
+      keep(numberField(T('round'), () => settings.glass.round, (v) => { settings.glass.round = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.5 })),
+      keep(numberField(T('fit'), () => settings.glass.fit, (v) => { settings.glass.fit = v; recomputeSetting(); }, { min: 0, max: 5, step: 0.5 }))),
+    about('refHelp', 'gapHelp', 'roundHelp', 'fitHelp')),
+  section('render', T('render'), true, ...renderFields, renderNote, about('render.help')),
+  section('sheet', T('sheet'), true,
+    totals,
+    h('div', { class: 'lp-buttons' }, btn(T('download'), () => download(), 'btn btn-primary'), btn(T('print'), () => printPattern())),
+    sheet,
+    about('sheetHelp')),
+  section('outlines', T('outlines'), false,
+    h('div', { class: 'lp-buttons' }, btn(T('outlines.download'), () => downloadOutlines()), btn(T('outlines.open'), () => openInSvgPanels())),
+    about('outlinesHelp')),
+  section('jig', T('jig'), false, jigFields, about('jig.help')),
 );
 
 // Designs tab: design files, and designs kept in this browser's local
@@ -669,7 +698,6 @@ function openData(o, fallback = '') {
   select([], true);
   jigCache = null;
   commit(d);
-  for (const el of refRadios) { const i = el.querySelector('input'); i.checked = i.value === settings.glass.ref; }
   jigNote.refresh();
   updateRender();
   setName(r.name || fallback);
@@ -731,7 +759,7 @@ const designsTab = h('div', {},
 );
 
 // Tabs
-const tabs = [['panels', panelsTab], ['shape', shapeTab], ['pattern', patternTab], ['designs', designsTab]];
+const tabs = [['lamp', lampTab], ['pattern', patternTab], ['designs', designsTab]];
 const tabBtns = tabs.map(([k], i) => h('button', {
   type: 'button', role: 'tab', id: `lp-tab-${k}`, 'aria-controls': `lp-panel-${k}`, class: 'lp-tab',
   'aria-selected': String(i === 0), tabindex: i === 0 ? '0' : '-1',
@@ -814,7 +842,7 @@ function togglePanel(i, refocus = false, focus = true) {
   boxBtns.forEach((b, k) => b.setAttribute('aria-expanded', String(open && k === currentTab)));
   updateRender();
   // The box's own tabs are hidden here (the top bar has them): focus goes to its panel.
-  if (open && focus) tabPanels[currentTab].focus();
+  if (open && focus) { panelBox.scrollTop = 0; tabPanels[currentTab].focus({ preventScroll: true }); }
   else if (refocus) boxBtns[currentTab].focus();
   setInsets();
 }
@@ -1047,7 +1075,7 @@ function showMesh() {
       return { lo: at(lo), hi: at(hi) };
     });
   }
-  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass, foil: settings.render.foil } });
+  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass, foil: foilOver() } });
   if (settings.jig.show) updateRender();
 }
 
@@ -1925,7 +1953,7 @@ function stepFrom(th, t, move) {
 let drawPts = [];
 let drawHover = null;
 let pen = null;
-const drawStep = () => Math.max(4, settings.size * 0.1);
+const drawStep = () => Math.max(2, settings.size * 0.05);
 // The points of the line from a to b: a cubic through their handles, in
 // short straight steps, or just the two ends.
 function penSegment(a, b, last) {

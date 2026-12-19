@@ -22,7 +22,7 @@ async function ready(page, previous) {
 }
 // Phones keep the settings in the options sheet, behind tabs; wider screens
 // open them in a floating box from the top bar.
-async function openPanel(page, name = 'Panels') {
+async function openPanel(page, name = 'Lamp') {
   const more = page.getByRole('button', { name: 'Options' });
   if (await more.isVisible()) {
     const sheet = page.getByRole('dialog', { name: 'Options' });
@@ -32,9 +32,15 @@ async function openPanel(page, name = 'Panels') {
   }
   const btn = page.getByRole('button', { name, exact: true });
   if (await btn.getAttribute('aria-expanded') !== 'true') await btn.click();
-  await expect(page.getByRole('region', { name })).toBeVisible();
+  await expect(page.getByRole('region', { name, exact: true })).toBeVisible();
 }
-const openOptions = (page) => openPanel(page, 'Panels');
+const openOptions = (page) => openPanel(page, 'Lamp');
+// The tabs' sections fold; some start folded.
+async function openSection(page, id) {
+  const sec = page.locator(`details[data-section="${id}"]`);
+  if (!(await sec.evaluate((el) => el.open))) await sec.locator(':scope > summary').click();
+  await expect(sec).toHaveAttribute('open', '');
+}
 // A point on the lamp, as fractions across and down a box round it: the
 // lamp is sized by the view's height, and on wide screens the view is
 // wider than the lamp.
@@ -106,7 +112,7 @@ test('the design is kept across reloads', async ({ page }) => {
 test('changing the shape recomputes the panels', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   const first = await ready(page);
-  await openPanel(page, 'Shape');
+  await openPanel(page, 'Lamp');
   await expect(page.getByRole('button', { name: 'Drum' })).toBeVisible();
   await page.getByRole('button', { name: 'Drum' }).click();
   await ready(page, first);
@@ -134,22 +140,24 @@ test('tabs work with the arrow keys', async ({ page, isMobile }) => {
   test.skip(!isMobile, 'phones only: wider screens open each from the top bar');
   await page.goto('./tools/lamp-panels/');
   await openOptions(page);
-  await page.getByRole('tab', { name: 'Panels' }).focus();
+  await page.getByRole('tab', { name: 'Lamp' }).focus();
   await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('tab', { name: 'Shape' })).toBeFocused();
-  await expect(page.getByRole('tab', { name: 'Shape' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tab', { name: 'Pattern' })).toBeFocused();
+  await expect(page.getByRole('tab', { name: 'Pattern' })).toHaveAttribute('aria-selected', 'true');
 });
 
 test('the glass thickness view can be switched off and is remembered', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);
   await openOptions(page);
+  await openSection(page, 'show');
   const box = page.getByRole('checkbox', { name: 'Show the glass thickness and the gaps' });
   await expect(box).toBeChecked();
   await box.uncheck();
   await page.reload();
   await ready(page);
   await openOptions(page);
+  // (The section stays open, as it was left.)
   await expect(page.getByRole('checkbox', { name: 'Show the glass thickness and the gaps' })).not.toBeChecked();
 });
 
@@ -211,7 +219,7 @@ test('dragging moves the lines but keeps every piece', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
   // Stretched pieces may come out not quite flat, but never with needle
   // points or inside corners too tight to cut.
-  await openPanel(page, 'Panels');
+  await openPanel(page, 'Lamp');
   await expect(page.locator('.lp-checks')).not.toContainText(/sharp|too tight/);
 });
 
@@ -689,13 +697,13 @@ test('designs save as files and in this browser, and open again', async ({ page 
   await expect(page.locator('.lp-designs')).toContainText('No designs saved in this browser yet.');
 });
 
-test('Start over is on the Shape panel too, and Undo brings the lamp back', async ({ page }) => {
+test('Start over is on the Lamp panel too, and Undo brings the lamp back', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   let r = await ready(page);
-  await openPanel(page, 'Shape');
+  await openPanel(page, 'Lamp');
   await page.getByRole('button', { name: 'Tulip' }).click();
   r = await ready(page, r);
-  await page.getByRole('region', { name: 'Shape' }).or(page.getByRole('tabpanel', { name: 'Shape' })).getByRole('button', { name: 'Start over' }).click();
+  await page.getByRole('region', { name: 'Lamp', exact: true }).or(page.getByRole('tabpanel', { name: 'Lamp' })).getByRole('button', { name: 'Start over' }).click();
   await page.getByRole('dialog', { name: 'Start over?' }).getByRole('button', { name: 'Start over' }).click();
   r = await ready(page, r);
   await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
@@ -705,6 +713,9 @@ test('the piece holder downloads as STL, whole or for a few segments', async ({ 
   await page.goto('./tools/lamp-panels/');
   await ready(page);
   await openPanel(page, 'Pattern');
+  // Folded at first: most people don't print one.
+  await expect(page.getByRole('button', { name: 'Download the holder (STL)' })).toBeHidden();
+  await openSection(page, 'jig');
   const stlOf = async (name) => {
     const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name, exact: true }).click()]);
     const bytes = readFileSync(await d.path());
@@ -739,6 +750,7 @@ test('the outlines open in svg panels, handed over in the link, with their colou
   await page.keyboard.press('Enter');
   await ready(page, ready0);
   await openPanel(page, 'Pattern');
+  await openSection(page, 'outlines');
   const [other] = await Promise.all([context.waitForEvent('page'), page.getByRole('button', { name: 'Open in svg panels' }).click()]);
   await expect(other.getByText(`${n} panels found in the drawing from the link.`)).toBeVisible({ timeout: 20000 });
   await expect(other.getByText('In 1 colour.')).toBeVisible({ timeout: 20000 });
@@ -752,11 +764,11 @@ for (const scheme of ['light', 'dark']) {
     await page.goto('./tools/lamp-panels/');
     await ready(page);
     await expectAccessible(page, `lamp panels, ${scheme}, editor`);
-    await openPanel(page, 'Panels');
-    await expectAccessible(page, `lamp panels, ${scheme}, panels tab`);
-    await openPanel(page, 'Shape');
-    await expectAccessible(page, `lamp panels, ${scheme}, shape tab`);
+    await openPanel(page, 'Lamp');
+    for (const id of ['symmetry', 'show']) await openSection(page, id);
+    await expectAccessible(page, `lamp panels, ${scheme}, lamp tab`);
     await openPanel(page, 'Pattern');
+    for (const id of ['outlines', 'jig']) await openSection(page, id);
     await expect(page.getByRole('img', { name: 'Cutting pattern' })).toBeVisible();
     await expectAccessible(page, `lamp panels, ${scheme}, pattern tab`);
   });
