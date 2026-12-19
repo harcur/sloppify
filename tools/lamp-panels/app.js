@@ -495,11 +495,20 @@ const panelsTab = h('div', {},
   keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
   keep(checkField(T('ghost'), () => settings.ghost, (v) => { settings.ghost = v; save(); view.setGhost(v); })),
   keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); })),
-  h('div', { class: 'lp-buttons' },
-    btn(T('startOver'), async () => {
-      if (await confirmDialog({ title: T('startOverTitle'), body: T('startOverBody'), confirmLabel: T('startOver') })) { select([], true); commit(freshDesign()); setName(''); currentId = null; if (saving) store.remove('current'); renderLocal(); }
-    })),
+  h('div', { class: 'lp-buttons' }, btn(T('startOver'), () => startOver())),
 );
+// Back to a plain dome with even pieces (Undo brings the lamp back): on the
+// Panels and the Shape panels.
+async function startOver() {
+  if (!(await confirmDialog({ title: T('startOverTitle'), body: T('startOverBody'), confirmLabel: T('startOver') }))) return;
+  select([], true);
+  commit(freshDesign());
+  setName('');
+  currentId = null;
+  if (saving) store.remove('current');
+  renderLocal();
+  announce(T('startedOver'));
+}
 
 // Shape tab
 let shapeBase = null;
@@ -546,6 +555,8 @@ const shapeTab = h('div', {},
   h('div', { class: 'lp-row' },
     (shapeFields[2] = numberField(T('lobes'), () => design.shape.lobes, (v) => commit({ ...design, shape: cleanProfile({ ...design.shape, lobes: Math.round(v), depth: design.shape.depth || (v ? 0.06 : 0) }) }), { min: 0, max: 24 })),
     (shapeFields[3] = numberField(T('lobeDepth'), () => Math.round(design.shape.depth * 100), (v) => commit({ ...design, shape: cleanProfile({ ...design.shape, depth: v / 100 }) }), { min: 0, max: 30 }))),
+  h('p', { class: 'lp-help' }, T('startOverHelp')),
+  h('div', { class: 'lp-buttons' }, btn(T('startOver'), () => startOver())),
 );
 
 // Pattern tab
@@ -1733,7 +1744,7 @@ function curveSel(dir) {
   if (isCurve(run)) {
     const net = design.net, fit = N.fitRun(net, shape, run), C = fit.C;
     const ch = [C[3][0] - C[0][0], C[3][1] - C[0][1]], len = Math.hypot(...ch) || 1;
-    const by = 0.15 * len * dir, d = [(ch[1] / len) * by, (-ch[0] / len) * by];
+    const by = 0.08 * len * dir, d = [(ch[1] / len) * by, (-ch[0] / len) * by];
     const r = moveTo(net, N.runTargets(net, run, fit, N.bendAt(C, 0.5, d)));
     if (r.f === 0) { announce(T('blocked')); return; }
     commit({ ...design, net: r.net });
@@ -1743,8 +1754,12 @@ function curveSel(dir) {
     return;
   }
   const net = design.net, ends = lines.map((r) => { const e = net.edges[r.i]; return [net.nodes[e.a], net.nodes[e.b]]; });
-  const next = N.curveLines(net, shape, lines.map((r) => r.i), settings.sym, 0.15 * dir);
-  if (next === net) return;
+  const next = N.curveLines(net, shape, lines.map((r) => r.i), settings.sym, 0.08 * dir);
+  if (next === net) {
+    const mirror = settings.sym.mirror && lines.every((r) => N.onMirrorLine(net, r.i, settings.sym, shape));
+    announce(T(mirror ? 'curveMirror' : 'curveNo'));
+    return;
+  }
   commit({ ...design, net: next });
   // The new curves stay selected, to bend further.
   const R = N.runs(next), picked = [];

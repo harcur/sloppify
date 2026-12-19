@@ -272,12 +272,12 @@ test('a piece can be filled with a number of smaller pieces', async ({ page }) =
   const first = await ready(page);
   const n = await pieces(page);
   await page.keyboard.press('f');
-  await expect(page.getByRole('button', { name: 'Fill a piece (F)' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Subdivide a piece (F)' })).toHaveAttribute('aria-pressed', 'true');
   // 6 by default; [ three times makes it 3.
   await page.keyboard.press('[');
   await page.keyboard.press('[');
   await page.keyboard.press('[');
-  await expect(page.getByRole('status').first()).toHaveText('Fill with 3 pieces');
+  await expect(page.getByRole('status').first()).toHaveText('Subdivide into 3 pieces');
   const box = await lampBox(page);
   await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
   await ready(page, first);
@@ -687,6 +687,18 @@ test('designs save as files and in this browser, and open again', async ({ page 
   await page.getByRole('button', { name: 'Delete Test dome' }).click();
   await page.getByRole('dialog', { name: 'Delete the saved design?' }).getByRole('button', { name: 'Delete' }).click();
   await expect(page.locator('.lp-designs')).toContainText('No designs saved in this browser yet.');
+});
+
+test('Start over is on the Shape panel too, and Undo brings the lamp back', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  await openPanel(page, 'Shape');
+  await page.getByRole('button', { name: 'Tulip' }).click();
+  r = await ready(page, r);
+  await page.getByRole('region', { name: 'Shape' }).or(page.getByRole('tabpanel', { name: 'Shape' })).getByRole('button', { name: 'Start over' }).click();
+  await page.getByRole('dialog', { name: 'Start over?' }).getByRole('button', { name: 'Start over' }).click();
+  r = await ready(page, r);
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
 });
 
 test('the piece holder downloads as STL, whole or for a few segments', async ({ page }) => {

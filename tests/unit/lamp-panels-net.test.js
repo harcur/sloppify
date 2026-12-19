@@ -181,6 +181,35 @@ test('a node held up can always go straight back to where the drag started', () 
   assert.equal(crossings(far.net, shape), 0);
 });
 
+test('a shape that narrows fast (an egg) has every piece, and pieces add up to the shade', () => {
+  for (const pts of [[[40, 260], [120, 230], [165, 150], [150, 70], [100, 20], [50, 0]], PRESETS.tulip.pts, PRESETS.dome.pts]) {
+    const profile = cleanProfile({ pts }), shape = buildShape(profile);
+    const net = layoutNet(shape, profile, 'rows', opts);
+    // Every node off the rims is a corner of some piece.
+    const F = N.faces(net, shape), used = new Set(F.flatMap((f) => f.v));
+    const lost = net.nodes.filter((q, i) => q.rim < 0 && !used.has(i)).length;
+    assert.equal(lost, 0, `${lost} nodes with no piece`);
+    let surface = 0;
+    for (let i = 0; i < 4000; i++) surface += shape.rAt((i + 0.5) / 4000) * 2 * Math.PI * (shape.L / 4000);
+    const area = F.reduce((a, f) => a + f.area, 0);
+    assert.ok(Math.abs(area - surface) / surface < 0.002, `pieces ${area.toFixed(0)} mm², shade ${surface.toFixed(0)}`);
+    assert.ok(F.every((f) => f.area > 0));
+  }
+});
+
+test('curving a line never adds or takes away pieces; a line on a mirror line stays straight', () => {
+  const { shape, net } = start();
+  const n0 = pieces(net, shape);
+  let onMirror = 0, curved = 0;
+  net.edges.forEach((e, k) => {
+    if (net.nodes[e.a].rim >= 0 && net.nodes[e.b].rim >= 0) return;
+    const next = N.curveLines(net, shape, [k], SYM);
+    assert.equal(pieces(next, shape), n0, `line ${k}`);
+    if (N.onMirrorLine(net, k, SYM, shape)) { onMirror++; assert.equal(next, net, `line ${k} on a mirror line`); } else if (next !== net) curved++;
+  });
+  assert.ok(onMirror > 0 && curved > 0, `${onMirror} on mirror lines, ${curved} curved`);
+});
+
 test('a line drawn across pieces splits them, copies and all; a loose one is dropped', () => {
   const { shape, net } = start();
   const n0 = pieces(net, shape);
