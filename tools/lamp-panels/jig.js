@@ -34,11 +34,12 @@ export const JIG_DEFAULTS = { width: 6, depth: 10, clear: 9, gap: 3, ridge: true
  * glass: { thickness, gap, ref }; opts: { width, depth, clear, gap, ridge }
  * (rib width, and how far it stands out from the glass; the radius kept
  * clear round each node, and the air gap there; the locating ridge);
- * parts: how many slices round the axis, part: which (0 based) to keep, or
- * -1 for all. Returns triangles [[a, b, c], ...], each counter-clockwise
- * seen from outside its solid.
+ * hold: the faces (indices) whose pieces the holder holds, every edge of
+ * each, and the bosses round them; or null for the whole lamp. Returns
+ * triangles [[a, b, c], ...], each counter-clockwise seen from outside its
+ * solid.
  */
-export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
+export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
   const o = { ...JIG_DEFAULTS, ...opts };
   const V = mesh.verts, X = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
   const [, hi] = glassFaces(glass), t = glass.thickness || 0.5, hw = o.width / 2;
@@ -53,11 +54,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
     for (const [a, b, c] of list) v += dot(a, cross(b, c));
     for (const T of list) tris.push(v < 0 ? [T[0], T[2], T[1]] : T);
   };
-  const slice = (p) => {
-    const a = (((Math.atan2(p[2], p[0]) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / ((2 * Math.PI) / parts);
-    return Math.floor(a + 1e-6) % parts;
-  };
-  const keep = (p) => part < 0 || parts <= 1 || slice(p) === part;
+  const held = (fi) => !hold || hold.has(fi);
   // The outside face of a piece as a plane, and a plane's height over the
   // point p, measured along m.
   const plane = (f, inset) => ({ n: f.n, k: dot(f.n, f.c) + hi, inset });
@@ -65,7 +62,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
 
   // Lines: their ends and the pieces either side; and round each node, its
   // lines, pieces and normal.
-  const seams = new Map(), lines = new Map(), around = new Map(), vn = new Map();
+  const seams = new Map(), lines = new Map(), around = new Map(), vn = new Map(), touch = new Map();
   mesh.faces.forEach((f, fi) => f.v.forEach((a, k) => {
     const b = f.v[(k + 1) % f.v.length], key = a < b ? `${a},${b}` : `${b},${a}`;
     if (!seams.has(key)) {
@@ -73,9 +70,10 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
       seams.set(key, s);
       for (const v of [a, b]) { if (!lines.has(v)) lines.set(v, []); lines.get(v).push(s); }
     }
-    seams.get(key).side.push({ f, inset: pieces[fi]?.insets?.[k] ?? (glass.gap || 0) / 2 });
+    seams.get(key).side.push({ f, fi, inset: pieces[fi]?.insets?.[k] ?? (glass.gap || 0) / 2 });
     if (!around.has(a)) around.set(a, []);
     around.get(a).push(plane(f, 0));
+    if (held(fi)) touch.set(a, true);
     vn.set(a, add(vn.get(a) || [0, 0, 0], f.n));
   }));
   const junction = (v) => (lines.get(v)?.length || 0) >= 3;
@@ -116,7 +114,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
       return { A, d, len, m, side, L: pick(-1), R: pick(1) };
     });
     const total = seg.reduce((q, g) => q + g.len, 0);
-    if (total < 1e-6 || !keep(P[Math.floor(P.length / 2)])) continue;
+    if (total < 1e-6 || !ch.segs.some((S) => S.side.some((x) => held(x.fi)))) continue;
     const two = seg.every((g) => g.L && g.R);
     const gapMin = two ? Math.min(...seg.map((g) => g.L.inset + g.R.inset)) : 0;
     const rw = o.ridge && gapMin > 0.5 ? Math.min(0.8 * gapMin, hw) / 2 : 0, rh = Math.min(0.6 * t, 2);
@@ -191,8 +189,12 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
   // A boss at every junction, joining the ribs that meet there: a disc as
   // thick as the ribs' base, an air gap clear of the glass.
   for (const [v, nsum] of vn) {
-    if (!junction(v) || !keep(X(v))) continue;
-    const m = norm(nsum), u = norm(cross(m, Math.abs(m[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(m, u), K = 16, r = hw * 1.5, c = X(v);
+    if (!junction(v) || !touch.has(v)) continue;
+    // The ring is turned by the way round the axis, so it turns with the
+    // lamp: a holder for some segments, turned one, fits the next ones.
+    const c = X(v), m = norm(nsum), round = [-c[2], 0, c[0]], rl = Math.hypot(...round);
+    const ref = Math.abs(m[1]) < 0.9 ? [0, 1, 0] : rl > 1e-6 ? mul(round, 1 / rl) : [1, 0, 0];
+    const u = norm(cross(m, ref)), w = cross(m, u), K = 16, r = hw * 1.5;
     const ring = Array.from({ length: K }, (_, k) => add(c, add(mul(u, r * Math.cos((k / K) * 2 * Math.PI)), mul(w, r * Math.sin((k / K) * 2 * Math.PI)))));
     const planes = around.get(v) || [];
     // Clear of the glass at the node (each piece's plane there; a steep
@@ -209,6 +211,28 @@ export function buildJig(mesh, pieces, glass, opts = {}, parts = 1, part = -1) {
     solid(list);
   }
   return tris;
+}
+
+/**
+ * Which of the lamp's n repeats (segments) each piece lies in, by the angle
+ * round the axis of its middle: 0 to n - 1, or -1 for a piece on the axis
+ * (a cap), which is in none. The segments start where the pieces' middles
+ * keep furthest from their bounds, so a piece on a mirror line falls
+ * cleanly into one. A turn of one segment takes segment k to k + 1, so a
+ * holder for segments 0..k-1 fits every k in a row round the lamp.
+ */
+export function segmentsOf(pieces, n) {
+  const unit = (2 * Math.PI) / Math.max(1, n);
+  const ths = pieces.map((p) => (Math.hypot(p.frame.c[0], p.frame.c[2]) < 1 ? null : p.th));
+  const pos = (th, off) => ((((th - off) % unit) + unit) % unit) / unit;
+  let best = 0, bestD = -1;
+  for (let j = 0; j < 16; j++) {
+    const off = (j / 16) * unit;
+    let d = Infinity;
+    for (const th of ths) if (th != null) { const x = pos(th, off); d = Math.min(d, x, 1 - x); }
+    if (d > bestD + 1e-9) { bestD = d; best = off; }
+  }
+  return ths.map((th) => (th == null ? -1 : Math.floor(((((th - best) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / unit + 1e-9) % n));
 }
 
 /**

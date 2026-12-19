@@ -13,7 +13,7 @@ import { computeMesh } from '../../tools/lamp-panels/compute.js';
 import { buildPattern, piecesSVG } from '../../tools/lamp-panels/pattern.js';
 import { PALETTE, setTint, tintFaces, carryTints, cleanTints, compactTints, hexOf } from '../../tools/lamp-panels/tint.js';
 import { triangulate, buildScene } from '../../tools/lamp-panels/render.js';
-import { buildJig, stl } from '../../tools/lamp-panels/jig.js';
+import { buildJig, segmentsOf, stl } from '../../tools/lamp-panels/jig.js';
 import { encodeHandoff, decodeHandoff } from '../../shared/handoff.js';
 
 const SYM = { n: 6, mirror: true };
@@ -106,7 +106,7 @@ test('the render scene has glass and lead lines, all finite, and the jig when as
   assert.deepEqual(kindsOf(buildScene(mesh, pattern.pieces, GLASS, jig)), [0, 3]);
 });
 
-test('the piece holder is closed, keeps clear of the nodes, and its parts make the whole', () => {
+test('the piece holder is closed, keeps clear of the nodes, and holding every segment holds the whole', () => {
   const mesh = computeMesh({ shape: profile, net }, {}, shape);
   const pattern = buildPattern(mesh, GLASS);
   const opts = { width: 6, depth: 14, clear: 9, gap: 4, ridge: true };
@@ -139,10 +139,9 @@ test('the piece holder is closed, keeps clear of the nodes, and its parts make t
     }
   }
   assert.ok(checked > 0);
-  // Slices round the axis: together, the whole.
-  const parts = [0, 1, 2].map((k) => buildJig(mesh, pattern.pieces, GLASS, opts, 3, k).length);
-  assert.equal(parts.reduce((a, b) => a + b), tris.length);
-  assert.ok(parts.every((n) => n > 0));
+  // Every segment held is the whole holder.
+  const all = new Set(pattern.pieces.map((p, i) => i));
+  assert.equal(buildJig(mesh, pattern.pieces, GLASS, opts, all).length, tris.length);
   const bytes = stl(tris);
   assert.equal(bytes.length, 84 + 50 * tris.length);
   assert.equal(new DataView(bytes.buffer).getUint32(80, true), tris.length);
@@ -158,4 +157,31 @@ test('a file handed over in the link comes back the same, and a bad link gives n
   assert.equal(await decodeHandoff(hash, 'svg', 100), null, 'too large');
   assert.equal(await decodeHandoff('#svg=d.AAAA', 'svg'), null);
   assert.equal(await decodeHandoff('', 'svg'), null);
+});
+
+test('a holder for two segments, turned one segment, is the holder for the next two', () => {
+  const mesh = computeMesh({ shape: profile, net }, {}, shape);
+  const pattern = buildPattern(mesh, GLASS);
+  const seg = segmentsOf(pattern.pieces, SYM.n);
+  const counts = Array.from({ length: SYM.n }, (_, k) => seg.filter((s) => s === k).length);
+  assert.ok(counts.every((c) => c === counts[0] && c > 0), `same pieces in every segment (${counts})`);
+  const holder = (ks) => buildJig(mesh, pattern.pieces, GLASS, {}, new Set(seg.flatMap((s, i) => (ks.includes(s) ? [i] : []))));
+  const a = holder([0, 1]), b = holder([1, 2]), whole = buildJig(mesh, pattern.pieces, GLASS, {});
+  assert.ok(a.length > 0 && a.length < whole.length);
+  assert.equal(a.length, b.length);
+  const u = (2 * Math.PI) / SYM.n, cu = Math.cos(u), su = Math.sin(u);
+  const turn = ([x, y, z]) => [x * cu - z * su, y, x * su + z * cu];
+  // Every corner of the turned holder lies on a corner of the next one.
+  const grid = new Map(), cell = (p) => p.map((x) => Math.floor(x));
+  for (const t of b) for (const p of t) { const k = cell(p).join(); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(p); }
+  let worst = 0;
+  for (const t of a) for (const p of t) {
+    const q = turn(p), [i, j, k] = cell(q);
+    let best = Infinity;
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+      for (const r of grid.get([i + di, j + dj, k + dk].join()) || []) best = Math.min(best, Math.hypot(r[0] - q[0], r[1] - q[1], r[2] - q[2]));
+    }
+    worst = Math.max(worst, best);
+  }
+  assert.ok(worst < 0.1, `turned holder ${worst.toFixed(3)} mm off the next`);
 });

@@ -622,7 +622,7 @@ test('the Pattern panel shows the finished lamp, and closing it brings the editi
   await expect(canvas(page)).toHaveAttribute('data-render', 'false');
 });
 
-test('the piece holder downloads as STL, whole or a slice', async ({ page }) => {
+test('the piece holder downloads as STL, whole or for a few segments', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   await ready(page);
   await openPanel(page, 'Pattern');
@@ -635,20 +635,17 @@ test('the piece holder downloads as STL, whole or a slice', async ({ page }) => 
   expect(whole.file).toBe('lamp-jig.stl');
   expect(whole.tris).toBeGreaterThan(1000);
   expect(whole.size).toBe(84 + 50 * whole.tris);
-  // A quarter: the lamp repeats 6 times round, not 4, so each slice differs,
-  // and together they make the whole.
-  await page.getByText('1/4', { exact: true }).click();
-  await expect(page.getByText('so each slice is different')).toBeVisible();
-  const quarters = [await stlOf('Download a slice (STL)'), await stlOf('Slice 2'), await stlOf('Slice 3'), await stlOf('Slice 4')];
-  expect(quarters[0].file).toBe('lamp-jig-1-of-4.stl');
-  expect(quarters.reduce((a, q) => a + q.tris, 0)).toBe(whole.tris);
-  // A sixth: one slice fits every place round it.
-  await page.getByText('1/6', { exact: true }).click();
-  await expect(page.getByText('so this one slice fits every place round it')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Slice 2', exact: true })).toHaveCount(0);
-  const sixth = await stlOf('Download a slice (STL)');
-  expect(sixth.tris).toBeGreaterThan(whole.tris / 8);
-  expect(sixth.tris).toBeLessThan(whole.tris / 4);
+  // Two of the lamp's 6 segments: their pieces, every edge held.
+  await expect(page.getByText('Holds the whole lamp, all 6 segments.')).toBeVisible();
+  const span = page.getByLabel('Segments to hold');
+  await span.fill('2');
+  await span.press('Tab');
+  await expect(page.getByText('Holds 2 of the 6 segments')).toBeVisible();
+  const two = await stlOf('Download the holder (STL)');
+  expect(two.file).toBe('lamp-jig-2-of-6.stl');
+  expect(two.size).toBe(84 + 50 * two.tris);
+  expect(two.tris).toBeGreaterThan(whole.tris / 6);
+  expect(two.tris).toBeLessThan(whole.tris * 0.6);
 });
 
 test('the outlines open in svg panels, handed over in the link, with their colours', async ({ page, context }) => {
