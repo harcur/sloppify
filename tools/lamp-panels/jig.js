@@ -21,10 +21,6 @@
  *   piece's cut edge, or lean in where that would hook under the glass. A
  *   line with glass on one side only has a lip there; where the piece on
  *   the other side isn't held, the rib stops at the gap.
- * - Under each rib, the wall rises at 70° from a foot towards each end
- *   (the walls meeting at a junction hold each other up there), with
- *   pointed arches between feet on long ribs and a pointed window above:
- *   a light truss, not a solid wall.
  * - Plastic melts far below what tacking takes, so round every node where
  *   three or more lines meet the rib keeps an air gap from the glass (and
  *   from every piece near by, as it lifts out); the walls meeting there
@@ -39,15 +35,11 @@ import { sub, dot, cross, norm, add, mul } from './shape.js';
 import { triangulate, glassFaces } from './render.js';
 
 export const JIG_DEFAULTS = { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, ridge: true };
-// Room left round the glass's edges; plastic kept under the glass; how
-// high an arch must rise to be worth it, the feet between arches and the
-// arches' sides (tan 70°); the struts round a window, how tall it must be
-// to be worth it and its top's sides (tan 55°); the slope from a rib's
-// top down to its wall (tan 50°); and the steepest a held piece may be to
-// the way out (cos, about 1°).
+// Room left round the glass's edges; plastic kept under the glass; the
+// slope from a rib's top down to its wall (tan 50°); the steepest a held
+// piece may be to the way out (cos, about 1°); and stations too close to
+// tell apart.
 const FIT = 0.3, BAND = 3;
-const RISE = 4, FOOT = 4, STEEP = Math.tan((70 * Math.PI) / 180);
-const STRUT = 4, WINDOW = 6, PEAK = Math.tan((55 * Math.PI) / 180);
 const CHAMFER = Math.tan((50 * Math.PI) / 180), FLAT = 0.02, NEAR = 0.05;
 
 /**
@@ -222,8 +214,8 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
 
     // Stations: every node along the chain (mitred between its lines),
     // where the strip starts and stops, clear of the junctions at its
-    // ends, and the arches' feet and tops; each with its distance along the
-    // chain (s) and along the bed (sh).
+    // ends; each with its distance along the chain (s) and along the bed
+    // (sh).
     const node = (j) => {
       const g0 = seg[Math.max(0, j - 1)], g1 = seg[Math.min(seg.length - 1, j)];
       const h = norm(add(g0.h, g1.h));
@@ -304,10 +296,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       for (const pl of near) for (const x of [x0, 0, x1]) zc = Math.min(zc, H(pl, at(x), o.gap));
       for (const x of [x0, 0, x1]) zc = Math.min(zc, capOf(at(x)));
       zc = lift(zc);
-      // How high an arch may rise: below the band under the glass and the
-      // slope down to the wall.
-      const cap = zc - BAND - Math.max(0, (x1 - x0) / 2 - o.wall / 2) * CHAMFER - 0.5;
-      return { pts: pts.map(([x, z]) => [x, lift(Math.min(z, capOf(at(x))))]), x0, x1, zc, cap };
+      return { pts: pts.map(([x, z]) => [x, lift(Math.min(z, capOf(at(x))))]), x0, x1, zc };
     };
 
     // At a junction the rib runs on past the node, half its width, so the
@@ -365,132 +354,14 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     for (const run of runs) for (let i = 0; i < 2; i++) { run[i] = snap(run[i]); if (!st.some((S) => S.s === run[i])) st.push(stationAt(run[i])); }
     st.sort((a, b) => a.s - b.s);
 
-    // Under the rib, the wall rises at 60° from a foot towards each end,
-    // as high as there's room (the walls meeting at a junction hold each
-    // other up there, an arch through the node); between the feet, pointed
-    // arches. All under the clear height less a band, and laid from each
-    // end and from the middle out, so they're the same whichever end the
-    // chain starts from.
     const tops = new Map(st.map((S) => [S, top(S)]));
     for (const E of [...ends[0], ...ends[1]]) tops.set(E, top(E));
-    const e0 = ends[0][0], e1 = ends[1][0];
-    const capIn = (sh) => {
-      let k = st.findIndex((S) => S.sh >= sh - 1e-9);
-      if (k < 0) k = st.length - 1;
-      if (k === 0) return tops.get(st[0]).cap;
-      const A = st[k - 1], B = st[k], f = B.sh - A.sh > 1e-9 ? (sh - A.sh) / (B.sh - A.sh) : 0;
-      return tops.get(A).cap + f * (tops.get(B).cap - tops.get(A).cap);
-    };
-    const capAt = (sh) => {
-      if (sh < 0 && e0) return Math.min(tops.get(e0).cap, capIn(0));
-      if (sh > totalH && e1) return Math.min(tops.get(e1).cap, capIn(totalH));
-      return capIn(sh);
-    };
-    const minCap = (a, b) => {
-      let m = Math.min(capAt(a), capAt(b));
-      for (const S of st) if (S.sh > a && S.sh < b) m = Math.min(m, tops.get(S).cap);
-      return m;
-    };
-    // The ramps: from where the wall leaves the bed (r0, r1) up to the end
-    // (and on past a junction).
-    const sa = e0 ? e0.sh : 0, sb = e1 ? e1.sh : totalH;
-    const ramp = (toward) => {
-      const far = toward < 0 ? sa : sb, most = toward < 0 ? totalH / 2 - FOOT / 2 : totalH / 2 + FOOT / 2;
-      let r = most;
-      for (let i = 0; i < 8; i++) {
-        const lo = Math.min(far, r), hi = Math.max(far, r);
-        const lim = toward < 0 ? far + (minCap(lo, hi) - floor) / STEEP : far - (minCap(lo, hi) - floor) / STEEP;
-        r = toward < 0 ? Math.min(r, lim) : Math.max(r, lim);
-      }
-      return Math.abs(r - far) * STEEP >= RISE ? r : far;
-    };
-    const r0 = ramp(-1), r1 = ramp(1);
-    const arches = [];
-    const lay = (a, b, depth) => {
-      if (depth > 12 || b - a < (2 * RISE) / STEEP) return;
-      const mid = (a + b) / 2;
-      let w = Math.min((b - a) / 2, 40);
-      for (let i = 0; i < 6; i++) w = Math.min(w, (minCap(mid - w, mid + w) - floor) / STEEP);
-      if (w * STEEP >= RISE) {
-        arches.push([mid - w, mid, mid + w]);
-        lay(a, mid - w - FOOT, depth + 1);
-        lay(mid + w + FOOT, b, depth + 1);
-      } else {
-        lay(a, mid - FOOT / 2, depth + 1);
-        lay(mid + FOOT / 2, b, depth + 1);
-      }
-    };
-    lay(Math.max(r0, 0) + FOOT, Math.min(r1, totalH) - FOOT, 0);
-    const bottom = (sh) => {
-      let z = floor;
-      if (r0 > sa && sh < r0) z = Math.max(z, floor + STEEP * (r0 - sh));
-      if (r1 < sb && sh > r1) z = Math.max(z, floor + STEEP * (sh - r1));
-      for (const [a, , b] of arches) if (sh > a && sh < b) z = Math.max(z, floor + STEEP * Math.min(sh - a, b - sh));
-      return z;
-    };
-    // A window in the wall above that: from STRUT over the bottom up to a
-    // peak under the band, sides at 55°, in the middle of the chain. The
-    // wall is then two overlapping solids, the one below the window's foot
-    // and the one above its top, which leave the window between them.
-    const wLo = (sh) => {
-      let z = -Infinity;
-      for (let i = -6; i <= 6; i++) { const u = (i / 6) * STRUT; z = Math.max(z, bottom(sh + u) + Math.sqrt(STRUT * STRUT - u * u)); }
-      return z;
-    };
-    const shA = totalH / 2;
-    const peakOver = () => Math.min(...[...ends[0], ...st, ...ends[1]].map((S) => tops.get(S).cap + PEAK * Math.abs(S.sh - shA)));
-    let apex = peakOver();
-    const wHi = (sh) => apex - PEAK * Math.abs(sh - shA);
-    const tallest = () => { let t = 0; for (let k = 0; k <= 40; k++) { const sh = (totalH * k) / 40; t = Math.max(t, wHi(sh) - wLo(sh)); } return t; };
-    // (Not where the chain runs up steeply: the window's top would be flat
-    // across the wall there.)
-    let win = tallest() >= WINDOW && seg.every((g) => g.lenH >= 0.3 * g.len);
-    const kinks = [...arches.flat(), r0, r1];
-    // Stations at every arch's feet and top, and where the window turns.
-    const more = win ? [shA, ...kinks.flatMap((k) => [k - STRUT, k + STRUT])] : [];
-    for (const sh of [...kinks, ...more]) {
-      let j = seg.findIndex((g, i) => sh >= cum[i].accH - 1e-9 && sh <= cum[i].accH + g.lenH + 1e-9);
-      if (j < 0 || seg[j].lenH < 1e-9) continue;
-      const g = seg[j], s = cum[j].acc + (g.len * (sh - cum[j].accH)) / g.lenH;
-      if (st.some((S) => Math.abs(S.s - s) < NEAR)) continue;
-      const S = { s, sh, ...inside(g, s - cum[j].acc) };
-      tops.set(S, top(S));
-      st.push(S);
-    }
-    st.sort((a, b) => a.s - b.s);
-    // (Under the band at every station.)
-    if (win) { apex = peakOver(); win = tallest() >= WINDOW; }
-    // Stations where the window's top meets the bottom, so the solid above
-    // follows both.
-    if (win) {
-      const f = (sh) => wHi(sh) - bottom(sh), K = Math.ceil(totalH / 0.25);
-      for (let k = 0; k < K; k++) {
-        let a = (totalH * k) / K, b = (totalH * (k + 1)) / K;
-        if (f(a) * f(b) >= 0) continue;
-        for (let i = 0; i < 30; i++) { const m = (a + b) / 2; if (f(a) * f(m) <= 0) b = m; else a = m; }
-        const sh = (a + b) / 2;
-        let j = seg.findIndex((g, i) => sh >= cum[i].accH - 1e-9 && sh <= cum[i].accH + g.lenH + 1e-9);
-        if (j < 0 || seg[j].lenH < 1e-9) continue;
-        const g = seg[j], s = cum[j].acc + (g.len * (sh - cum[j].accH)) / g.lenH;
-        if (st.some((S) => Math.abs(S.s - s) < NEAR)) continue;
-        const S = { s, sh, ...inside(g, s - cum[j].acc) };
-        tops.set(S, top(S));
-        st.push(S);
-      }
-      st.sort((a, b) => a.s - b.s);
-    }
 
-    // The rib: kept clear of the glass all along, down to the bed (bar the
-    // arches); and the strip the glass rests on, with its tabs, between
+    // The rib: kept clear of the glass all along, down to the bed; and the
+    // strip the glass rests on, with its tabs, between
     // the clear stretches.
-    const under = (sh) => (win ? Math.max(bottom(sh), wHi(sh)) : bottom(sh));
-    const clearOf = (S) => { const T = tops.get(S); return shaped([[T.x0, T.zc], [T.x1, T.zc]], under(S.sh)); };
-    const stripOf = (S) => shaped(tops.get(S).pts, under(S.sh));
-    const belowOf = (S) => {
-      const T = tops.get(S), zb = bottom(S.sh), q = shaped(T.pts.length && runs.some(([a, b]) => S.s >= a - 1e-6 && S.s <= b + 1e-6) ? T.pts : [[T.x0, T.zc], [T.x1, T.zc]], zb);
-      const zt = Math.max(zb + 0.2, Math.min(q[2][1], q[q.length - 1][1], wLo(S.sh)));
-      return [[q[0][0], zb], [q[1][0], zb], [q[1][0], zt], [q[0][0], zt]];
-    };
+    const clearOf = (S) => { const T = tops.get(S); return shaped([[T.x0, T.zc], [T.x1, T.zc]], floor); };
+    const stripOf = (S) => shaped(tops.get(S).pts, floor);
     // The clear stretches are what the strips leave, overlapping them a
     // little.
     const gaps = [];
@@ -499,11 +370,8 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     if (at < total - 1e-6) gaps.push([at, total]);
     for (const gp of gaps) for (let i = 0; i < 2; i++) { gp[i] = snap(gp[i]); if (!st.some((S) => S.s === gp[i])) { const S = stationAt(gp[i]); tops.set(S, top(S)); st.push(S); } }
     st.sort((a, b) => a.s - b.s);
-    // (With a window, the wall below it alone runs on past the junctions.)
-    const tail = (E) => (win ? [] : E);
-    for (const [a, b] of gaps) extrude([...(a < 1e-6 ? tail(ends[0]) : []), ...st.filter((S) => S.s >= a - 1e-6 && S.s <= b + 1e-6), ...(b > total - 1e-6 ? tail(ends[1]) : [])], clearOf);
+    for (const [a, b] of gaps) extrude([...(a < 1e-6 ? ends[0] : []), ...st.filter((S) => S.s >= a - 1e-6 && S.s <= b + 1e-6), ...(b > total - 1e-6 ? ends[1] : [])], clearOf);
     for (const [a, b] of runs) extrude(st.filter((S) => S.s >= a - 1e-6 && S.s <= b + 1e-6), stripOf);
-    if (win) extrude([...ends[0], ...st, ...ends[1]], belowOf);
   }
 
   // Lofts an outline (x across, z up) along stations into a closed solid.
