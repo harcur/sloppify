@@ -84,7 +84,8 @@ function cleanSettings(s) {
     },
     jig: {
       width: num((o.jig || {}).width, 2, 30, DEFAULTS.jig.width),
-      depth: num((o.jig || {}).depth, 5, 60, DEFAULTS.jig.depth),
+      wall: num((o.jig || {}).wall, 0.8, 10, DEFAULTS.jig.wall),
+      depth: num((o.jig || {}).depth, 2, 60, DEFAULTS.jig.depth),
       clear: num((o.jig || {}).clear, 0, 40, DEFAULTS.jig.clear),
       gap: num((o.jig || {}).gap, 0, 20, DEFAULTS.jig.gap),
       ridge: typeof (o.jig || {}).ridge === 'boolean' ? o.jig.ridge : DEFAULTS.jig.ridge,
@@ -567,6 +568,9 @@ const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; upd
 // holder to the next ones (tack, turn the lamp, tack again).
 const jigSpan = () => { const n = settings.sym.n, k = settings.jig.span; return k > 0 && k < n ? k : 0; };
 const jigNote = h('p', { class: 'lp-help' });
+// Shown once the holder is made, if a held piece has too little draft to
+// lift straight out (under 10°).
+const jigWarn = h('p', { class: 'lp-help', role: 'status', hidden: true });
 jigNote.refresh = () => {
   const k = jigSpan(), n = settings.sym.n;
   jigNote.textContent = k ? T('jig.holds', { k, n }) : T('jig.holdsAll', { n });
@@ -576,12 +580,14 @@ const jigFields = h('div', {},
   keep(checkField(T('jig.show'), () => settings.jig.show, jigSet('show'))),
   h('div', { class: 'lp-row' },
     keep(numberField(T('jig.width'), () => settings.jig.width, jigSet('width'), { min: 2, max: 30, step: 0.5 })),
-    keep(numberField(T('jig.depth'), () => settings.jig.depth, jigSet('depth'), { min: 5, max: 60, step: 1 })),
+    keep(numberField(T('jig.wall'), () => settings.jig.wall, jigSet('wall'), { min: 0.8, max: 10, step: 0.2 })),
+    keep(numberField(T('jig.depth'), () => settings.jig.depth, jigSet('depth'), { min: 2, max: 60, step: 1 }, T('jig.depthHelp'))),
     keep(numberField(T('jig.clear'), () => settings.jig.clear, jigSet('clear'), { min: 0, max: 40, step: 0.5 }, T('jig.clearHelp'))),
     keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp')))),
   keep(checkField(T('jig.ridge'), () => settings.jig.ridge, jigSet('ridge'))),
   keep(numberField(T('jig.span'), () => settings.jig.span, (v) => jigSet('span')(Math.round(v)), { min: 0, max: 24, step: 1 }, T('jig.spanHelp'))),
   jigNote,
+  jigWarn,
   h('div', { class: 'lp-buttons' }, btn(T('jig.download'), downloadJig, 'btn btn-primary')),
 );
 const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
@@ -977,6 +983,9 @@ function jigTris() {
     if (k) { const seg = segmentsOf(pieces, settings.sym.n); hold = new Set(); pieces.forEach((p, i) => { if (seg[i] >= 0 && seg[i] < k) hold.add(p.face ?? i); }); }
     jigCache = buildJig(result, pieces, settings.glass, settings.jig, hold);
     jigOf = result; jigKey = key;
+    const stuck = jigCache.length > 0 && jigCache.margin < 0.17;
+    jigWarn.hidden = !stuck;
+    jigWarn.textContent = stuck ? T('jig.stuck', { deg: Math.max(0, Math.round((Math.asin(Math.max(-1, Math.min(1, jigCache.margin))) * 180) / Math.PI)) }) : '';
   }
   return jigCache;
 }

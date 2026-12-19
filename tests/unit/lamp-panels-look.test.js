@@ -106,13 +106,46 @@ test('the render scene has glass and lead lines, all finite, and the jig when as
   assert.deepEqual(kindsOf(buildScene(mesh, pattern.pieces, GLASS, jig)), [0, 3]);
 });
 
-test('the piece holder is closed, keeps clear of the nodes, and holding every segment holds the whole', () => {
+// Geometry helpers for the holder's checks.
+const vsub = (a, b) => a.map((x, i) => x - b[i]);
+const vdot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vcross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const insidePoly = (p, poly) => {
+  let r = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) r = !r;
+  }
+  return r;
+};
+const edgeDist = (p, poly) => Math.min(...poly.map((a, i) => {
+  const b = poly[(i + 1) % poly.length], ex = b[0] - a[0], ey = b[1] - a[1], l = ex * ex + ey * ey;
+  const t = l ? Math.max(0, Math.min(1, ((p[0] - a[0]) * ex + (p[1] - a[1]) * ey) / l)) : 0;
+  return Math.hypot(p[0] - a[0] - t * ex, p[1] - a[1] - t * ey);
+}));
+// The distance from q to a piece's outside face (a flat polygon).
+const faceDist = (q, n, P) => {
+  const h = vdot(vsub(q, P[0]), n), p = q.map((x, k) => x - n[k] * h);
+  let inside = true, best = Infinity;
+  P.forEach((a, i) => {
+    const b = P[(i + 1) % P.length], e = vsub(b, a), w = vsub(p, a);
+    if (vdot(vcross(e, w), n) < 0) inside = false;
+    const t = Math.max(0, Math.min(1, vdot(w, e) / vdot(e, e)));
+    best = Math.min(best, Math.hypot(...vsub(q, a.map((x, k) => x + e[k] * t))));
+  });
+  return inside ? Math.abs(h) : best;
+};
+
+test('the piece holder is closed, prints without overhangs, lets the glass out and keeps clear of the nodes', () => {
   const mesh = computeMesh({ shape: profile, net }, {}, shape);
   const pattern = buildPattern(mesh, GLASS);
-  const opts = { width: 6, depth: 14, clear: 9, gap: 4, ridge: true };
-  const tris = buildJig(mesh, pattern.pieces, GLASS, opts);
+  const opts = { width: 6, wall: 2, depth: 6, clear: 9, gap: 4, ridge: true };
+  const seg = segmentsOf(pattern.pieces, SYM.n);
+  const hold = new Set(seg.flatMap((s, i) => (s >= 0 && s < 2 ? [i] : [])));
+  const tris = buildJig(mesh, pattern.pieces, GLASS, opts, hold);
   assert.ok(tris.length > 100);
   assert.ok(tris.every((t) => t.every((p) => p.every(Number.isFinite))));
+  assert.ok(tris.margin > 0.3, `draft ${tris.margin}`);
   // Closed and turned the same way: every edge is met once each way.
   const key = (a, b) => `${a.map((x) => x.toFixed(4))}|${b.map((x) => x.toFixed(4))}`;
   const edges = new Map();
@@ -120,31 +153,59 @@ test('the piece holder is closed, keeps clear of the nodes, and holding every se
   let open = 0;
   for (const [e, n] of edges) { const [a, b] = e.split('|'); if ((edges.get(`${b}|${a}`) || 0) !== n) open++; }
   assert.equal(open, 0, 'no open edges');
-  // Round every node with three or more pieces, nothing comes nearer
-  // the glass (its outside face, 3 mm out) than the air gap (less a little
-  // for the shade curving away under the node's tangent plane).
-  const V = mesh.verts, deg = new Map(), nrm = new Map();
-  for (const f of mesh.faces) for (const a of f.v) {
-    deg.set(a, (deg.get(a) || 0) + 1);
-    nrm.set(a, (nrm.get(a) || [0, 0, 0]).map((x, i) => x + f.n[i]));
+  // Printed with up up, nothing faces down more steeply than 45° except
+  // on the bed (its first layer).
+  const up = tris.up;
+  for (const t of tris) {
+    const c = vcross(vsub(t[1], t[0]), vsub(t[2], t[0])), a = Math.hypot(...c);
+    if (a < 1e-6 || t.every((p) => vdot(p, up) - tris.floor < 0.6)) continue;
+    assert.ok(vdot(c, up) / a >= -0.7072, `an overhang at ${t[0].map((x) => x.toFixed(1))}`);
   }
+  // The glass lifts straight out: no corner of the holder lies over a
+  // piece's outline (bar its rough edge) above its outside face.
+  const V = mesh.verts, X = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
+  const ax = tris.across, ay = vcross(up, ax), flat = (q) => [vdot(q, ax), vdot(q, ay)];
+  const glassAt = mesh.faces.map((f, fi) => {
+    const P = pattern.pieces[fi], F = P.frame;
+    const poly = (P.cut || P.ref).map(([x, y]) => flat([0, 1, 2].map((k) => F.c[k] + F.e1[k] * x + F.e2[k] * y + f.n[k] * GLASS.thickness)));
+    return { n: f.n, k: vdot(f.n, f.c) + GLASS.thickness, poly };
+  }).filter((g) => vdot(g.n, up) < -0.02);
+  const corners = new Map();
+  for (const t of tris) for (const p of t) corners.set(p.map((x) => x.toFixed(3)).join(), p);
+  for (const p of corners.values()) for (const g of glassAt) {
+    const f = flat(p);
+    if (!insidePoly(f, g.poly) || edgeDist(f, g.poly) < 0.3) continue;
+    const h = vdot(p, up) + (g.k - vdot(g.n, p)) / vdot(g.n, up);
+    assert.ok(vdot(p, up) <= h + 0.05, `holder ${(vdot(p, up) - h).toFixed(2)} mm into the glass's way`);
+  }
+  // Near every node where three or more lines meet, nothing comes nearer
+  // the glass than the air gap (a hair less).
+  const lines = new Map();
+  for (const f of mesh.faces) f.v.forEach((a, k) => {
+    const b = f.v[(k + 1) % f.v.length];
+    for (const [x, y] of [[a, b], [b, a]]) { if (!lines.has(x)) lines.set(x, new Set()); lines.get(x).add(y); }
+  });
+  const nodes = [...lines].filter(([, l]) => l.size >= 3).map(([v]) => X(v));
+  const outs = mesh.faces.map((f) => ({ n: f.n, P: f.v.map((v) => X(v).map((x, k) => x + f.n[k] * GLASS.thickness)) }));
   let checked = 0;
-  for (const [i, d] of deg) {
-    if (d < 3) continue;
-    const c = [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]], m = nrm.get(i), l = Math.hypot(...m), n = m.map((x) => x / l);
-    for (const t of tris) for (const p of t) {
-      const r = p.map((x, k) => x - c[k]), up = r[0] * n[0] + r[1] * n[1] + r[2] * n[2];
-      const across = Math.sqrt(Math.max(0, r[0] ** 2 + r[1] ** 2 + r[2] ** 2 - up * up));
-      if (across < opts.clear - 1 && Math.abs(up) < 40) { checked++; assert.ok(up >= GLASS.thickness + opts.gap - 0.6, `material ${(up - GLASS.thickness).toFixed(2)} mm from the glass by a node`); }
-    }
+  for (const p of corners.values()) {
+    if (!nodes.some((c) => Math.hypot(...vsub(p, c)) < opts.clear - 1)) continue;
+    checked++;
+    const m = Math.min(...outs.map((F) => faceDist(p, F.n, F.P)));
+    assert.ok(m >= opts.gap - 0.3, `material ${m.toFixed(2)} mm from the glass by a node`);
   }
   assert.ok(checked > 0);
   // Every segment held is the whole holder.
-  const all = new Set(pattern.pieces.map((p, i) => i));
-  assert.equal(buildJig(mesh, pattern.pieces, GLASS, opts, all).length, tris.length);
+  const whole = buildJig(mesh, pattern.pieces, GLASS, opts);
+  assert.equal(buildJig(mesh, pattern.pieces, GLASS, opts, new Set(pattern.pieces.map((p, i) => i))).length, whole.length);
   const bytes = stl(tris);
   assert.equal(bytes.length, 84 + 50 * tris.length);
   assert.equal(new DataView(bytes.buffer).getUint32(80, true), tris.length);
+  // Laid with up up and the bed at 0.
+  const dv = new DataView(bytes.buffer);
+  let minZ = Infinity;
+  for (let i = 0; i < tris.length; i++) for (let k = 0; k < 3; k++) minZ = Math.min(minZ, dv.getFloat32(84 + 50 * i + 12 + 12 * k + 8, true));
+  assert.ok(Math.abs(minZ) < 1e-3);
 });
 
 test('a file handed over in the link comes back the same, and a bad link gives nothing', async () => {
