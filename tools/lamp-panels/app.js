@@ -140,10 +140,14 @@ function loadDesign(src) {
   if (!src || typeof src !== 'object') return null;
   const shapeDef = cleanProfile(src.shape);
   const net = N.cleanNet(src.net);
-  // Lines cut off from the rest (left by an older version) are joined up.
-  // Curves drawn before they were kept as curves get their points marked.
-  // Slivers along mirror lines (a line and its copy just apart) close up.
-  if (net) { const sh = buildShape(shapeDef), sym = editOpts().sym; return { shape: shapeDef, net: N.markCurves(N.mendMirrorSlivers(N.mend(net, sh, sym), sh, sym), sh), tints: cleanTints(src.tints) }; }
+  // Curves saved as runs of short lines (before curves were lines of their
+  // own) become curves. Lines cut off from the rest (left by an older
+  // version) are joined up. Slivers along mirror lines (a line and its copy
+  // just apart) close up.
+  if (net) {
+    const sh = buildShape(shapeDef), sym = editOpts().sym, base = net.curves === 1 ? net : N.legacyCurves(net, sh);
+    return { shape: shapeDef, net: N.mendMirrorSlivers(N.mend(base, sh, sym), sh, sym), tints: cleanTints(src.tints) };
+  }
   if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
   try {
     const old = E.cleanDesign(src, shapeDef);
@@ -920,9 +924,8 @@ function showBare() {
   if (!on) { view.setWires(null); return; }
   const net = design.net;
   if (wiresFor?.net !== net || wiresFor.shape !== shape) {
-    const list = net.edges.map((e) => {
-      const a = net.nodes[e.a], b = net.nodes[e.b], dth = N.wpi(b.th - a.th), n = 6;
-      const Q = Array.from({ length: n + 1 }, (_, k) => ({ th: a.th + (dth * k) / n, t: a.t + ((b.t - a.t) * k) / n }));
+    const list = net.edges.map((e, k) => {
+      const Q = N.curvePoints(net, shape, k, e.c ? 0 : 6);
       return { pts: Q.map(surf), n: Q.map((q) => shape.frame(q.th, Math.min(1, Math.max(0, q.t))).n) };
     });
     wiresFor = { net, shape, list };
@@ -1281,12 +1284,12 @@ function setColour(id) {
 // Erase marks the nodes its brush passes over (and their copies) and they
 // go when it's let go, so what goes shows first: each as deleting a node
 // does (the lines either side become one, as in a vector drawing app, or
-// it joins its nearest neighbour). Points inside a curve aren't nodes.
+// it joins its nearest neighbour).
 function eraseHits(hit) {
-  const net = design.net, inner = N.runs(net).at, r = eraseRadius(), out = [];
+  const net = design.net, r = eraseRadius(), out = [];
   for (const g of N.transforms(settings.sym)) {
     const c = surf(g.f(hit));
-    net.nodes.forEach((n, i) => { if (inner[i] < 0 && dist(nodePos(i), c) < r) out.push(i); });
+    net.nodes.forEach((n, i) => { if (dist(nodePos(i), c) < r) out.push(i); });
   }
   return out;
 }
@@ -1430,13 +1433,29 @@ let sel = [];
 let multiMode = false;
 const pos = (n) => ({ th: n.th, t: n.t });
 const edgeOf = (net, a, b) => net.edges.findIndex((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
-// A line of a curve stands for the whole curve: its first line.
-const runOf = (net, k) => { const R = N.runs(net); return R.list[R.of[k]]; };
-const canon = (net, pick) => (pick?.kind === 'line' ? { kind: 'line', i: runOf(net, pick.i).edges[0] } : pick);
-const isCurve = (run) => run.nodes.length > 2;
+const isCurve = (net, k) => !!net.edges[k]?.c;
+// The lines as worked out (curves as points, numbered after the nodes; see
+// N.flat), and where each of those points is on the shade.
+const flatOf = (net) => N.flat(net, shape);
+const flatNode = (net, i) => (i < net.nodes.length ? net.nodes[i] : flatOf(net).nodes[i]);
+// Line k as worked out: the points along it, end to end (indices as flatOf).
+const CHAINS = new WeakMap();
+function lineIdx(net, k) {
+  const F = flatOf(net);
+  if (F === net) return [net.edges[k].a, net.edges[k].b];
+  let C = CHAINS.get(F);
+  if (!C) {
+    C = net.edges.map((e) => [e.a]);
+    F.edges.forEach((e, fk) => C[F.src[fk]].push(e.b));
+    CHAINS.set(F, C);
+  }
+  return C[k];
+}
+// The line a line as worked out is part of.
+const lineOfFlat = (net, fk) => { const F = flatOf(net); return F === net ? fk : F.src[fk]; };
 function refOf(net, kind, i) {
   if (kind === 'node') return { kind, q: pos(net.nodes[i]) };
-  if (kind === 'line') { const e = net.edges[runOf(net, i).edges[0]]; return { kind, a: pos(net.nodes[e.a]), b: pos(net.nodes[e.b]) }; }
+  if (kind === 'line') { const e = net.edges[i]; return { kind, a: pos(net.nodes[e.a]), b: pos(net.nodes[e.b]) }; }
   return { kind, q: N.insidePoint(net, shape, i) };
 }
 function find(net, r) {
@@ -1455,8 +1474,9 @@ function nodesOf(net, R) {
   const out = new Set(), F = N.faces(net, shape);
   for (const r of R) {
     if (r.kind === 'node') out.add(r.i);
-    else if (r.kind === 'line') runOf(net, r.i).nodes.forEach((i) => out.add(i));
-    else F[r.i]?.v.forEach((v) => out.add(v));
+    else if (r.kind === 'line') { out.add(net.edges[r.i].a); out.add(net.edges[r.i].b); }
+    // (Its corners: not the points along its curves.)
+    else F[r.i]?.v.forEach((v) => { if (v < net.nodes.length) out.add(v); });
   }
   return [...out];
 }
@@ -1466,13 +1486,12 @@ function select(list, quiet = false) {
   if (!quiet) announce(selText());
 }
 function toggle(pick) {
-  pick = canon(design.net, pick);
   const R = resolved(), at = R.findIndex((r) => r.kind === pick.kind && r.i === pick.i);
   keepSel(design.net, at >= 0 ? R.filter((_, k) => k !== at) : [...R, pick]);
   showSelection();
   announce(selText());
 }
-const lineLength = (net, e) => dist(surf(net.nodes[e.a]), surf(net.nodes[e.b]));
+const lineLength = (net, k) => { const P = lineIdx(net, k).map((i) => surf(flatNode(net, i))); let l = 0; for (let j = 1; j < P.length; j++) l += dist(P[j - 1], P[j]); return l; };
 function selText() {
   const R = resolved(), net = design.net;
   if (!R.length) return T('sel.none');
@@ -1480,11 +1499,10 @@ function selText() {
   const r = R[0];
   if (r.kind === 'node') { const n = net.nodes[r.i]; return T(n.rim >= 0 ? 'sel.rimNode' : 'sel.node', { d: fmt(n.d || 0, 1) }); }
   if (r.kind === 'line') {
-    const run = runOf(net, r.i), l = run.edges.reduce((a, k) => a + lineLength(net, net.edges[k]), 0);
-    return T(isCurve(run) ? 'sel.curve' : 'sel.line', { l: fmt(l, 0) });
+    return T(isCurve(net, r.i) ? 'sel.curve' : 'sel.line', { l: fmt(lineLength(net, r.i), 0) });
   }
   const f = N.faces(net, shape)[r.i];
-  return T(N.holeFaces(net, shape).has(r.i) ? 'sel.hole' : 'sel.piece', { n: f.v.length });
+  return T(N.holeFaces(net, shape).has(r.i) ? 'sel.hole' : 'sel.piece', { n: f.v.filter((v) => v < net.nodes.length).length });
 }
 
 // Where a node is drawn: as worked out (pushed in or out to flatten the
@@ -1492,7 +1510,7 @@ function selText() {
 function nodePos(i) {
   const net = design.net;
   if (result && result.net === net) { const V = result.verts; return [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]]; }
-  const n = net.nodes[i], f = shape.frame(n.th, n.t);
+  const n = flatNode(net, i), f = shape.frame(n.th, n.t);
   return add(f.p, mul(f.n, n.d || 0));
 }
 // The shade's normal at every node, for hiding the ones round the back.
@@ -1516,18 +1534,25 @@ function pickAt(x, y, touch = false) {
     const p = nodePos(i);
     return view.facing(p, Nn[i]) ? view.toClient(p) : null;
   });
-  const inner = N.runs(net).at;
   S.forEach((s, i) => {
-    if (!s || inner[i] >= 0) return;
+    if (!s) return;
     const d = Math.hypot(s[0] - x, s[1] - y);
     if (d < bd) { bd = d; best = { kind: 'node', i }; }
   });
   if (best) return best;
   bd = touch ? 14 : 7;
-  net.edges.forEach((e, i) => {
-    if (!S[e.a] || !S[e.b]) return;
-    const d = segDist2(x, y, S[e.a], S[e.b]);
-    if (d < bd) { bd = d; best = { kind: 'line', i }; }
+  // Lines as worked out: a curve is picked anywhere along it. `seg` is the
+  // straight step of it under the pointer.
+  const F = flatOf(net), at = (i) => {
+    if (i < S.length) return S[i];
+    const q = F.nodes[i], p = nodePos(i);
+    return view.facing(p, shape.frame(q.th, q.t).n) ? view.toClient(p) : null;
+  };
+  F.edges.forEach((e, fk) => {
+    const A = at(e.a), B = at(e.b);
+    if (!A || !B) return;
+    const d = segDist2(x, y, A, B);
+    if (d < bd) { bd = d; best = { kind: 'line', i: lineOfFlat(net, fk), seg: [e.a, e.b] }; }
   });
   if (best) return best;
   const fi = pieceAt(x, y);
@@ -1546,18 +1571,14 @@ function pieceCopies(net, fi) {
   }
   return out;
 }
-const pieceOutline = (net, fi) => N.faces(net, shape)[fi].v.map((v) => (net === design.net ? nodePos(v) : surf(net.nodes[v])));
+const pieceOutline = (net, fi) => N.faces(net, shape)[fi].v.map((v) => (net === design.net ? nodePos(v) : surf(flatNode(net, v))));
+// Line k as it shows, end to end.
+const linePts = (net, k) => lineIdx(net, k).map((i) => (net === design.net ? nodePos(i) : surf(flatNode(net, i))));
 
-// Every node as a small ring; selected ones filled. The points inside a
-// curve aren't nodes to see or pick: the curve is one line.
-function curveNodes(net) {
-  const at = N.runs(net).at, out = new Set();
-  at.forEach((r, i) => { if (r >= 0) out.add(i); });
-  return out;
-}
+// Every node as a small ring; selected ones filled.
 function nodeOverlays(active = new Set()) {
-  const Nn = normals(), skip = curveNodes(design.net), out = [];
-  design.net.nodes.forEach((_, i) => { if (active.has(i) || !skip.has(i)) out.push({ node: nodePos(i), n: Nn[i], active: active.has(i) }); });
+  const Nn = normals(), out = [];
+  design.net.nodes.forEach((_, i) => out.push({ node: nodePos(i), n: Nn[i], active: active.has(i) }));
   return out;
 }
 // Holes have no glass, so their outlines are drawn.
@@ -1583,16 +1604,13 @@ function selectionOverlays() {
       // Its copies, which move with it: a ring round each.
       for (const [j] of N.orbit(net, r.i, settings.sym)) if (j !== r.i) out.push({ copy: nodePos(j) });
     } else if (r.kind === 'line') {
-      const run = runOf(net, r.i);
-      for (const k of run.edges) {
-        const e = net.edges[k], A = net.nodes[e.a], B = net.nodes[e.b];
-        for (const g of G) {
-          const j = edgeOf(net, N.nodeAt(net, g.f(A)), N.nodeAt(net, g.f(B)));
-          if (j >= 0 && N.runs(net).of[j] !== N.runs(net).of[k]) out.push({ pts: [nodePos(net.edges[j].a), nodePos(net.edges[j].b)], open: true, dash: true });
-        }
+      const e = net.edges[r.i], A = net.nodes[e.a], B = net.nodes[e.b];
+      for (const g of G) {
+        const j = edgeOf(net, N.nodeAt(net, g.f(A)), N.nodeAt(net, g.f(B)));
+        if (j >= 0 && j !== r.i) out.push({ pts: linePts(net, j), open: true, dash: true });
       }
-      out.push({ pts: run.nodes.map(nodePos), open: true });
-      if (R.length === 1 && isCurve(run)) out.push(...handleOverlays(net, run));
+      out.push({ pts: linePts(net, r.i), open: true });
+      if (R.length === 1 && isCurve(net, r.i)) out.push(...handleOverlays(net, r.i));
     } else {
       pieceCopies(net, r.i).forEach((f, k) => out.push({ pts: pieceOutline(net, f), dash: k > 0 }));
     }
@@ -1602,12 +1620,12 @@ function selectionOverlays() {
 
 // A curve's two handles: from each end to its control point, as in a
 // vector drawing app.
-function handleOverlays(net, run) {
-  const fit = N.fitRun(net, shape, run), last = run.nodes.length - 1;
-  const h1 = surf(fit.to(fit.C[1])), h2 = surf(fit.to(fit.C[2]));
+function handleOverlays(net, k) {
+  const fr = N.curveFrame(net, shape, k), e = net.edges[k];
+  const h1 = surf(fr.to(fr.C[1])), h2 = surf(fr.to(fr.C[2]));
   return [
-    { pts: [nodePos(run.nodes[0]), h1], open: true, dash: true, thin: true },
-    { pts: [nodePos(run.nodes[last]), h2], open: true, dash: true, thin: true },
+    { pts: [nodePos(e.a), h1], open: true, dash: true, thin: true },
+    { pts: [nodePos(e.b), h2], open: true, dash: true, thin: true },
     { handle: h1 }, { handle: h2 },
   ];
 }
@@ -1615,12 +1633,12 @@ function handleOverlays(net, run) {
 function handleAt(x, y) {
   const R = resolved();
   if (R.length !== 1 || R[0].kind !== 'line') return null;
-  const net = design.net, run = runOf(net, R[0].i);
-  if (!isCurve(run)) return null;
-  const fit = N.fitRun(net, shape, run);
+  const net = design.net, k = R[0].i;
+  if (!isCurve(net, k)) return null;
+  const fr = N.curveFrame(net, shape, k);
   for (const end of [1, 2]) {
-    const [hx, hy] = view.toClient(surf(fit.to(fit.C[end])));
-    if (Math.hypot(hx - x, hy - y) < 12) return { run, fit, end };
+    const [hx, hy] = view.toClient(surf(fr.to(fr.C[end])));
+    if (Math.hypot(hx - x, hy - y) < 12) return { k, end };
   }
   return null;
 }
@@ -1634,7 +1652,7 @@ function showSelection() {
     const kinds = new Set(R.map((r) => r.kind));
     CTX.forEach((b) => { b.hidden = ![...kinds].every((k) => b.kinds.includes(k)); });
     // Straighten only for a curve.
-    const anyCurve = R.some((r) => r.kind === 'line' && isCurve(runOf(design.net, r.i)));
+    const anyCurve = R.some((r) => r.kind === 'line' && isCurve(design.net, r.i));
     for (const b of CTX) if (b.key === 'straight') b.hidden ||= !anyCurve;
     ctxInfo.textContent = selText();
   }
@@ -1675,32 +1693,10 @@ function moveSel(move) {
   announce(r.f < 1 ? T('blocked') : selText());
 }
 // Nodes ids (starting from `start`) moved by dth, dt with their copies,
-// from where they are now.
-// A curve whose end moves comes along, as in a vector drawing app: the
-// end's handle moves with it and the curve keeps its shape. `base` is the
-// lines the move started from (the curves' shapes are taken from there).
-function moveNodes(net, ids, start, dth, dt, weights = null, base = net) {
-  const targets = ids.map((i, k) => { const s = start[k], w = weights ? weights[k] : 1; return [i, { th: wrap(s.th + dth * w), t: s.t + dt * w }]; });
-  const moved = new Map(targets), R = N.runs(base), seen = new Set();
-  for (const [i] of targets) {
-    for (const k of N.adjacency(base)[i] || []) {
-      const id = R.of[k];
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const run = R.list[id];
-      if (!isCurve(run) || run.nodes.slice(1, -1).some((j) => moved.has(j))) continue;
-      const fit = N.fitRun(base, shape, run), last = run.nodes.length - 1, C = fit.C.map((p) => p.slice());
-      for (const [k2, end, h] of [[0, 0, 1], [last, 3, 2]]) {
-        const q = moved.get(run.nodes[k2]);
-        if (!q) continue;
-        const p = fit.from(q, k2), d = [p[0] - fit.C[end][0], p[1] - fit.C[end][1]];
-        C[end] = p;
-        C[h] = [C[h][0] + d[0], C[h][1] + d[1]];
-      }
-      for (const [j, q] of N.runTargets(base, run, fit, C)) if (!moved.has(j)) targets.push([j, q]);
-    }
-  }
-  return moveTo(net, targets);
+// from where they are now. A curve whose end moves comes along, as in a
+// vector drawing app: the end's handle moves with it.
+function moveNodes(net, ids, start, dth, dt) {
+  return moveTo(net, ids.map((i, k) => [i, { th: wrap(start[k].th + dth), t: start[k].t + dt }]));
 }
 // Nodes to places, with their copies.
 function moveTo(net, targets) {
@@ -1743,22 +1739,10 @@ function mergedSpot(before, after, ids) {
   return kept ? pos(kept) : null;
 }
 function splitSel() {
-  const net = design.net, all = resolved().filter((r) => r.kind === 'line');
-  if (!all.length) return;
-  // A curve splits at its middle point, which becomes a node of its own.
-  const curves = all.map((r) => runOf(net, r.i)).filter(isCurve);
-  if (curves.length) {
-    const mids = curves.map((run) => run.nodes[Math.floor(run.nodes.length / 2)]), cut = new Set();
-    for (const i of mids) for (const [j] of N.orbit(net, i, settings.sym)) cut.add(j);
-    const nodes = net.nodes.map((n, i) => { if (!cut.has(i)) return n; const { cv, ...rest } = n; return rest; });
-    const next = { ...net, nodes };
-    commit({ ...design, net: next });
-    select(mids.map((i) => ({ kind: 'node', q: pos(next.nodes[i]) })), true);
-    announce(T('split'));
-    return;
-  }
-  const lines = all;
-  const mids = lines.map((r) => { const e = net.edges[r.i], A = net.nodes[e.a], B = net.nodes[e.b]; return { th: wrap(A.th + N.wpi(B.th - A.th) / 2), t: (A.t + B.t) / 2 }; });
+  const net = design.net, lines = resolved().filter((r) => r.kind === 'line');
+  if (!lines.length) return;
+  // Each splits at its middle (a curve into two curves that keep its shape).
+  const mids = lines.map((r) => N.curvePoints(net, shape, r.i, 2)[1]);
   const next = N.splitLines(net, shape, lines.map((r) => r.i), settings.sym);
   commit({ ...design, net: next });
   select(mids.map((q) => ({ kind: 'node', q: pos(next.nodes[N.nodeAt(next, q, 1e-6)] || q) })), true);
@@ -1767,36 +1751,18 @@ function splitSel() {
 function curveSel(dir) {
   const lines = resolved().filter((r) => r.kind === 'line');
   if (!lines.length) return;
-  // A curve bends further (or back), its middle pushed sideways.
-  const run = runOf(design.net, lines[0].i);
-  if (isCurve(run)) {
-    const net = design.net, fit = N.fitRun(net, shape, run), C = fit.C;
-    const ch = [C[3][0] - C[0][0], C[3][1] - C[0][1]], len = Math.hypot(...ch) || 1;
-    const by = 0.08 * len * dir, d = [(ch[1] / len) * by, (-ch[0] / len) * by];
-    const r = moveTo(net, N.runTargets(net, run, fit, N.bendAt(C, 0.5, d)));
-    if (r.f === 0) { announce(T('blocked')); return; }
-    commit({ ...design, net: r.net });
-    keepSel(r.net, lines);
-    showSelection();
-    announce(T('curved'));
-    return;
-  }
+  // A line bows into a curve, a curve bends further (or back): its middle
+  // pushed sideways, its handles alike.
   const net = design.net, ends = lines.map((r) => { const e = net.edges[r.i]; return [net.nodes[e.a], net.nodes[e.b]]; });
   const next = N.curveLines(net, shape, lines.map((r) => r.i), settings.sym, 0.08 * dir);
   if (next === net) {
     const mirror = settings.sym.mirror && lines.every((r) => N.onMirrorLine(net, r.i, settings.sym, shape));
-    announce(T(mirror ? 'curveMirror' : 'curveNo'));
+    announce(T(mirror ? 'curveMirror' : lines.some((r) => isCurve(net, r.i)) ? 'blocked' : 'curveNo'));
     return;
   }
   commit({ ...design, net: next });
-  // The new curves stay selected, to bend further.
-  const R = N.runs(next), picked = [];
-  for (const [A, B] of ends) {
-    const a = N.nodeAt(next, A, 1e-7), b = N.nodeAt(next, B, 1e-7);
-    const run = R.list.find((r) => isCurve(r) && ((r.nodes[0] === a && r.nodes.at(-1) === b) || (r.nodes[0] === b && r.nodes.at(-1) === a)));
-    if (run) picked.push({ kind: 'line', i: run.edges[0] });
-  }
-  keepSel(next, picked);
+  // The curves stay selected, to bend further.
+  sel = ends.map(([A, B]) => ({ kind: 'line', a: pos(A), b: pos(B) }));
   showSelection();
   announce(T('curved'));
 }
@@ -1886,19 +1852,26 @@ function fillAt(hit) {
   commit({ ...design, net });
   announce(T('filled'));
 }
-// Selected curves become straight lines (their points go).
+// Selected curves become straight lines, as far as they can without
+// crossing anything.
 function straightenSel() {
-  const net = design.net, R = resolved().filter((r) => r.kind === 'line');
-  const inner = R.map((r) => runOf(net, r.i)).filter(isCurve).flatMap((run) => run.nodes.slice(1, -1));
-  if (!inner.length) return;
-  const next = N.dissolveNodes(net, shape, inner, settings.sym);
+  const net = design.net, R = resolved().filter((r) => r.kind === 'line' && isCurve(net, r.i));
+  if (!R.length) return;
+  let next = net, f = 1;
+  for (const r of R) {
+    const e = net.edges[r.i], k = edgeOf(next, N.nodeAt(next, net.nodes[e.a]), N.nodeAt(next, net.nodes[e.b]));
+    if (k < 0) continue;
+    const res = N.setCurve(next, shape, k, null, settings.sym);
+    next = res.net;
+    f = Math.min(f, res.f);
+  }
   if (next === net) { announce(T('blocked')); return; }
-  select([], true);
   commit({ ...design, net: next });
-  announce(T('straightened'));
+  showSelection();
+  announce(T(f < 1 ? 'blocked' : 'straightened'));
 }
 function relaxSel() {
-  const net = design.net, R = resolved(), at = N.runs(net).at, ids = nodesOf(net, R).filter((i) => at[i] < 0);
+  const net = design.net, R = resolved(), ids = nodesOf(net, R);
   if (!ids.length) return;
   const next = N.relax(net, shape, ids, settings.sym);
   commit({ ...design, net: next });
@@ -1913,8 +1886,8 @@ function deleteSel() {
   // Lines, and every line round a selected piece (it joins its neighbours).
   const lines = new Set();
   for (const r of R) {
-    if (r.kind === 'line') runOf(net, r.i).edges.forEach((k) => lines.add(k));
-    if (r.kind === 'piece') F[r.i].he.forEach((h2) => lines.add(h2 >> 1));
+    if (r.kind === 'line') lines.add(r.i);
+    if (r.kind === 'piece') F[r.i].he.forEach((h2) => lines.add(lineOfFlat(net, h2 >> 1)));
   }
   const nodes = R.filter((r) => r.kind === 'node').map((r) => net.nodes[r.i]);
   let next = lines.size ? N.removeLines(net, shape, [...lines], settings.sym) : net;
@@ -2032,7 +2005,8 @@ function drawSnap(x, y, free = false) {
   const pick = magnet ? pickAt(x, y, false) : null;
   if (pick?.kind === 'node') return { ...pos(net.nodes[pick.i]), p: nodePos(pick.i), snap: 'node', node: pick.i };
   if (pick?.kind === 'line') {
-    const e = net.edges[pick.i], pa = nodePos(e.a), pb = nodePos(e.b), A = view.toClient(pa), B = view.toClient(pb);
+    // (On a curve, the straight step of it under the pointer.)
+    const [ia, ib] = pick.seg, pa = nodePos(ia), pb = nodePos(ib), A = view.toClient(pa), B = view.toClient(pb);
     const ux = B[0] - A[0], uy = B[1] - A[1], l2 = ux * ux + uy * uy || 1;
     const fs = Math.max(0, Math.min(1, ((x - A[0]) * ux + (y - A[1]) * uy) / l2));
     // That far along on screen, in perspective: how far along in 3D.
@@ -2042,8 +2016,8 @@ function drawSnap(x, y, free = false) {
       if (((c[0] - A[0]) * ux + (c[1] - A[1]) * uy) / l2 < fs) lo = m; else hi = m;
     }
     const f = (lo + hi) / 2;
-    const NA = net.nodes[e.a], NB = net.nodes[e.b];
-    return { th: wrap(NA.th + N.wpi(NB.th - NA.th) * f), t: NA.t + (NB.t - NA.t) * f, p: add(mul(pa, 1 - f), mul(pb, f)), snap: 'line', edge: pick.i };
+    const NA = flatNode(net, ia), NB = flatNode(net, ib);
+    return { th: wrap(NA.th + N.wpi(NB.th - NA.th) * f), t: NA.t + (NB.t - NA.t) * f, p: add(mul(pa, 1 - f), mul(pb, f)), snap: 'line', edge: pick.i, seg: pick.seg };
   }
   const hit = view.pickNear(x, y);
   if (!hit || !magnet) return hit;
@@ -2089,12 +2063,14 @@ function handleDirs(q) {
   const vec = (o) => { const v = [N.wpi(o.th - q.th) * gth, (o.t - q.t) * gt], l = Math.hypot(v[0], v[1]); return l > 1e-9 ? [v[0] / l, v[1] / l] : null; };
   const out = [[1, 0], [0, 1]];
   if (q.snap === 'node') {
-    const vs = net.edges.filter((e) => e.a === q.node || e.b === q.node).map((e) => vec(net.nodes[e.a === q.node ? e.b : e.a])).filter(Boolean);
+    // Along each line at it (a curve's first step, so its tangent).
+    const F = flatOf(net);
+    const vs = F.edges.filter((e) => e.a === q.node || e.b === q.node).map((e) => vec(flatNode(net, e.a === q.node ? e.b : e.a))).filter(Boolean);
     out.push(...vs);
     // Through a curve: the tangent of the curve, between its two lines.
     if (vs.length === 2) { const d = [vs[0][0] - vs[1][0], vs[0][1] - vs[1][1]], l = Math.hypot(d[0], d[1]); if (l > 1e-9) out.push([d[0] / l, d[1] / l]); }
   } else if (q.snap === 'line') {
-    const e = net.edges[q.edge], v = vec(net.nodes[e.b]) || vec(net.nodes[e.a]);
+    const v = vec(flatNode(net, q.seg[1])) || vec(flatNode(net, q.seg[0]));
     if (v) out.push(v);
   }
   return out;
@@ -2268,20 +2244,18 @@ function startDrag(e, pick) {
   drag = { base: design, ids, start: ids.map((i) => net.nodes[i]), from: hit, list, x: e.clientX, y: e.clientY, moved: false, blocked: false };
   // A curve on its own bends where it's grabbed, its ends held, as in a
   // vector drawing app.
-  if (list.length === 1 && list[0].kind === 'line') {
-    const run = runOf(net, list[0].i);
-    if (isCurve(run)) {
-      const fit = N.fitRun(net, shape, run);
-      let best = Infinity, u = 0.5;
-      run.edges.forEach((k, j) => {
-        const a = view.toClient(nodePos(run.nodes[j])), b = view.toClient(nodePos(run.nodes[j + 1]));
-        const ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy || 1;
-        const f = Math.max(0, Math.min(1, ((e.clientX - a[0]) * ux + (e.clientY - a[1]) * uy) / l2));
-        const d = Math.hypot(a[0] + ux * f - e.clientX, a[1] + uy * f - e.clientY);
-        if (d < best) { best = d; u = fit.u[j] + (fit.u[j + 1] - fit.u[j]) * f; }
-      });
-      drag.bend = { run, fit, u };
+  if (list.length === 1 && list[0].kind === 'line' && isCurve(net, list[0].i)) {
+    // Where along it (its points are evenly spaced in u).
+    const k = list[0].i, idx = lineIdx(net, k), n = idx.length - 1;
+    let best = Infinity, u = 0.5;
+    for (let j = 0; j < n; j++) {
+      const a = view.toClient(nodePos(idx[j])), b = view.toClient(nodePos(idx[j + 1]));
+      const ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy || 1;
+      const f = Math.max(0, Math.min(1, ((e.clientX - a[0]) * ux + (e.clientY - a[1]) * uy) / l2));
+      const d = Math.hypot(a[0] + ux * f - e.clientX, a[1] + uy * f - e.clientY);
+      if (d < best) { best = d; u = (j + f) / n; }
     }
+    drag.bend = { k, u };
   }
   showSelection();
   return true;
@@ -2339,16 +2313,17 @@ function moveDragNow(e) {
   }
   let r;
   if (drag.bend || drag.handle) {
-    const { run, fit } = drag.bend || drag.handle, d = [dth * fit.R, dt * fit.L];
+    // The curve's handles from where the drag started, with its copies.
+    const { k } = drag.bend || drag.handle, fr = N.curveFrame(base, shape, k), d = [dth * fr.R, dt * fr.L];
     let C;
-    if (drag.bend) C = N.bendAt(fit.C, drag.bend.u, d);
-    else { C = fit.C.map((p) => p.slice()); C[drag.handle.end] = [fit.C[drag.handle.end][0] + d[0], fit.C[drag.handle.end][1] + d[1]]; }
-    const targets = N.runTargets(base, run, fit, C);
-    r = moveTo(design.net, targets);
-    if (r.f < 1) r = fromBase(r, () => moveTo(base, targets));
+    if (drag.bend) C = N.bendAt(fr.C, drag.bend.u, d);
+    else { C = fr.C.map((p) => p.slice()); C[drag.handle.end] = [fr.C[drag.handle.end][0] + d[0], fr.C[drag.handle.end][1] + d[1]]; }
+    const c = fr.handles(C);
+    r = N.setCurve(design.net, shape, k, c, settings.sym);
+    if (r.f < 1) r = fromBase(r, () => N.setCurve(base, shape, k, c, settings.sym));
   } else {
-    r = moveNodes(design.net, drag.ids, drag.start, dth, dt, null, base);
-    if (r.f < 1) r = fromBase(r, () => moveNodes(base, drag.ids, drag.start, dth, dt, null, base));
+    r = moveNodes(design.net, drag.ids, drag.start, dth, dt);
+    if (r.f < 1) r = fromBase(r, () => moveNodes(base, drag.ids, drag.start, dth, dt));
   }
   if (r.f > 0) design = { ...design, net: r.net };
   const blocked = r.f < 1;
@@ -2421,9 +2396,8 @@ function endBand() {
     if (!b.add) { select([], true); announce(T('sel.none')); }
     return;
   }
-  const inside = [], inner = N.runs(net).at;
+  const inside = [];
   net.nodes.forEach((_, i) => {
-    if (inner[i] >= 0) return;
     const p = nodePos(i);
     if (!view.facing(p, Nn[i])) return;
     const [x, y] = view.toClient(p);
@@ -2466,7 +2440,7 @@ canvas.addEventListener('pointerdown', (e) => {
     // A handle of the selected curve first: it sits off the lines.
     const hd = handleAt(e.clientX, e.clientY);
     if (hd && startHandleDrag(e, hd)) return;
-    const pick = canon(design.net, pickAt(e.clientX, e.clientY, e.pointerType === 'touch'));
+    const pick = pickAt(e.clientX, e.clientY, e.pointerType === 'touch');
     const add = e.ctrlKey || e.metaKey || e.shiftKey || multiMode;
     // Off everything with a mouse, or with Shift: a box selects the nodes
     // in it, as in a vector drawing app. A touch off the lamp turns it.

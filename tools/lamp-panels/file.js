@@ -11,7 +11,9 @@
 // message rather than half read. No DOM here, so it runs under Node for tests.
 
 export const FILE_FORMAT = 'sloppify-lamp-panels';
-export const FILE_VERSION = 1;
+// 2: curves are lines with handles, which code for version 1 (curves as
+// runs of short lines) would read as straight lines.
+export const FILE_VERSION = 2;
 
 // The settings that are part of a design. The rest (tool in use, brush
 // sizes, what the view shows) are the editor's, and stay as they are.

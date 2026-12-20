@@ -662,7 +662,7 @@ test('designs save as files and in this browser, and open again', async ({ page 
   const path = info.outputPath('test-dome.lamp.json');
   await d.saveAs(path);
   const file = JSON.parse(readFileSync(path, 'utf8'));
-  expect(file).toMatchObject({ format: 'sloppify-lamp-panels', version: 1, name: 'Test dome' });
+  expect(file).toMatchObject({ format: 'sloppify-lamp-panels', version: 2, name: 'Test dome' });
   await page.getByRole('button', { name: 'Save in this browser' }).click();
   await expect(page.locator('.lp-designs')).toContainText('Test dome');
 

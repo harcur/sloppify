@@ -127,33 +127,34 @@ test('dragging never changes the pieces or makes bad ones', () => {
   }
 });
 
-test('a node on a drawn curve of short lines still moves', () => {
+test('a drawn curve is one line, and its nodes move with it', () => {
   const { shape, net } = start();
-  // A gentle arc of 2 mm steps across a piece, from one line to another.
+  // A gentle arc drawn across a piece, from one line to another, as the pen
+  // draws it: points along it marked cv.
   const fi = N.faceAt(net, shape, { th: 0.3, t: 0.5 }), p = N.insidePoint(net, shape, fi), R = shape.radius(p.th, p.t);
-  const arc = Array.from({ length: 41 }, (_, k) => { const x = (k - 20) * 2; return { th: wrap(p.th + x / R), t: p.t + (0.002 * x * x - 0.8) / shape.L }; });
-  const curved = N.addLines(net, shape, arc, { sym: SYM, snap: 0.5, endSnap: 30, keep: true });
+  const arc = Array.from({ length: 41 }, (_, k) => { const x = (k - 20) * 2; return { th: wrap(p.th + x / R), t: p.t + (0.002 * x * x - 0.8) / shape.L, ...(k > 0 && k < 40 ? { cv: 1 } : {}) }; });
+  const curved = N.addLines(net, shape, arc, { sym: SYM, snap: 0.5, endSnap: 30 });
   assert.ok(pieces(curved, shape) > pieces(net, shape), 'the arc splits the piece');
-  // A node in the middle of the arc, between two short lines.
-  const A = N.adjacency(curved);
-  const i = curved.nodes.findIndex((q, j) => A[j].length === 2 && q.rim < 0 && Math.abs(wrap(q.th - p.th + Math.PI) - Math.PI) < 1 / R && Math.abs(q.t - p.t) < 3 / shape.L);
-  assert.ok(i >= 0);
-  const q = curved.nodes[i];
-  // Dragged with the run either side, as the editor does, the curve bends.
-  const run = N.smoothRun(curved, shape, i, 20);
-  assert.ok(run.length >= 9, `${run.length} nodes follow`);
-  assert.equal(run[0][1], 1);
-  assert.ok(run.every(([, w]) => w > 0 && w <= 1));
-  for (const [dx, dy] of [[3, 0], [-3, 0], [0, 4], [0, -4]]) {
-    const moves = new Map();
-    for (const [j, w] of run) {
-      const s0 = curved.nodes[j];
-      for (const [k, tq] of N.dragTargets(curved, j, { th: wrap(s0.th + (dx * w) / R), t: s0.t + (dy * w) / shape.L }, SYM)) if (!moves.has(k)) moves.set(k, tq);
-    }
-    const { f, net: moved } = N.moveNodes(curved, shape, [...moves]);
-    assert.ok(f > 0.9, `moved ${f.toFixed(2)} of the way (${dx}, ${dy})`);
-    checkSound(moved, shape, 'curve move');
+  // No points along it are kept: it's lines with handles.
+  assert.ok(curved.nodes.every((q) => !q.cv));
+  assert.ok(curved.edges.filter((e) => e.c).length >= 12, 'the arc and its copies are curves');
+  assert.ok(curved.nodes.length < net.nodes.length + 4 * 12, 'just their ends are nodes');
+  checkSound(curved, shape, 'drawn curve');
+  // An end of the curve moves, and the curve comes along.
+  const A = N.adjacency(curved), k = curved.edges.findIndex((e) => e.c && A[e.b].length >= 3), e = curved.edges[k], q = curved.nodes[e.b];
+  // (Some ways a corner gets too wide; straight lines stop there too.)
+  const straight = { ...curved, edges: curved.edges.map(({ c, ...x }) => x) };
+  let free = 0;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const to = (n) => N.moveNodes(n, shape, N.dragTargets(n, e.b, { th: wrap(q.th + dx / R), t: q.t + dy / shape.L }, SYM));
+    const { f, net: moved } = to(curved), g = to(straight).f;
+    assert.ok(f > g - 0.1, `moved ${f.toFixed(2)} of the way (${dx}, ${dy}), straight ${g.toFixed(2)}`);
+    if (f < 0.9) continue;
+    free++;
+    assert.deepEqual(moved.edges[k].c, e.c, 'its handles stay as they were, so it keeps its shape');
+    checkSound(moved, shape, 'curve end move');
   }
+  assert.ok(free >= 2, 'it moves most ways');
 });
 
 test('a move stops short where lines would cross', () => {
@@ -436,8 +437,9 @@ test('a line can be split and curved, copies and all, and evened out', () => {
   const split = N.splitLines(net, shape, [k], SYM);
   assert.ok(split.nodes.length >= net.nodes.length + 6);
   checkSound(split, shape, 'split');
-  const curved = N.curveLines(net, shape, [k], SYM, 0.15);
-  assert.ok(curved.nodes.length > net.nodes.length);
+  const curved = N.curveLines(net, shape, [k], SYM, 0.08);
+  assert.equal(curved.nodes.length, net.nodes.length, 'a curve adds no nodes');
+  assert.equal(curved.edges.filter((e) => e.c).length, 12, 'the line and its copies are curves');
   assert.equal(pieces(curved, shape), pieces(net, shape), 'curving keeps the pieces');
   checkSound(curved, shape, 'curve');
   const relaxed = N.relax(curved, shape, null, SYM);
@@ -505,33 +507,83 @@ test('corners of blanks and holes do not stop a drag', () => {
   assert.ok(hole > glass, `into a hole ${hole} > into glass ${glass}`);
 });
 
-// Curves: a run of short lines through marked points, edited as one line.
-test('a curved line is one run, fitted by one cubic, and bends where grabbed', () => {
+// Curves: lines with handles; their points are worked out, not kept.
+test('a curve is worked out into points for pieces and checks, and comes back exactly', () => {
   const { shape, net } = start('dome', 'rows');
   const k = net.edges.findIndex((e) => net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0);
-  const c = N.curveLines(net, shape, [k], SYM, 0.2);
-  const R = N.runs(c), curves = R.list.filter((r) => r.nodes.length > 2);
-  assert.equal(curves.length, 12, 'the curve and its copies');
-  assert.ok(curves.every((r) => r.nodes.slice(1, -1).every((i) => N.curvePoint(c, i) && R.at[i] >= 0)));
-  assert.ok(curves.every((r) => !c.nodes[r.nodes[0]].cv || !N.curvePoint(c, r.nodes[0])), 'ends are real nodes');
-  const run = curves[0], fit = N.fitRun(c, shape, run);
-  run.nodes.forEach((_, j) => { const q = N.bezAt(fit.C, fit.u[j]); assert.ok(Math.hypot(q[0] - fit.P[j][0], q[1] - fit.P[j][1]) < 0.5, 'the cubic runs through its points'); });
-  const C = N.bendAt(fit.C, 0.5, [3, 0]), a = N.bezAt(fit.C, 0.5), b = N.bezAt(C, 0.5);
-  assert.ok(Math.abs(b[0] - a[0] - 3) < 1e-9 && Math.abs(b[1] - a[1]) < 1e-9, 'the grabbed point follows exactly');
-  const T = N.runTargets(c, run, fit, C);
-  assert.equal(T.length, run.nodes.length - 2, 'ends stay');
-  const moved = N.moveNodes(c, shape, T);
-  assert.ok(moved.f > 0.5);
+  const c = N.curveLines(net, shape, [k], SYM, 0.08);
+  const F = N.flat(c, shape);
+  assert.equal(F.real, c.nodes.length);
+  assert.ok(F.nodes.length > c.nodes.length, 'points along the curves');
+  assert.ok(F.nodes.slice(F.real).every((q) => q.cv), 'marked as points, after the nodes');
+  assert.equal(N.faces(c, shape).length, N.faces(net, shape).length);
+  const pts = N.curvePoints(c, shape, k);
+  assert.deepEqual(pts[0], { th: c.nodes[c.edges[k].a].th, t: c.nodes[c.edges[k].a].t });
+  // Turned back into curves: the same lines and handles.
+  const back = N.collapse(F, shape);
+  assert.equal(back.edges.length, c.edges.length);
+  // (Each by where its ends are, its handles from its first end.)
+  const curves = (n) => n.edges.filter((e) => e.c).map((e) => {
+    const a = n.nodes[e.a], b = n.nodes[e.b], fwd = a.th < b.th || (a.th === b.th && a.t < b.t);
+    return JSON.stringify(fwd ? [a.th, a.t, b.th, b.t, e.c] : [b.th, b.t, a.th, a.t, [e.c[1], e.c[0]]]);
+  }).sort();
+  assert.deepEqual(curves(back), curves(c));
+  // Bending where grabbed: the grabbed point follows exactly.
+  const fr = N.curveFrame(c, shape, k), C = N.bendAt(fr.C, 0.5, [3, 0]), a = N.bezAt(fr.C, 0.5), b = N.bezAt(C, 0.5);
+  assert.ok(Math.abs(b[0] - a[0] - 3) < 1e-9 && Math.abs(b[1] - a[1]) < 1e-9);
+  const bent = N.setCurve(c, shape, k, fr.handles(C), SYM);
+  assert.ok(bent.f > 0.5);
+  assert.equal(bent.net.nodes.length, c.nodes.length, 'ends stay, nothing added');
+  checkSymmetric(bent.net, 'bend');
+  // Straight again.
+  const st = N.setCurve(c, shape, k, null, SYM);
+  assert.equal(st.f, 1);
+  assert.equal(st.net.edges.filter((e) => e.c).length, 0);
 });
 
-test('curve points come through drawing, and older nets get them marked', () => {
+test('a curve splits, keeps its shape when an end goes, and saves', () => {
+  const { shape, net } = start('dome', 'rows');
+  const k = net.edges.findIndex((e) => net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0 && net.nodes[e.a].t > 0.4);
+  const c = N.curveLines(net, shape, [k], SYM, 0.08), e = c.edges[k];
+  // Split at its middle: two curves through the same points.
+  const mid = N.curvePoints(c, shape, k, 2)[1];
+  const s = N.splitLines(c, shape, [k], SYM);
+  assert.equal(s.nodes.length, c.nodes.length + 12);
+  assert.equal(s.edges.filter((x) => x.c).length, 24);
+  assert.ok(N.nodeAt(s, mid, 1e-9) >= 0, 'the new node on the curve');
+  checkSound(s, shape, 'split curve');
+  // Deleting an end joins it to its nearest neighbour, and the curve goes
+  // with it, whole: no point along it turns into a node.
+  for (const end of [e.a, e.b]) {
+    const d = N.dissolveNodes(c, shape, [end], SYM);
+    assert.equal(d.nodes.length, c.nodes.length - 12, 'the node and its copies go');
+    // (Merged into a neighbour, or with its mirror copy between the two.)
+    const along = N.curvePoints(c, shape, k).slice(1, -1);
+    assert.ok(d.nodes.every((q) => along.every((p) => Math.hypot(q.th - p.th, q.t - p.t) > 1e-4)), 'no point along the curve became a node');
+    assert.ok([0, 12].includes(d.edges.filter((x) => x.c).length), 'the curves go whole or stay whole');
+    checkSound(d, shape, 'end deleted');
+  }
+  // A node between two curves goes, and one curve runs through.
+  const m = N.dissolveNodes(s, shape, [N.nodeAt(s, mid, 1e-9)], SYM);
+  assert.equal(m.nodes.length, c.nodes.length);
+  assert.equal(m.edges.filter((x) => x.c).length, 12);
+  // Saved and read back.
+  const back = N.cleanNet(JSON.parse(JSON.stringify(N.compactNet(c))));
+  assert.equal(back.curves, 1);
+  assert.equal(back.edges.filter((x) => x.c).length, 12);
+});
+
+test('nets saved before curves were lines get their curves back', () => {
   const { shape } = start();
   const pts = Array.from({ length: 9 }, (_, k) => ({ th: 1 + k * 0.04, t: 0.5 + 0.03 * Math.sin((k / 8) * Math.PI), ...(k > 0 && k < 8 ? { cv: 1 } : {}) }));
   const out = N.stampOutline(N.emptyNet(), shape, [...pts, { th: 1.16, t: 0.3 }], { snap: 0.5 });
-  assert.ok(N.runs(out).list.some((r) => r.nodes.length >= 8), 'the drawn curve is one run');
-  const old = { ...out, nodes: out.nodes.map(({ cv, ...n }) => n) };
-  assert.equal(N.runs(old).list.filter((r) => r.nodes.length > 2).length, 0);
-  assert.ok(N.runs(N.markCurves(old, shape)).list.some((r) => r.nodes.length >= 8), 'marked again');
+  assert.ok(out.edges.some((e) => e.c), 'the drawn curve is a curve');
+  // As an older version kept it: a run of nodes.
+  const F = N.flat(out, shape), old = { ...F, nodes: F.nodes.map(({ cv, ...n }) => n) };
+  assert.equal(old.edges.filter((e) => e.c).length, 0);
+  const again = N.legacyCurves(old, shape);
+  assert.ok(again.edges.some((e) => e.c), 'made a curve again');
+  assert.equal(again.nodes.length, out.nodes.length);
 });
 
 // Filling a narrow gap between two panels with a closed outline, drawn as
