@@ -8,10 +8,12 @@ import { buildShape, dist } from './shape.js';
 import { solveNet } from './solve.js';
 import { buildPattern } from './pattern.js';
 import { tintFaces } from './tint.js';
+import { flat } from './net.js';
 
 // Each piece carries its glass colour (an id from tint.js, or null).
 export function computeMesh(design, settings, shape = buildShape(design.shape)) {
-  const mesh = solveNet(design.net, shape);
+  // Curves as their points, numbered after the nodes.
+  const mesh = solveNet(flat(design.net, shape), shape);
   const tint = tintFaces(design.net, shape, design.tints);
   for (const f of mesh.faces) f.tint = tint.get(f.nf) ?? null;
   return mesh;
