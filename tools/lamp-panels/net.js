@@ -122,6 +122,13 @@ function underProfile(shape) {
   UNDER.set(shape, U);
   return U;
 }
+// Free drawing (the Draw stage): lines may end loose, and moves stop only
+// where lines would cross; pieces are left as drawn until they're finished
+// for cutting (finishLines).
+let FREE = false;
+export function setFree(on) { FREE = !!on; }
+export const isFree = () => FREE;
+
 export function faces(net, shape) {
   let F = FACES.get(net);
   if (F) return F;
@@ -149,6 +156,15 @@ export function faces(net, shape) {
       const nx = R[(at - 1 + R.length) % R.length].k;
       const e = net.edges[nx];
       h = e.a === v ? nx * 2 : nx * 2 + 1;
+    }
+    // A loose line inside a piece: its loop goes out along it and back.
+    // Those out-and-backs aren't part of the piece's outline.
+    for (let k = 0, guard2 = 0; loop.length > 2 && k < loop.length && guard2++ < 4 * seen.length;) {
+      const nx = (k + 1) % loop.length;
+      if (loop[k] >> 1 === loop[nx] >> 1) {
+        if (nx > k) loop.splice(k, 2); else { loop.splice(k, 1); loop.splice(0, 1); }
+        k = Math.max(0, k - 1);
+      } else k++;
     }
     const v = loop.map(from);
     // Unwrapped round the loop: its winding (2π round an opening) and area.
@@ -444,6 +460,9 @@ function bridge(w, shape) {
  * pieces again. Returns the same network when nothing needed joining.
  */
 function mend(net, shape, sym = {}) {
+  if (FREE) return net;
+  // Just the rims: a lamp with nothing drawn on it yet, left as it is.
+  if (net.edges.every((e) => net.nodes[e.a].rim >= 0 && net.nodes[e.a].rim === net.nodes[e.b].rim)) return net;
   let out = net;
   const G = transforms(sym);
   for (let guard = 0; guard < 20; guard++) {
@@ -555,11 +574,10 @@ function addPaths(net, shape, paths, { sym = {}, snap = 4, closed = false, maps 
       if (closed && prev !== first) along(lineBetween(w, shape, prev, first, snap));
     }
   }
-  prune(w);
-  bridge(w, shape);
+  if (!FREE) { prune(w); bridge(w, shape); }
   const out = finish(w);
   if (keep) return out;
-  return strip(minArea > 0 ? tidy(out, shape, { minArea, removeNew }) : out);
+  return strip(minArea > 0 && !FREE ? tidy(out, shape, { minArea, removeNew }) : out);
 }
 
 // Drops the marks on lines just added.
@@ -1322,6 +1340,62 @@ export function setCurve(net, shape, k, c, sym = {}) {
 }
 
 /**
+ * The handles at node i: one per line there, { k, end (0: its a end, 1:
+ * its b end), v: [dth, dt] from the node } (a straight line's at its third).
+ */
+export function nodeHandles(net, i) {
+  const out = [];
+  net.edges.forEach((e, k) => {
+    if (e.a !== i && e.b !== i) return;
+    const end = e.a === i ? 0 : 1, C = controls(net, e);
+    const v = end === 0 ? [C[1][0] - C[0][0], C[1][1] - C[0][1]] : [C[2][0] - C[3][0], C[2][1] - C[3][1]];
+    out.push({ k, end, v });
+  });
+  return out;
+}
+// Edge k's handles with the one at `end` set to v.
+const handleSet = (net, k, end, v) => {
+  const e = net.edges[k], C = controls(net, e);
+  const c = [[C[1][0] - C[0][0], C[1][1] - C[0][1]], [C[2][0] - C[3][0], C[2][1] - C[3][1]]];
+  c[end] = v;
+  return c;
+};
+/**
+ * Node i (between two lines) made smooth: its two handles in a line
+ * through it, each keeping its length, so the lines run through it without
+ * a corner (straight lines become curves). Or, with corner, each handle
+ * pointing at its line's other handle, so the lines meet at an angle. With
+ * copies. Returns { net, f } as moveNodes does (f 0: refused).
+ */
+export function setNodeKind(net, shape, i, corner, sym = {}) {
+  const H = nodeHandles(net, i);
+  if (H.length !== 2 && !corner) return { net, f: 0 };
+  const q = net.nodes[i], R = Math.max(MIN_RADIUS, shape.radius(q.th, q.t)), L = shape.L;
+  const mm = ([a, b]) => [a * R, b * L], back = ([x, y]) => [x / R, y / L];
+  let want;
+  if (corner) {
+    want = H.map((h) => {
+      const C = controls(net, net.edges[h.k]), far = h.end === 0 ? C[2] : C[1], near = h.end === 0 ? C[0] : C[3];
+      return [(far[0] - near[0]) / 3, (far[1] - near[1]) / 3];
+    });
+  } else {
+    const [a, b] = H.map((h) => mm(h.v)), la = Math.hypot(...a) || 1, lb = Math.hypot(...b) || 1;
+    // Along the line from b's handle to a's.
+    const d = [a[0] / la - b[0] / lb, a[1] / la - b[1] / lb], l = Math.hypot(...d);
+    if (l < 1e-6) return { net, f: 0 };
+    want = [back([(d[0] / l) * la, (d[1] / l) * la]), back([(-d[0] / l) * lb, (-d[1] / l) * lb])];
+  }
+  let out = net;
+  for (let j = 0; j < H.length; j++) {
+    // (Reshaping keeps the lines as they are numbered.)
+    const h = H[j], r = setCurve(out, shape, h.k, handleSet(out, h.k, h.end, want[j]), sym);
+    if (r.f < 1) return { net, f: 0 };
+    out = r.net;
+  }
+  return { net: out, f: 1 };
+}
+
+/**
  * Bows lines (indices) by `bulge` (a share of their length; negative bows
  * the other way), with copies: a line becomes a curve, a curve bends
  * further. A line along a mirror line stays straight: its mirror copy
@@ -1588,6 +1662,7 @@ function moveFlat(net, shape, moves) {
   const before = quality(net, shape, ids, skip, B);
   const ok = (cand) => {
     if (crossing(cand, shape, ids, B)) return false;
+    if (FREE) return true;
     const q = quality(cand, shape, ids, skip, B);
     const fine = (v, lim, was) => v >= lim || v >= was - 1e-6;
     // Each node's corners: within the limits, or no worse than they were.
@@ -2023,6 +2098,28 @@ const mendMirrorSliversC = wrapped(mendMirrorSlivers);
  * between two lines, nearly straight through, off the rims, as they were
  * drawn) made into curves.
  */
+/** Nodes at the loose end of a line (not on a rim). */
+export function looseEnds(net) {
+  const A = adjacency(net);
+  return net.nodes.map((q, i) => i).filter((i) => A[i].length === 1 && net.nodes[i].rim < 0);
+}
+/** Finished for cutting: loose lines are taken away, back to where they meet others. */
+export function finishLines(net) {
+  const w = work(net);
+  prune(w);
+  return finish(w);
+}
+/** Whether every line is joined to every other (through other lines). */
+export function connected(net) {
+  const A = adjacency(net), seen = new Uint8Array(net.nodes.length);
+  const start = A.findIndex((l) => l.length);
+  if (start < 0) return true;
+  const st = [start];
+  seen[start] = 1;
+  while (st.length) { const x = st.pop(); for (const k of A[x]) { const y = other(net.edges[k], x); if (!seen[y]) { seen[y] = 1; st.push(y); } } }
+  return A.every((l, i) => !l.length || seen[i]);
+}
+
 export function legacyCurves(net, shape) { return collapse(markCurves(net, shape), shape); }
 export {
   mendC as mend, addLinesC as addLines, addPathsC as addPaths, tidyC as tidy, mergeFacesC as mergeFaces,
