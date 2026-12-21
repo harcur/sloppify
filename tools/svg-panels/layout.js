@@ -18,6 +18,7 @@
 // other and from panels that kept their place. All sizes are millimetres.
 
 import { panelColour, PLAIN_FILL, GHOST_OPACITY, ringsToPath } from './geometry.js';
+import { searchSync } from './search.js';
 
 export const UNIT_MM = { mm: 1, cm: 10, in: 25.4, pt: 25.4 / 72, pc: 25.4 / 6, px: 25.4 / 96, '': 25.4 / 96 };
 
@@ -125,20 +126,37 @@ export function rasterize(rings, c, d, gx = 0, gy = 0) {
     }
     spans.push(row);
   }
-  return { x0, y0, w, h, spans, edge };
+  // For quick rejects: each row's longest span, the rows by it (longest
+  // first, where a clash is most likely), and the cells covered.
+  const longest = spans.map((row) => { let m = 0; for (let n = 0; n < row.length; n += 2) m = Math.max(m, row[n + 1] - row[n] + 1); return m; });
+  const order = Int32Array.from(longest.map((_, j) => j).filter((j) => longest[j]).sort((a, b) => longest[b] - longest[a]));
+  let cells = 0;
+  for (let n = 0; n < g.length; n++) cells += g[n];
+  // The widest single span, for finding where a raster may go along a row.
+  let wide = 0, wideFrom = 0, wideTo = -1;
+  spans.forEach((row, j) => { for (let n = 0; n < row.length; n += 2) if (row[n + 1] - row[n] > wideTo - wideFrom) { wide = j; wideFrom = row[n]; wideTo = row[n + 1]; } });
+  return { x0, y0, w, h, spans, edge, longest, order, cells, wide, wideFrom, wideTo };
 }
 
 function makeSheet(cols, rows) {
   // box: the cells all placed panels span so far, [x0, y0, x1, y1), or null.
-  return { cols, rows, grid: new Uint8Array(cols * rows), pre: new Int32Array((cols + 1) * rows), parts: [], box: null };
+  // run: each row's longest free run of cells; runs: its free runs [first, last, ...];
+  // taken: its cells in use; free: free cells in all.
+  const run = new Int32Array(rows).fill(cols);
+  const all = Int32Array.of(0, cols - 1);
+  return { cols, rows, grid: new Uint8Array(cols * rows), pre: new Int32Array((cols + 1) * rows), run, runs: new Array(rows).fill(all), taken: new Int32Array(rows), free: cols * rows, parts: [], box: null };
+}
+
+function cloneSheet(s) {
+  return { ...s, grid: s.grid.slice(), pre: s.pre.slice(), run: s.run.slice(), runs: s.runs.slice(), taken: s.taken.slice(), parts: s.parts.slice(), box: s.box && s.box.slice() };
 }
 
 // -1 when a raster fits at (X, Y); otherwise the next column worth trying on
 // this row (past the occupied cell that blocked it).
 function fits(sheet, r, X, Y) {
-  const { cols, pre, grid } = sheet, stride = cols + 1;
-  for (let k = 0; k < r.h; k++) {
-    const s = r.spans[k], y = Y + k, base = y * stride + X;
+  const { cols, pre, grid } = sheet, stride = cols + 1, order = r.order;
+  for (let o = 0; o < order.length; o++) {
+    const k = order[o], s = r.spans[k], y = Y + k, base = y * stride + X;
     for (let n = 0; n < s.length; n += 2) {
       if (pre[base + s[n + 1] + 1] - pre[base + s[n]] > 0) {
         let x = X + s[n + 1];
@@ -160,22 +178,30 @@ function stamp(sheet, r, X, Y) {
     if (y < 0 || y >= rows) continue;
     const s = r.spans[k];
     for (let n = 0; n < s.length; n += 2) for (let x = Math.max(0, X + s[n]); x <= Math.min(cols - 1, X + s[n + 1]); x++) grid[y * cols + x] = 1;
-    let sum = 0;
-    for (let x = 0; x < cols; x++) { pre[y * (cols + 1) + x] = sum; sum += grid[y * cols + x]; }
+    let sum = 0, gap = 0, most = 0;
+    const runs = [];
+    for (let x = 0; x < cols; x++) {
+      pre[y * (cols + 1) + x] = sum;
+      const v = grid[y * cols + x];
+      sum += v;
+      if (v) { if (gap) runs.push(x - gap, x - 1); gap = 0; } else gap++;
+      if (gap > most) most = gap;
+    }
+    if (gap) runs.push(cols - gap, cols - 1);
+    sheet.runs[y] = Int32Array.from(runs);
     pre[y * (cols + 1) + cols] = sum;
+    sheet.free -= sum - sheet.taken[y];
+    sheet.taken[y] = sum;
+    sheet.run[y] = most;
   }
 }
 
-// The top-most (then left-most) place a raster fits, up to (maxX, maxY), or null.
-function firstFit(sheet, r, maxX, maxY) {
-  for (let Y = 0; Y <= maxY && Y + r.h <= sheet.rows; Y++) {
-    for (let X = 0; X <= maxX && X + r.w <= sheet.cols;) {
-      const next = fits(sheet, r, X, Y);
-      if (next < 0) return { X, Y };
-      X = Math.max(X + 1, next);
-    }
-  }
-  return null;
+// Whether a raster might fit somewhere on row Y: its widest rows each need a
+// free run at least as long. A cheap test before the exact one.
+function rowMayFit(sheet, r, Y) {
+  const { run } = sheet, order = r.order, n = Math.min(4, order.length);
+  for (let o = 0; o < n; o++) if (run[Y + order[o]] < r.longest[order[o]]) return false;
+  return true;
 }
 
 // How much of a raster's edge touches something at (X, Y): placed panels, or
@@ -202,23 +228,35 @@ function boxGrowth(sheet, r, X, Y) {
 // The best placement among the left-most fit on every row, up to (maxX, maxY),
 // or null. pull: [weight of touching other panels and the sheet edge, weight
 // of staying near the top], or 'box' for the smallest span of all placed
-// panels; ties go to the higher one.
-function bestFit(sheet, r, maxX, maxY, x1, y1, pull) {
+// panels; ties go to the higher one. floor: the score to beat, from another
+// angle of the same panel (with 'box', ties with it still count); rows that
+// can't beat it aren't searched.
+function bestFit(sheet, r, maxX, maxY, x1, y1, pull, floor = -Infinity) {
   let best = null;
   const box = pull === 'box', topOnly = !box && !pull[0];
   const area = sheet.cols * sheet.rows;
+  if (sheet.free < r.cells) return null;
   for (let Y = 0; Y <= maxY && Y + r.h <= sheet.rows; Y++) {
-    // Further down only makes the box taller: stop once it can't beat the best.
-    if (box && best && sheet.box) {
-      const b = sheet.box;
-      const low = (b[2] - b[0]) * (Math.max(b[3], Y + r.h) - Math.min(b[1], Y)) / area;
-      if (Y >= b[1] && low >= -best.score - 1e-12) break;
-    }
-    for (let X = 0; X <= maxX && X + r.w <= sheet.cols;) {
+    // Further down only makes the box taller, or the pull to the top weaker:
+    // stop once nothing further down can beat the best.
+    if (box) {
+      if (sheet.box && Y >= sheet.box[1]) {
+        const b = sheet.box;
+        const low = (b[2] - b[0]) * (Math.max(b[3], Y + r.h) - b[1]) / area;
+        if (best ? low >= -best.score - 1e-12 : low > -floor + 1e-9) break;
+      }
+    } else if (pull[0] - ((Y + r.h) / sheet.rows) * pull[1] <= (best ? best.score : floor) + 1e-9) break;
+    if (!rowMayFit(sheet, r, Y)) continue;
+    // Only where the raster's widest row lies in one free run of its row.
+    const runs = sheet.runs[Y + r.wide], a = r.wideFrom, z = r.wideTo;
+    for (let X = 0, n = 0; X <= maxX && X + r.w <= sheet.cols;) {
+      while (n < runs.length && runs[n + 1] - z < X) n += 2;
+      if (n >= runs.length) break;
+      if (runs[n] - a > X) { X = runs[n] - a; continue; }
       const next = fits(sheet, r, X, Y);
       if (next < 0) {
         const score = box ? -boxGrowth(sheet, r, X, Y) : (pull[0] ? contact(sheet, r, X, Y, x1, y1) * pull[0] : 0) - ((Y + r.h) / sheet.rows) * pull[1];
-        if (!best || score > best.score + 1e-9) best = { X, Y, score };
+        if (best ? score > best.score + 1e-9 : box ? score >= floor - 1e-9 : score > floor + 1e-9) best = { X, Y, score };
         break;
       }
       X = Math.max(X + 1, next);
@@ -304,18 +342,33 @@ function bestWindows(parts, Wu, Hu, turns, n = 1) {
   return out;
 }
 
+// Placement styles: nestle against neighbours with a pull towards the top,
+// top-most first (the fastest), or keep everything placed in the smallest box
+// (as SVGnest does).
+const PULLS = { top: [0, 1], nestle: [1, 0.5], box: 'box' };
+
 /**
+ * Everything needed to lay out one set of panels on sheets, many times over.
  * panels: [{ rings, area }] in millimetres.
  * sheet: { width, height, margin, spacing, rotate }. With rotate, panels may
  * turn to any angle that helps.
- * Several layouts are tried (packing orders, and whether later sheets keep
- * the original layout); the one with the fewest sheets wins, then the one
- * using least of its last sheet. budget: milliseconds to spend on that.
- * Returns { sheets: [{ parts: [{ index, rings, moved }], used: { width, height } }], tooLarge: [index] }.
+ * Returns { tooLarge, info, run }. info describes the choices an attempt can
+ * make: { count, windows, angles: [angles per panel], orders: [panel order] }.
+ * run(attempt) lays out once and returns { sheets, score, last }. An attempt is
+ * plain data, so it can be sent to another worker:
+ *   order: placeable panels (0 .. count - 1) in the order to place them,
+ *   later: whether later sheets may keep the original layout,
+ *   win: which of the best positions for sheet 1 (0 .. windows - 1),
+ *   pull: 'top', 'box' or 'nestle',
+ *   turn: null, or per panel an index into its angles to use (-1: any).
+ * score: [sheets, panel area on the last sheet, area of the last sheet used],
+ * lower is better. last: the panels moved onto the last sheet (0 .. count - 1).
  */
-export function layoutSheets(panels, { width, height, margin = 5, spacing = 2, rotate = true, budget = 2000 } = {}) {
+export function createPacker(panels, { width, height, margin = 5, spacing = 2, rotate = true } = {}) {
   const Wu = width - 2 * margin, Hu = height - 2 * margin;
-  if (!(Wu > 0 && Hu > 0)) return { sheets: [], tooLarge: panels.map((_, i) => i), error: 'sheet' };
+  if (!(Wu > 0 && Hu > 0)) {
+    return { tooLarge: panels.map((_, i) => i), error: 'sheet', info: { count: 0, windows: 0, angles: [], orders: [] }, run: () => ({ sheets: [], score: [0, 0] }) };
+  }
   const c = Math.max(Math.min(Wu, Hu) / 400, 0.1);
   const d = Math.ceil(spacing / 2 / c - 1e-9);
   // The grid reaches d cells into the margin, so spacing never counts against the sheet edge.
@@ -330,7 +383,7 @@ export function layoutSheets(panels, { width, height, margin = 5, spacing = 2, r
     return { index, rings: p.rings, area: Math.abs(p.area), box, angles: orientations(p.rings[0], rotate), cache: new Map() };
   });
   // A panel turned by angle a, with its raster in its own frame (top-left at its box).
-  const shapeAt = (p, a) => {
+  const shapeAt = (p, a, raster = true) => {
     if (!p.cache.has(a)) {
       const cs = Math.cos(a), sn = Math.sin(a);
       const rings = a ? mapRings(p.rings, (x, y) => [x * cs - y * sn, x * sn + y * cs]) : p.rings;
@@ -339,7 +392,7 @@ export function layoutSheets(panels, { width, height, margin = 5, spacing = 2, r
       p.cache.set(a, { rings, b, fits: w <= Wu + e && h <= Hu + e, r: null });
     }
     const shape = p.cache.get(a);
-    if (shape.fits && !shape.r) shape.r = rasterize(shape.rings, c, d, shape.b.minX, shape.b.minY);
+    if (raster && shape.fits && !shape.r) shape.r = rasterize(shape.rings, c, d, shape.b.minX, shape.b.minY);
     return shape;
   };
   const fitsEmpty = (p) => {
@@ -353,120 +406,144 @@ export function layoutSheets(panels, { width, height, margin = 5, spacing = 2, r
     }
     return false;
   };
-  const tooLarge = parts.filter((p) => !fitsEmpty(p)).map((p) => p.index);
-  const placeable = parts.filter(fitsEmpty);
+  const fitting = parts.map(fitsEmpty);
+  // Angles in steps of 15° not among a panel's own, that fit a sheet.
+  const STEP = Math.PI / 12;
+  const fineAngles = (p) => {
+    if (!p.fine) {
+      p.fine = [];
+      for (let i = 0; i < 24; i++) {
+        const a = i * STEP;
+        if (p.angles.some((b) => Math.abs(b - a) < 1e-3)) continue;
+        if (shapeAt(p, a, false).fits) p.fine.push(a); else p.cache.delete(a);
+      }
+    }
+    return p.fine;
+  };
+  const tooLarge = parts.filter((_, i) => !fitting[i]).map((p) => p.index);
+  const placeable = parts.filter((_, i) => fitting[i]);
+  placeable.forEach((p, k) => { p.k = k; });
+  const kOf = new Map(placeable.map((p) => [p.index, p.k]));
+  const areaOf = new Map(placeable.map((p) => [p.index, p.area]));
   const firstWindows = bestWindows(placeable, Wu, Hu, rotate ? [0, 1] : [0], 3);
+  // Panels kept in their layout, moved and rastered, and sheet 1 with them on it.
+  const keptCache = new Map(), firstSheets = new Map();
 
-  // One layout, for one way of choosing.
-  const run = ({ order, laterWindows, firstWindow, pull }) => {
+  // One layout, for one attempt.
+  const run = ({ order, later = false, win = 0, pull = 'top', turn = null }) => {
+    const rank = new Int32Array(placeable.length);
+    order.forEach((k, i) => { rank[k] = i; });
+    const byRank = (a, b) => rank[a.k] - rank[b.k];
+    const style = PULLS[pull] || PULLS.top;
+    const firstWindow = firstWindows[win] || firstWindows[0];
     const sheets = [];
     let remaining = placeable;
-    const keep = (sheet, win) => {
-      const chunk = boundsOf(win.kept.map((p) => {
+    const keep = (sheet, w) => {
+      const chunk = boundsOf(w.kept.map((p) => {
         const b = p.box;
-        return win.k ? [-b.maxY, b.minX, -b.minY, b.maxX] : [b.minX, b.minY, b.maxX, b.maxY];
+        return w.k ? [-b.maxY, b.minX, -b.minY, b.maxX] : [b.minX, b.minY, b.maxX, b.maxY];
       }));
       const dx = margin - chunk.minX, dy = margin - chunk.minY;
-      for (const p of win.kept) {
-        const rings = mapRings(p.rings, win.k ? (x, y) => [-y + dx, x + dy] : (x, y) => [x + dx, y + dy]);
+      for (const p of w.kept) {
+        const key = `${p.k}|${w.k}|${dx}|${dy}`;
+        if (!keptCache.has(key)) {
+          const rings = mapRings(p.rings, w.k ? (x, y) => [-y + dx, x + dy] : (x, y) => [x + dx, y + dy]);
+          keptCache.set(key, { rings, r: rasterize(rings, c, d, gx, gx) });
+        }
+        const { rings, r } = keptCache.get(key);
         sheet.parts.push({ index: p.index, rings, moved: false });
-        const r = rasterize(rings, c, d, gx, gx);
         stamp(sheet, r, r.x0, r.y0);
       }
-      const kept = new Set(win.kept);
+      const kept = new Set(w.kept);
       remaining = remaining.filter((p) => !kept.has(p));
     };
+    // The angles to try for a panel: the one this attempt asks for, if it fits, or all.
+    const anglesOf = (p) => {
+      const forced = turn && turn[p.k] >= 0 ? p.angles[turn[p.k]] : undefined;
+      return forced !== undefined && shapeAt(p, forced).fits ? [forced] : p.angles;
+    };
+    // Places a panel on a sheet at the best of these angles; false if none fits.
+    const place = (s, p, list) => {
+      let best = null;
+      for (const a of list) {
+        const shape = shapeAt(p, a);
+        if (!shape.fits) continue;
+        const pos = bestFit(s, shape.r, Math.floor((Wu - (shape.b.maxX - shape.b.minX)) / c + e), Math.floor((Hu - (shape.b.maxY - shape.b.minY)) / c + e), edgeX, edgeY, style, best ? best.pos.score : -Infinity);
+        if (pos && (!best || pos.score > best.pos.score + 1e-9 || (pos.score > best.pos.score - 1e-9 && pos.Y + shape.r.h < best.pos.Y + best.shape.r.h))) best = { pos, shape };
+      }
+      if (!best) return false;
+      const { pos, shape } = best;
+      const dx = margin + pos.X * c - shape.b.minX, dy = margin + pos.Y * c - shape.b.minY;
+      stamp(s, shape.r, pos.X, pos.Y);
+      s.parts.push({ index: p.index, rings: mapRings(shape.rings, (x, y) => [x + dx, y + dy]), moved: true });
+      return true;
+    };
     while (remaining.length) {
-      const sheet = makeSheet(cols, rows);
+      const first = !sheets.length;
+      const ready = first && firstSheets.get(win);
+      const sheet = ready ? cloneSheet(ready.sheet) : makeSheet(cols, rows);
       sheet.failed = new Set();
+      sheet.failedFine = new Set();
       sheets.push(sheet);
-      // Keep the drawing's own layout where a large enough piece of it fits.
-      const win = sheets.length === 1 ? firstWindow : laterWindows ? bestWindows(remaining, Wu, Hu, rotate ? [0, 1] : [0])[0] : null;
-      if (win && win.kept.length && (sheets.length === 1 || win.area >= 0.4 * Wu * Hu)) keep(sheet, win);
+      if (ready) remaining = ready.remaining;
+      else {
+        // Keep the drawing's own layout where a large enough piece of it fits.
+        const w = first ? firstWindow : later ? bestWindows(remaining, Wu, Hu, rotate ? [0, 1] : [0])[0] : null;
+        if (w && w.kept.length && (first || w.area >= 0.4 * Wu * Hu)) keep(sheet, w);
+        if (first) firstSheets.set(win, { sheet: cloneSheet(sheet), remaining });
+      }
       // Move the rest into free space, on the first sheet that has room.
-      remaining = [...remaining].sort(order);
+      remaining = [...remaining].sort(byRank);
       const left = [];
       for (const p of remaining) {
         let done = false;
         for (const s of sheets) {
           if (s.failed.has(p.index)) continue;
-          let best = null;
-          for (const a of p.angles) {
-            const shape = shapeAt(p, a);
-            if (!shape.fits) continue;
-            const pos = bestFit(s, shape.r, Math.floor((Wu - (shape.b.maxX - shape.b.minX)) / c + e), Math.floor((Hu - (shape.b.maxY - shape.b.minY)) / c + e), edgeX, edgeY, pull);
-            if (pos && (!best || pos.score > best.pos.score + 1e-9 || (pos.score > best.pos.score - 1e-9 && pos.Y + shape.r.h < best.pos.Y + best.shape.r.h))) best = { pos, shape };
+          if (place(s, p, anglesOf(p))) { done = true; break; }
+          s.failed.add(p.index);
+        }
+        // Before it goes to a new sheet: any angle in steps of 15°, into the gaps left.
+        if (!done && rotate) {
+          const fine = fineAngles(p);
+          for (const s of sheets) {
+            if (s.failedFine.has(p.index)) continue;
+            if (place(s, p, fine)) { done = true; break; }
+            s.failedFine.add(p.index);
           }
-          if (!best) { s.failed.add(p.index); continue; }
-          const { pos, shape } = best;
-          const dx = margin + pos.X * c - shape.b.minX, dy = margin + pos.Y * c - shape.b.minY;
-          stamp(s, shape.r, pos.X, pos.Y);
-          s.parts.push({ index: p.index, rings: mapRings(shape.rings, (x, y) => [x + dx, y + dy]), moved: true });
-          done = true;
-          break;
         }
         if (!done) left.push(p);
       }
       if (left.length === remaining.length && !sheet.parts.length) break;
       remaining = left;
     }
-    return sheets.map((s) => {
+    const out = sheets.map((s) => {
       const b = boundsOf(s.parts.map((p) => p.rings[0]));
-      return { parts: s.parts, used: { width: Math.max(0, b.maxX), height: Math.max(0, b.maxY) } };
+      return { parts: s.parts.map((p) => ({ ...p })), used: { width: Math.max(0, b.maxX), height: Math.max(0, b.maxY) } };
     });
+    const last = out.at(-1), lastSheet = sheets.at(-1);
+    const moved = lastSheet ? lastSheet.parts.filter((q) => q.moved).map((q) => kOf.get(q.index)) : [];
+    const spill = lastSheet ? lastSheet.parts.reduce((a, q) => a + areaOf.get(q.index), 0) : 0;
+    return { sheets: out, score: [out.length, spill, last ? last.used.width * last.used.height : 0], last: moved };
   };
 
+  // Three packing orders to start from: largest area, longest side, largest box.
   const side = (p) => Math.max(p.box.maxX - p.box.minX, p.box.maxY - p.box.minY);
-  const orders = [
-    (a, b) => b.area - a.area,
-    (a, b) => side(b) - side(a),
-    (a, b) => (b.box.maxX - b.box.minX) * (b.box.maxY - b.box.minY) - (a.box.maxX - a.box.minX) * (a.box.maxY - a.box.minY),
-  ];
-  // Placement styles: nestle against neighbours with a pull towards the top,
-  // top-most first, or keep everything placed in the smallest box (as SVGnest does).
-  // Two phases. First the fewest sheets: packing orders and layouts, placed
-  // top-most first (the fastest style), then shuffles of the best order. Then
-  // the most compact last sheet: the best order again, placed so everything
-  // stays in the smallest box (as SVGnest does) or nestled against neighbours.
-  const TOP = [0, 1], NESTLE = [1, 0.5];
-  const tries = [];
-  for (const order of orders) for (const laterWindows of [true, false]) tries.push({ order, laterWindows, firstWindow: firstWindows[0], pull: TOP });
-  for (const firstWindow of firstWindows.slice(1)) tries.push({ order: orders[0], laterWindows: false, firstWindow, pull: TOP });
-  const score = (sheets) => {
-    const last = sheets.at(-1);
-    return [sheets.length, last ? last.used.width * last.used.height : 0];
-  };
-  const better = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1] - 1e-6);
-  const start = Date.now();
-  const sheetsBudget = budget * 0.6;
-  let best = null;
-  const attempt = (t) => {
-    const sheets = run(t);
-    const sc = score(sheets);
-    if (!best || better(sc, best.sc)) best = { sheets, sc, t };
-  };
-  for (const t of tries) {
-    if (best && Date.now() - start > sheetsBudget) break;
-    attempt(t);
-  }
-  // Small shuffles of the best order so far.
-  let seed = 12345;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  while (Date.now() - start < sheetsBudget && placeable.length > 2) {
-    const base = [...placeable].sort(best.t.order);
-    for (let n = 0; n < Math.max(1, base.length >> 3); n++) {
-      const i = Math.floor(rnd() * base.length), j = Math.min(base.length - 1, i + 1 + Math.floor(rnd() * 3));
-      [base[i], base[j]] = [base[j], base[i]];
-    }
-    const rank = new Map(base.map((p, i) => [p, i]));
-    attempt({ ...best.t, order: (a, b) => rank.get(a) - rank.get(b) });
-  }
-  // Compact the last sheet: always try both other styles once on the best order.
-  if (best) {
-    const found = best.t;
-    for (const pull of ['box', NESTLE]) attempt({ ...found, pull });
-  }
-  return { sheets: best ? best.sheets : [], tooLarge };
+  const boxArea = (p) => (p.box.maxX - p.box.minX) * (p.box.maxY - p.box.minY);
+  const orders = [(p) => p.area, side, boxArea].map((f) => [...placeable].sort((a, b) => f(b) - f(a)).map((p) => p.k));
+  const info = { count: placeable.length, windows: firstWindows.length, angles: placeable.map((p) => p.angles.length), orders };
+  return { tooLarge, info, run };
+}
+
+/**
+ * Lays panels out on sheets in this thread: the search in search.js, for
+ * about budget milliseconds. See createPacker for panels and the sheet.
+ * Returns { sheets: [{ parts: [{ index, rings, moved }], used: { width, height } }], tooLarge: [index] }.
+ */
+export function layoutSheets(panels, { budget = 2000, seed = 1, ...sheet } = {}) {
+  const packer = createPacker(panels, sheet);
+  if (packer.error) return { sheets: [], tooLarge: packer.tooLarge, error: packer.error };
+  const best = searchSync(packer, budget, seed);
+  return { sheets: best ? best.sheets : [], tooLarge: packer.tooLarge };
 }
 
 const fmt = (v) => String(Number(v.toFixed(3)));
