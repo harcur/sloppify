@@ -14,10 +14,24 @@
 // neighbours swap, a panel's angle changes. Children of the fittest are bred
 // one at a time (a steady state), so busy workers never wait for a whole
 // generation, and the best attempts always survive. Fitness is the layout's
-// score: fewest sheets, then least of the last sheet used.
+// score: fewest sheets, then least panel area left over for the last sheet,
+// then least of the last sheet used. A child may also take the panels that
+// ended up on its parent's last sheet and place them first, so they find room
+// on the sheets before it.
 
-/** Whether score a is better than b ([sheets, last sheet area], lower is better). */
-export const better = (a, b) => !b || a[0] < b[0] || (a[0] === b[0] && a[1] < b[1] - 1e-6);
+/**
+ * Whether score a is better than b: [sheets, panel area on the last sheet,
+ * area of the last sheet used], lower is better, in that order.
+ */
+export function better(a, b) {
+  if (!b) return true;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i] ?? 0, e = i ? 1e-6 : 0;
+    if (x < y - e) return true;
+    if (x > y + e) return false;
+  }
+  return false;
+}
 
 export const POPULATION = 16;
 const PULLS = ['top', 'box', 'nestle'];
@@ -28,7 +42,7 @@ const keyOf = (a) => `${a.order.join(',')}|${a.later ? 1 : 0}|${a.win}|${a.pull}
  * info: { count, windows, angles: [angles per panel], orders: [panel order] }, from createPacker.
  * Returns { next, report, compaction, best, attempts }:
  *   next(): an attempt to try, or null when there is nothing new to try;
- *   report(attempt, score): its result;
+ *   report(attempt, score, last): its result; last: the panels (0 .. count - 1) on its last sheet;
  *   compaction(): the best attempt so far in the placement styles not yet tried with it.
  */
 export function createSearch(info, { seed = 1 } = {}) {
@@ -46,7 +60,7 @@ export function createSearch(info, { seed = 1 } = {}) {
   const pop = []; // [{ attempt, score, key }], best first
   const state = { best: null, attempts: 0 };
 
-  const report = (attempt, score) => {
+  const report = (attempt, score, last = null) => {
     state.attempts++;
     if (!score) return;
     if (better(score, state.best && state.best.score)) state.best = { attempt, score };
@@ -55,15 +69,28 @@ export function createSearch(info, { seed = 1 } = {}) {
     if (pop.length >= POPULATION && !better(score, pop.at(-1).score)) return;
     let i = pop.length;
     while (i > 0 && better(score, pop[i - 1].score)) i--;
-    pop.splice(i, 0, { attempt, score, key });
+    pop.splice(i, 0, { attempt, score, key, last: score[0] > 1 && last && last.length ? last : null });
     if (pop.length > POPULATION) pop.pop();
   };
 
   // The fitter of two picked at random (the population is sorted, best first).
-  const pick = () => pop[Math.min(int(pop.length), int(pop.length))].attempt;
+  const pickEntry = () => pop[Math.min(int(pop.length), int(pop.length))];
+  const pick = () => pickEntry().attempt;
+
+  // The panels left over for the last sheet go first (some of them, at times),
+  // the rest keeping their order.
+  const promote = (entry) => {
+    let first = entry.last;
+    if (first.length > 1 && rnd() < 0.5) first = first.filter(() => rnd() < 0.5);
+    if (!first.length) first = [entry.last[int(entry.last.length)]];
+    const inFirst = new Set(first);
+    return first.concat(entry.attempt.order.filter((k) => !inFirst.has(k)));
+  };
 
   const breed = () => {
-    const a = pick();
+    const ea = pickEntry();
+    const a = ea.attempt;
+    if (ea.last && rnd() < 0.25) return { ...a, order: promote(ea) };
     const b = pop.length > 1 ? pick() : a;
     let order = a.order, turn = a.turn;
     if (b !== a && count > 1 && rnd() < 0.7) {
@@ -142,7 +169,7 @@ export function searchSync(packer, budget = 2000, seed = 1) {
   let best = null;
   const use = (a) => {
     const r = packer.run(a);
-    search.report(a, r.score);
+    search.report(a, r.score, r.last);
     if (better(r.score, best && best.score)) best = { ...r, attempt: a };
   };
   for (let a = search.next(); a; a = search.next()) {
@@ -169,7 +196,7 @@ export function createOptimiser(info, runners, { seed = 1 } = {}) {
   const use = async (runner, a, onBetter) => {
     const r = await runner.run(a, best && best.score);
     if (!r || r.error) { search.report(a, null); return; }
-    search.report(a, r.score);
+    search.report(a, r.score, r.last);
     if (r.sheets && better(r.score, best && best.score)) {
       best = { sheets: r.sheets, score: r.score, attempt: a };
       onBetter(best);
@@ -246,7 +273,7 @@ export function localRunner(packer) {
       // Let messages through between attempts, such as a request to stop.
       await new Promise((resolve) => setTimeout(resolve, 0));
       const r = packer.run(attempt);
-      return { score: r.score, sheets: better(r.score, best) ? r.sheets : null };
+      return { score: r.score, last: r.last, sheets: better(r.score, best) ? r.sheets : null };
     },
   };
 }

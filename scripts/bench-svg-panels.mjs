@@ -94,18 +94,21 @@ if (!isMainThread) {
       const opt = createOptimiser(first.info, pool.map(({ client }) => client.runner(key)), { seed: i + 1 });
       await opt.round(budget * 0.6);
       const sc = opt.best.score;
-      sheets += sc[0]; share += sc[1] / area;
-      line = `${sc[0]} sheets, last ${Math.round((sc[1] / area) * 100)}%, ${opt.attempts} attempts`;
+      sheets += sc[0]; share += sc[2] / area;
+      line = `${sc[0]} sheets, last ${Math.round((sc[2] / area) * 100)}%, ${opt.attempts} attempts`;
       if (keep) {
         const end = Date.now() + keep;
         while (Date.now() < end) if (!(await opt.round(Math.min(1500, end - Date.now())))) break;
         const k = opt.best.score;
-        kept += k[0]; keptShare += k[1] / area;
-        line += `; kept on ${keep / 1000} s: ${k[0]} sheets, last ${Math.round((k[1] / area) * 100)}%, ${opt.attempts} attempts`;
+        kept += k[0]; keptShare += k[2] / area;
+        line += `; kept on ${keep / 1000} s: ${k[0]} sheets, last ${Math.round((k[2] / area) * 100)}%, ${opt.attempts} attempts`;
       }
       attempts += opt.attempts;
     }
-    console.log(`drawing ${i + 1}: ${panels.length} panels, sheet ${Math.round(sheet.width)} × ${Math.round(sheet.height)}: ${line} (${Date.now() - t0} ms)`);
+    // No layout can use fewer sheets than the panels' area needs.
+    const usable = (sheet.width - 2 * sheet.margin) * (sheet.height - 2 * sheet.margin);
+    const least = Math.ceil(panels.reduce((a, p) => a + Math.abs(p.area), 0) / usable);
+    console.log(`drawing ${i + 1}: ${panels.length} panels, sheet ${Math.round(sheet.width)} × ${Math.round(sheet.height)}, at least ${least}: ${line} (${Date.now() - t0} ms)`);
   }
   console.log(`total: ${sheets} sheets, last sheets ${Math.round((share / (only ? 1 : count)) * 100)}% used on average${pool ? `, ${workers} workers, ${attempts} attempts` : ''}`);
   if (keep) console.log(`kept on: ${kept} sheets, last sheets ${Math.round((keptShare / (only ? 1 : count)) * 100)}% used on average`);

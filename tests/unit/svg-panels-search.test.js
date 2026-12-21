@@ -128,3 +128,35 @@ test('workers answer through ports: panels once, then attempts; a failed worker 
   assert.deepEqual(await pending, { error: true });
   assert.deepEqual(await dead.init('x', [], sheet), { error: true });
 });
+
+test('scores: with equal sheets, less panel area left for the last sheet beats a smaller last box', () => {
+  assert.ok(better([3, 100, 9000], [3, 400, 10]));
+  assert.ok(better([3, 100, 10], [3, 100, 9000]));
+  assert.ok(!better([3, 100, 10], [3, 100, 10]));
+  assert.ok(better([2, 900, 900], [3, 0, 0]));
+});
+
+test('the packer reports the panels on its last sheet, and the search tries them first', () => {
+  const packer = createPacker(panels, sheet);
+  const r = packer.run({ order: packer.info.orders[0], later: false, win: 0, pull: 'top', turn: null });
+  assert.equal(r.score.length, 3);
+  assert.ok(Array.isArray(r.last));
+  const lastIndices = r.sheets.at(-1).parts.filter((p) => p.moved).length;
+  assert.equal(r.last.length, lastIndices);
+  // A search told that panels 5 and 3 ended up on the last of two sheets.
+  const info = { count: 8, windows: 1, angles: new Array(8).fill(4), orders: [[0, 1, 2, 3, 4, 5, 6, 7]] };
+  const search = createSearch(info, { seed: 3 });
+  for (let a = search.next(); a && a.pull === 'top' && !a.turn && a.order.join() === '0,1,2,3,4,5,6,7'; a = search.next()) {
+    search.report(a, [2, 50, 100], [5, 3]);
+  }
+  const orders = new Set();
+  for (let n = 0; n < 200; n++) {
+    const a = search.next();
+    if (!a) break;
+    assert.ok(isPermutation(a.order, 8));
+    orders.add(a.order.join());
+  }
+  // The leftovers first, the rest in their order; or one of them first.
+  assert.ok(orders.has('5,3,0,1,2,4,6,7'));
+  assert.ok(orders.has('5,0,1,2,3,4,6,7') || orders.has('3,0,1,2,4,5,6,7'));
+});

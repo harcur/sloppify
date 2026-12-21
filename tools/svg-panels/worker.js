@@ -114,7 +114,7 @@ function progressOf(job) {
     attempts += s.opt.attempts;
     if (!best) continue;
     sheets += best.score[0];
-    use += best.score[1] / s.area;
+    use += best.score[2] / s.area;
   }
   return { attempts, sheets, use: job.searches.length ? use / job.searches.length : 0 };
 }
