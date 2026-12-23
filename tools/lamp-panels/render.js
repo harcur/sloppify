@@ -72,6 +72,37 @@ void main() {
   gl_FragColor = vec4(c, 1.0);
 }`;
 
+// The bare shape, smooth: a fine grid of the surface with a normal at each
+// point, lit from over the viewer's shoulder, with a little shine so bumps
+// read. Its inside (seen through the openings) is darker.
+const SURF_VS = `
+attribute vec3 aP;
+attribute vec3 aN;
+uniform vec3 uEye, uR, uU, uF;
+uniform vec4 uProj;
+uniform vec2 uDepth;
+varying vec3 vP, vN;
+void main() {
+  vP = aP; vN = aN;
+  vec3 v = aP - uEye;
+  float z = dot(v, uF);
+  gl_Position = vec4(uProj.x * dot(v, uR) + uProj.y * z, uProj.z * dot(v, uU), uDepth.x * z + uDepth.y, z);
+}`;
+const SURF_FS = `
+precision highp float;
+varying vec3 vP, vN;
+uniform vec3 uEye, uL, uFront, uBack;
+void main() {
+  vec3 V = normalize(uEye - vP), N = normalize(vN);
+  float out_ = dot(N, V) >= 0.0 ? 1.0 : 0.0;
+  if (out_ < 0.5) N = -N;
+  float diff = max(dot(N, uL), 0.0);
+  float spec = pow(max(dot(reflect(-uL, N), V), 0.0), 28.0) * 0.18 * out_;
+  vec3 base = mix(uBack, uFront, out_);
+  vec3 col = base * (0.42 + 0.58 * diff) + vec3(spec);
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}`;
+
 const NEAR = 10, FAR = 20000;
 
 function compile(gl, vs, fs) {
@@ -205,14 +236,24 @@ export function createRender(canvas) {
   let gl = null;
   try { gl = canvas.getContext('webgl2', { antialias: true }) || canvas.getContext('webgl', { antialias: true }); } catch { gl = null; }
   if (!gl) return { ok: false };
-  let prog, bg, count = 0, split = 0, jig = false;
+  let prog, bg, sp, count = 0, split = 0, jig = false, surfN = 0;
   try {
     prog = compile(gl, VS, FS);
     bg = compile(gl, BG_VS, BG_FS);
+    sp = compile(gl, SURF_VS, SURF_FS);
   } catch {
     return { ok: false };
   }
-  const buf = gl.createBuffer(), quad = gl.createBuffer();
+  const buf = gl.createBuffer(), quad = gl.createBuffer(), sbuf = gl.createBuffer(), sidx = gl.createBuffer();
+  const setCam = (u, cam) => {
+    gl.uniform3fv(u.uEye, cam.eye);
+    gl.uniform3fv(u.uR, cam.r);
+    gl.uniform3fv(u.uU, cam.u);
+    gl.uniform3fv(u.uF, cam.f);
+    // Screen x = cx + (v·r) focal / z, y = H/2 − (v·u) focal / z, as clip space.
+    gl.uniform4fv(u.uProj, [(2 * cam.focal) / cam.W, (2 * cam.cx) / cam.W - 1, (2 * cam.focal) / cam.H, 0]);
+    gl.uniform2fv(u.uDepth, [(FAR + NEAR) / (FAR - NEAR), (-2 * FAR * NEAR) / (FAR - NEAR)]);
+  };
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
   const loc = (n) => gl.getAttribLocation(prog.p, n);
@@ -254,13 +295,7 @@ export function createRender(canvas) {
         gl.vertexAttribPointer(k, n, gl.FLOAT, false, 40, off);
       }
       const u = prog.u;
-      gl.uniform3fv(u.uEye, cam.eye);
-      gl.uniform3fv(u.uR, cam.r);
-      gl.uniform3fv(u.uU, cam.u);
-      gl.uniform3fv(u.uF, cam.f);
-      // Screen x = cx + (v·r) focal / z, y = H/2 − (v·u) focal / z, as clip space.
-      gl.uniform4fv(u.uProj, [(2 * cam.focal) / W, (2 * cam.cx) / W - 1, (2 * cam.focal) / H, 0]);
-      gl.uniform2fv(u.uDepth, [(FAR + NEAR) / (FAR - NEAR), (-2 * FAR * NEAR) / (FAR - NEAR)]);
+      setCam(u, cam);
       gl.uniform1f(u.uAlpha, 1);
       gl.drawArrays(gl.TRIANGLES, 0, jig ? split : count);
       // The glass is opaque (seeing the far side through it looked wrong);
@@ -282,7 +317,72 @@ export function createRender(canvas) {
       }
       for (const k of Object.values(A)) if (k >= 0) gl.disableVertexAttribArray(k);
     },
+    /** The bare shape: { data (x y z nx ny nz per point), index (Uint16 triangles) }. */
+    setSurface({ data, index }) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, sbuf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sidx);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.DYNAMIC_DRAW);
+      surfN = index.length;
+    },
+    /** Draws the bare shape over bg; colours are sRGB [r, g, b] 0..1, light a unit vector. */
+    drawSurface(cam, { bg, front, back, light }) {
+      const { W, H } = cam;
+      if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(bg[0], bg[1], bg[2], 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      if (!surfN) return;
+      gl.enable(gl.DEPTH_TEST);
+      gl.useProgram(sp.p);
+      setCam(sp.u, cam);
+      const L = (c) => c.map((x) => x ** 2.2);
+      gl.uniform3fv(sp.u.uL, light);
+      gl.uniform3fv(sp.u.uFront, L(front));
+      gl.uniform3fv(sp.u.uBack, L(back));
+      gl.bindBuffer(gl.ARRAY_BUFFER, sbuf);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sidx);
+      const aP = gl.getAttribLocation(sp.p, 'aP'), aN = gl.getAttribLocation(sp.p, 'aN');
+      gl.enableVertexAttribArray(aP);
+      gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(aN);
+      gl.vertexAttribPointer(aN, 3, gl.FLOAT, false, 24, 12);
+      gl.drawElements(gl.TRIANGLES, surfN, gl.UNSIGNED_SHORT, 0);
+      gl.disableVertexAttribArray(aP);
+      gl.disableVertexAttribArray(aN);
+    },
   };
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); api.ok = false; });
   return api;
+}
+
+/**
+ * The bare shape as a fine grid for setSurface: nu points round, nv + 1 up,
+ * each with its outward normal (from its neighbours, so sculpted bumps
+ * shade smoothly).
+ */
+export function surfaceData(shape, nu = 192, nv = 96) {
+  const TAU = Math.PI * 2, n1 = nu + 1, P = new Array(n1 * (nv + 1));
+  for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) P[j * n1 + i] = i === nu ? P[j * n1] : shape.point((i * TAU) / nu, j / nv);
+  // Outward: checked against the shape's own normal half way up.
+  const mid = Math.round(nv / 2), ref = shape.frame(0, mid / nv).n;
+  const nAt = (i, j) => {
+    const a = P[j * n1 + ((i + 1) % nu)], b = P[j * n1 + ((i - 1 + nu) % nu)];
+    const c = P[Math.min(nv, j + 1) * n1 + i], d = P[Math.max(0, j - 1) * n1 + i];
+    return cross(sub(a, b), sub(c, d));
+  };
+  const flip = dot(nAt(0, mid), ref) < 0 ? -1 : 1;
+  const data = new Float32Array(n1 * (nv + 1) * 6);
+  for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+    const p = P[j * n1 + i], n = nAt(i % nu, j), l = Math.hypot(...n) || 1, o = (j * n1 + i) * 6;
+    data[o] = p[0]; data[o + 1] = p[1]; data[o + 2] = p[2];
+    data[o + 3] = (flip * n[0]) / l; data[o + 4] = (flip * n[1]) / l; data[o + 5] = (flip * n[2]) / l;
+  }
+  const index = new Uint16Array(nu * nv * 6);
+  let k = 0;
+  for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+    const a = j * n1 + i, b = a + 1, c = a + n1, d = c + 1;
+    index[k++] = a; index[k++] = b; index[k++] = d; index[k++] = a; index[k++] = d; index[k++] = c;
+  }
+  return { data, index };
 }

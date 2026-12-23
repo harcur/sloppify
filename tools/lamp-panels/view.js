@@ -7,7 +7,7 @@
 
 import { TAU, sub, dot, cross, norm, add, mul } from './shape.js';
 import { hexOf } from './tint.js';
-import { createRender, buildScene } from './render.js';
+import { createRender, buildScene, surfaceData } from './render.js';
 
 export function createView(canvas) {
   const ctx = canvas.getContext('2d');
@@ -17,7 +17,7 @@ export function createView(canvas) {
   // Bare: the shape's own surface, finely and strongly shaded, with the lead
   // lines drawn on it as wires (for sculpting, where pieces would hide the
   // bumps being made).
-  let bare = false, wires = null;
+  let bare = false, wires = null, areas = null, surfOf = null;
   // Ghost: the bare surface, faint, over the pieces, so the shape being
   // drawn on shows where flat glass can't follow it.
   let ghost = true, ghostCells = null;
@@ -253,6 +253,7 @@ export function createView(canvas) {
     W = w; H = h;
     readColors();
     if (render && shape && mesh?.pieces && drawRender()) return;
+    if (bare && shape && drawSmooth()) return;
     ctx.fillStyle = colors.bg;
     ctx.fillRect(0, 0, W, H);
     if (!shape) return;
@@ -309,6 +310,58 @@ export function createView(canvas) {
     }
     drawTop();
     return true;
+  }
+
+  // The bare shape, smooth, with WebGL; the lines and the pieces (lightly
+  // tinted) drawn over it. False where WebGL isn't there.
+  function glReady() {
+    if (!gl) {
+      glCanvas = document.createElement('canvas');
+      glCanvas.className = 'lp-gl';
+      glCanvas.setAttribute('aria-hidden', 'true');
+      canvas.before(glCanvas);
+      gl = createRender(glCanvas);
+      if (!gl.ok) { glCanvas.remove(); return false; }
+    }
+    if (!gl.ok) { glCanvas.hidden = true; return false; }
+    glCanvas.hidden = false;
+    return true;
+  }
+  const rgbOf = (c) => {
+    ctx.fillStyle = '#000';
+    ctx.fillStyle = c;
+    const v = ctx.fillStyle;
+    if (v[0] === '#') return [1, 3, 5].map((k) => parseInt(v.slice(k, k + 2), 16) / 255);
+    const m = v.match(/[\d.]+/g) || [0, 0, 0];
+    return m.slice(0, 3).map((x) => Number(x) / 255);
+  };
+  function drawSmooth() {
+    if (!glReady()) return false;
+    B = basis();
+    if (surfOf !== shape) { gl.setSurface(surfaceData(shape)); surfOf = shape; sceneOf = null; }
+    const light = norm(add(mul(B.f, -1), add(mul(B.u, 0.6), mul(B.r, -0.4))));
+    gl.drawSurface({ ...B, W, H, cx: CX() }, { bg: rgbOf(colors.bg), front: rgbOf(colors.glass), back: rgbOf(colors.back), light });
+    ctx.clearRect(0, 0, W, H);
+    if (areas) drawAreas();
+    if (wires) drawWires();
+    drawTop();
+    return true;
+  }
+  // Pieces on the bare shape: a light tint where each faces the viewer.
+  function drawAreas() {
+    for (const a of areas) {
+      if (dot(a.n, sub(B.eye, a.c)) <= 0) continue;
+      const sp = a.pts.map(project);
+      if (sp.some((q) => q[2] <= 1)) continue;
+      ctx.beginPath();
+      sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.fillStyle = a.tint ? hexOf(a.tint) : colors.stamp;
+      ctx.globalAlpha = a.tint ? 0.55 : a.hole ? 0 : 0.16;
+      ctx.fill();
+      if (a.sel) { ctx.globalAlpha = 1; ctx.strokeStyle = colors.sel; ctx.lineWidth = 3 * dpr; ctx.stroke(); }
+    }
+    ctx.globalAlpha = 1;
   }
 
   function drawFlat(list) {
@@ -565,7 +618,9 @@ export function createView(canvas) {
     },
     setMesh(m) { mesh = m; redraw(); },
     setBand(b) { band = b ? { ...b } : null; redraw(); },
-    setBare(on) { if (bare !== on) { bare = on; redraw(); } },
+    setBare(on) { if (bare !== on) { bare = on; if (!on && !render && glCanvas) glCanvas.hidden = true; redraw(); } },
+    // Pieces shown as tints on the bare shape: [{pts, n, c, tint, hole, sel}].
+    setAreas(list) { areas = list; redraw(); },
     setGhost(on) { if (ghost !== on) { ghost = on; redraw(); } },
     // The piece holder to show with the finished lamp (triangles), or null.
     setJig(tris) { jig = tris; redraw(); },
@@ -573,7 +628,7 @@ export function createView(canvas) {
     // isn't there.
     setRender(on) {
       render = on;
-      if (!on && glCanvas) glCanvas.hidden = true;
+      if (!on && !bare && glCanvas) glCanvas.hidden = true;
       draw();
       return !on || !!gl?.ok;
     },
