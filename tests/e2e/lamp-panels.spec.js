@@ -468,17 +468,24 @@ test('a click just off the lamp lands on its rim; far off, nothing', async ({ pa
   await canvas(page).focus();
   await page.keyboard.press('d');
   const box = await lampBox(page);
-  // The lamp's lowest point in the middle column, from the drawn pixels.
-  const bottom = await canvas(page).evaluate((c) => {
-    const ctx = c.getContext('2d'), x = Math.round(c.width / 2);
-    const col = ctx.getImageData(x, 0, 1, c.height).data, bg = ctx.getImageData(2, c.height - 2, 1, 1).data;
-    let last = -1;
-    for (let y = 0; y < c.height; y++) {
-      const d = Math.abs(col[y * 4] - bg[0]) + Math.abs(col[y * 4 + 1] - bg[1]) + Math.abs(col[y * 4 + 2] - bg[2]);
-      if (d > 30) last = y;
-    }
-    return (last / c.height) * c.getBoundingClientRect().height;
-  });
+  // The lamp's lowest point in the middle column, from what's on screen (the
+  // shape and its lines are on one canvas, the marks on another).
+  const shot = (await canvas(page).screenshot()).toString('base64');
+  const bottom = await page.evaluate(async ({ shot, mid, h }) => {
+    const bytes = Uint8Array.from(atob(shot), (c) => c.charCodeAt(0));
+    const img = await createImageBitmap(new Blob([bytes], { type: 'image/png' })), k = img.height / h;
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const col = ctx.getImageData(Math.round(mid * k), 0, 1, c.height).data;
+    // (From a little above the bottom, clear of the focus outline.)
+    const end = c.height - Math.round(12 * k), at = (y) => [0, 1, 2].map((d) => col[y * 4 + d]), bg = at(end);
+    let y = end;
+    while (y > 0 && at(y).reduce((a, v, d) => a + Math.abs(v - bg[d]), 0) <= 30) y--;
+    return y / k;
+  }, { shot, mid: box.mid, h: box.height });
+  expect(bottom).toBeGreaterThan(box.height * 0.5);
   const live = page.getByRole('status').first();
   await page.mouse.click(box.x + box.mid, box.y + bottom + 12);
   await expect(live).toHaveText('1 points');
@@ -580,7 +587,8 @@ test('the eraser takes nodes, or whole lines, and undo brings them back', async 
     const find = (v) => (v && typeof v === 'object' ? (Array.isArray(v.nodes) ? v.nodes.length : Object.values(v).map(find).find((x) => x != null)) : null);
     return raw ? find(JSON.parse(raw)) : null;
   });
-  await expect.poll(() => savedNodes(page)).not.toBeNull();
+  // (More than the blank lamp's 48, which was saved first.)
+  await expect.poll(() => savedNodes(page)).toBeGreaterThan(48);
   const nodes = await savedNodes(page);
   await page.keyboard.press('e');
   await page.getByRole('region', { name: 'Tool settings' }).getByText('Nodes', { exact: true }).click();

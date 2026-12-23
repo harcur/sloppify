@@ -78,12 +78,14 @@ void main() {
 const SURF_VS = `
 attribute vec3 aP;
 attribute vec3 aN;
+attribute vec2 aT;
 uniform vec3 uEye, uR, uU, uF;
 uniform vec4 uProj;
 uniform vec2 uDepth;
 varying vec3 vP, vN;
+varying vec2 vT;
 void main() {
-  vP = aP; vN = aN;
+  vP = aP; vN = aN; vT = aT;
   vec3 v = aP - uEye;
   float z = dot(v, uF);
   gl_Position = vec4(uProj.x * dot(v, uR) + uProj.y * z, uProj.z * dot(v, uU), uDepth.x * z + uDepth.y, z);
@@ -91,6 +93,8 @@ void main() {
 const SURF_FS = `
 precision highp float;
 varying vec3 vP, vN;
+varying vec2 vT;
+uniform sampler2D uTint;
 uniform vec3 uEye, uL, uFront, uBack;
 void main() {
   vec3 V = normalize(uEye - vP), N = normalize(vN);
@@ -100,8 +104,49 @@ void main() {
   float spec = pow(max(dot(reflect(-uL, N), V), 0.0), 28.0) * 0.18 * out_;
   vec3 base = mix(uBack, uFront, out_);
   vec3 col = base * (0.42 + 0.58 * diff) + vec3(spec);
-  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  // The pieces, tinted, on the outside (premultiplied).
+  vec4 tint = texture2D(uTint, vT) * out_;
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)) * (1.0 - tint.a) + tint.rgb, 1.0);
 }`;
+
+// Lines on that surface, a few pixels wide: each stretch a strip facing the
+// viewer, moved a little towards them along the line of sight (which leaves
+// it where it is on screen), so the depth test hides just what's behind
+// something. aP is this end, aQ the other, aS which side (and which end).
+const LINE_VS = `
+attribute vec3 aP, aQ, aN;
+attribute vec2 aS;
+uniform vec3 uEye, uR, uU, uF;
+uniform vec4 uProj;
+uniform vec2 uDepth, uPx;
+uniform float uWidth, uLift;
+varying float vFront;
+vec4 at(vec3 p) {
+  vec3 v = p - uEye;
+  v -= normalize(v) * uLift;
+  float z = dot(v, uF);
+  return vec4(uProj.x * dot(v, uR) + uProj.y * z, uProj.z * dot(v, uU), uDepth.x * z + uDepth.y, z);
+}
+void main() {
+  vFront = dot(aN, uEye - aP);
+  vec4 a = at(aP), b = at(aQ);
+  vec2 d = (b.xy / b.w - a.xy / a.w) * uPx * aS.y;
+  float l = length(d);
+  d = l > 1e-6 ? d / l : vec2(1.0, 0.0);
+  // (A little past each end too, so bends have no notch.)
+  vec2 o = (vec2(-d.y, d.x) * aS.x - d * aS.y * 0.4) * uWidth * 0.5;
+  a.xy += o / uPx * a.w;
+  gl_Position = a;
+}`;
+const LINE_FS = `
+precision highp float;
+varying float vFront;
+uniform vec3 uColour;
+void main() {
+  if (vFront < 0.0) discard;
+  gl_FragColor = vec4(uColour, 1.0);
+}`;
+const LIFT = 1.5; // mm
 
 const NEAR = 10, FAR = 20000;
 
@@ -236,15 +281,17 @@ export function createRender(canvas) {
   let gl = null;
   try { gl = canvas.getContext('webgl2', { antialias: true }) || canvas.getContext('webgl', { antialias: true }); } catch { gl = null; }
   if (!gl) return { ok: false };
-  let prog, bg, sp, count = 0, split = 0, jig = false, surfN = 0;
+  let prog, bg, sp, lp, count = 0, split = 0, jig = false, surfN = 0;
   try {
     prog = compile(gl, VS, FS);
     bg = compile(gl, BG_VS, BG_FS);
     sp = compile(gl, SURF_VS, SURF_FS);
+    lp = compile(gl, LINE_VS, LINE_FS);
   } catch {
     return { ok: false };
   }
-  const buf = gl.createBuffer(), quad = gl.createBuffer(), sbuf = gl.createBuffer(), sidx = gl.createBuffer();
+  const buf = gl.createBuffer(), quad = gl.createBuffer(), sbuf = gl.createBuffer(), sidx = gl.createBuffer(), lbuf = gl.createBuffer(), tex = gl.createTexture();
+  let lineCount = 0;
   const setCam = (u, cam) => {
     gl.uniform3fv(u.uEye, cam.eye);
     gl.uniform3fv(u.uR, cam.r);
@@ -258,6 +305,10 @@ export function createRender(canvas) {
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
   const loc = (n) => gl.getAttribLocation(prog.p, n);
   const A = { P: loc('aP'), N: loc('aN'), C: loc('aC'), K: loc('aK') }, AQ = gl.getAttribLocation(bg.p, 'aQ');
+  // The pieces' tint on the bare shape: none until setTint.
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
   const api = {
     ok: true,
     setScene(data) {
@@ -317,13 +368,52 @@ export function createRender(canvas) {
       }
       for (const k of Object.values(A)) if (k >= 0) gl.disableVertexAttribArray(k);
     },
-    /** The bare shape: { data (x y z nx ny nz per point), index (Uint16 triangles) }. */
+    /** The bare shape: { data (x y z nx ny nz, then how far round and down, 0 to 1, per point), index (Uint16 triangles) }. */
     setSurface({ data, index }) {
       gl.bindBuffer(gl.ARRAY_BUFFER, sbuf);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sidx);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.DYNAMIC_DRAW);
       surfN = index.length;
+    },
+    /** Tints the bare shape with a canvas: across it is round the lamp, down it is down the profile. */
+    setTint(image) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    },
+    /** Lines on the bare shape: each { pts, n } (points, and the shape's normal at each). */
+    setLines(lines) {
+      const total = lines.reduce((a, l) => a + Math.max(0, l.pts.length - 1), 0), data = new Float32Array(total * 6 * 11);
+      let o = 0;
+      const put = (p, q, n, side, end) => { data.set(p, o); data.set(q, o + 3); data.set(n, o + 6); data[o + 9] = side; data[o + 10] = end; o += 11; };
+      for (const { pts, n } of lines) for (let k = 0; k + 1 < pts.length; k++) {
+        const a = pts[k], b = pts[k + 1];
+        const corner = (end, side) => (end > 0 ? put(a, b, n[k], side, 1) : put(b, a, n[k + 1], side, -1));
+        corner(1, 1); corner(1, -1); corner(-1, 1); corner(-1, 1); corner(1, -1); corner(-1, -1);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, lbuf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      lineCount = total * 6;
+    },
+    /** Draws the lines over the shape just drawn, hidden behind it by depth; width in pixels, colour sRGB. */
+    drawLines(cam, colour, width) {
+      if (!lineCount) return;
+      gl.useProgram(lp.p);
+      setCam(lp.u, cam);
+      gl.uniform2fv(lp.u.uPx, [cam.W / 2, cam.H / 2]);
+      gl.uniform1f(lp.u.uWidth, width);
+      gl.uniform1f(lp.u.uLift, LIFT);
+      gl.uniform3fv(lp.u.uColour, colour);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lbuf);
+      const at = [['aP', 3, 0], ['aQ', 3, 12], ['aN', 3, 24], ['aS', 2, 36]].map(([name, n, off]) => {
+        const k = gl.getAttribLocation(lp.p, name);
+        gl.enableVertexAttribArray(k);
+        gl.vertexAttribPointer(k, n, gl.FLOAT, false, 44, off);
+        return k;
+      });
+      gl.drawArrays(gl.TRIANGLES, 0, lineCount);
+      for (const k of at) gl.disableVertexAttribArray(k);
     },
     /** Draws the bare shape over bg; colours are sRGB [r, g, b] 0..1, light a unit vector. */
     drawSurface(cam, { bg, front, back, light }) {
@@ -342,14 +432,20 @@ export function createRender(canvas) {
       gl.uniform3fv(sp.u.uBack, L(back));
       gl.bindBuffer(gl.ARRAY_BUFFER, sbuf);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sidx);
-      const aP = gl.getAttribLocation(sp.p, 'aP'), aN = gl.getAttribLocation(sp.p, 'aN');
+      const aP = gl.getAttribLocation(sp.p, 'aP'), aN = gl.getAttribLocation(sp.p, 'aN'), aT = gl.getAttribLocation(sp.p, 'aT');
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(sp.u.uTint, 0);
       gl.enableVertexAttribArray(aP);
-      gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 24, 0);
+      gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 32, 0);
       gl.enableVertexAttribArray(aN);
-      gl.vertexAttribPointer(aN, 3, gl.FLOAT, false, 24, 12);
+      gl.vertexAttribPointer(aN, 3, gl.FLOAT, false, 32, 12);
+      gl.enableVertexAttribArray(aT);
+      gl.vertexAttribPointer(aT, 2, gl.FLOAT, false, 32, 24);
       gl.drawElements(gl.TRIANGLES, surfN, gl.UNSIGNED_SHORT, 0);
       gl.disableVertexAttribArray(aP);
       gl.disableVertexAttribArray(aN);
+      gl.disableVertexAttribArray(aT);
     },
   };
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); api.ok = false; });
@@ -372,11 +468,12 @@ export function surfaceData(shape, nu = 192, nv = 96) {
     return cross(sub(a, b), sub(c, d));
   };
   const flip = dot(nAt(0, mid), ref) < 0 ? -1 : 1;
-  const data = new Float32Array(n1 * (nv + 1) * 6);
+  const data = new Float32Array(n1 * (nv + 1) * 8);
   for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
-    const p = P[j * n1 + i], n = nAt(i % nu, j), l = Math.hypot(...n) || 1, o = (j * n1 + i) * 6;
+    const p = P[j * n1 + i], n = nAt(i % nu, j), l = Math.hypot(...n) || 1, o = (j * n1 + i) * 8;
     data[o] = p[0]; data[o + 1] = p[1]; data[o + 2] = p[2];
     data[o + 3] = (flip * n[0]) / l; data[o + 4] = (flip * n[1]) / l; data[o + 5] = (flip * n[2]) / l;
+    data[o + 6] = i / nu; data[o + 7] = j / nv;
   }
   const index = new Uint16Array(nu * nv * 6);
   let k = 0;

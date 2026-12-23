@@ -17,7 +17,7 @@ export function createView(canvas) {
   // Bare: the shape's own surface, finely and strongly shaded, with the lead
   // lines drawn on it as wires (for sculpting, where pieces would hide the
   // bumps being made).
-  let bare = false, wires = null, areas = null, surfOf = null;
+  let bare = false, wires = null, areas = null, surfOf = null, tintOf = null, linesOf = null;
   // Ghost: the bare surface, faint, over the pieces, so the shape being
   // drawn on shows where flat glass can't follow it.
   let ghost = true, ghostCells = null;
@@ -65,11 +65,12 @@ export function createView(canvas) {
   // isn't drawn or picked, and a piece there isn't drawn, so nothing far
   // can be painted over something near (polygons drawn back to front go
   // wrong where big ones overlap, or the inside shows through).
-  let zmap = null, zkey = '';
-  function depthMap() {
+  // (Two are kept: of the pieces, and of the bare shape.)
+  const zmaps = [null, null];
+  function depthMap(onShape = false) {
     const key = `${cam.yaw},${cam.pitch},${cam.dist},${cam.pan},${W},${H},${inset},${bare},${dpr}`;
-    const src = mesh && !bare ? mesh : surf;
-    if (zmap && zkey === key && zmap.src === src) return zmap;
+    const src = mesh && !bare && !onShape ? mesh : surf, slot = Number(src === surf), kept = zmaps[slot];
+    if (kept && kept.key === key && kept.src === src) return kept;
     B = basis();
     const s = 4 * dpr, gw = Math.ceil(W / s), gh = Math.ceil(H / s), z = new Float32Array(gw * gh).fill(Infinity);
     // And which piece is nearest in each cell: the pieces that show at all.
@@ -103,9 +104,7 @@ export function createView(canvas) {
     }
     const size = shape ? Math.max(shape.maxR, shape.maxY - shape.minY) : 300;
     const shown = new Set(id);
-    zmap = { src, s, gw, gh, z, shown, tol: 4 + 0.02 * size };
-    zkey = key;
-    return zmap;
+    return (zmaps[slot] = { src, key, s, gw, gh, z, shown, tol: 4 + 0.02 * size });
   }
   // Whether a projected point ([x, y, depth]) is in front of, or on, what's
   // drawn there (the map's cell and its neighbours, so a point on an edge
@@ -343,28 +342,33 @@ export function createView(canvas) {
     B = basis();
     if (surfOf !== shape) { gl.setSurface(surfaceData(shape)); surfOf = shape; sceneOf = null; }
     const light = norm(add(mul(B.f, -1), add(mul(B.u, 0.6), mul(B.r, -0.4))));
-    gl.drawSurface({ ...B, W, H, cx: CX() }, { bg: rgbOf(colors.bg), front: rgbOf(colors.glass), back: rgbOf(colors.back), light });
+    const tintKey = colors.stamp;
+    if (tintOf?.areas !== areas || tintOf.key !== tintKey) { gl.setTint(tintMap()); tintOf = { areas, key: tintKey }; }
+    if (linesOf !== wires) { gl.setLines(wires || []); linesOf = wires; }
+    const cam3 = { ...B, W, H, cx: CX() };
+    gl.drawSurface(cam3, { bg: rgbOf(colors.bg), front: rgbOf(colors.glass), back: rgbOf(colors.back), light });
+    gl.drawLines(cam3, rgbOf(colors.lead), 1.5 * dpr);
     ctx.clearRect(0, 0, W, H);
-    if (areas) drawAreas();
-    if (wires) drawWires();
     drawTop();
     return true;
   }
-  // Pieces on the bare shape: a light tint where each faces the viewer.
-  function drawAreas() {
-    for (const a of areas) {
-      if (dot(a.n, sub(B.eye, a.c)) <= 0) continue;
-      const sp = a.pts.map(project);
-      if (sp.some((q) => q[2] <= 1)) continue;
-      ctx.beginPath();
-      sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.closePath();
-      ctx.fillStyle = a.tint ? hexOf(a.tint) : colors.stamp;
-      ctx.globalAlpha = a.tint ? 0.55 : a.hole ? 0 : 0.16;
-      ctx.fill();
-      if (a.sel) { ctx.globalAlpha = 1; ctx.strokeStyle = colors.sel; ctx.lineWidth = 3 * dpr; ctx.stroke(); }
+  // Pieces on the bare shape: a light tint, painted flat (round the lamp
+  // across, down the profile down) and laid on the shape, so it follows
+  // its curves and hides behind them.
+  function tintMap() {
+    const c = document.createElement('canvas'), w = c.width = 2048, h = c.height = 1024, g = c.getContext('2d');
+    for (const a of areas || []) {
+      if (a.hole) continue;
+      g.fillStyle = a.tint ? hexOf(a.tint) : colors.stamp;
+      g.globalAlpha = a.tint ? 0.55 : 0.16;
+      // (A piece across where the map starts shows at both its ends.)
+      for (const turn of [-w, 0, w]) {
+        g.beginPath();
+        a.pts.forEach(([th, t], k) => { const x = (th / TAU) * w + turn, y = t * h; if (k) g.lineTo(x, y); else g.moveTo(x, y); });
+        g.fill();
+      }
     }
-    ctx.globalAlpha = 1;
+    return c;
   }
 
   function drawFlat(list) {
@@ -461,18 +465,41 @@ export function createView(canvas) {
     ctx.lineWidth = 1.5 * dpr;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    for (const w of wires) {
-      let pen = false;
-      w.pts.forEach((p, k) => {
-        if (dot(w.n[k], sub(B.eye, p)) < 0) { pen = false; return; }
-        const [x, y, z] = project(p);
-        if (z <= 1) { pen = false; return; }
-        if (pen) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-        pen = true;
-      });
-    }
+    for (const w of wires) trace(w.pts, w.n, false, true);
     ctx.stroke();
     ctx.lineCap = 'butt';
+  }
+
+  // Adds a run of points to the path, leaving out what faces away (with
+  // normals) or is behind something: checked every few pixels, so a line
+  // partly hidden shows just the part that isn't. onShape: behind the
+  // shape, not only the pieces.
+  function trace(pts, n, closed = false, onShape = false) {
+    const at = pts.map(project), m = depthMap(onShape), step = 3 * dpr;
+    let on = false;
+    const put = (x, y, ok) => { if (ok) { if (on) ctx.lineTo(x, y); else ctx.moveTo(x, y); } on = ok; };
+    const faces = (k) => !n || dot(n[k], sub(B.eye, pts[k])) >= 0;
+    const last = closed ? pts.length : pts.length - 1;
+    for (let k = 0; k < last; k++) {
+      const a = at[k], b = at[(k + 1) % pts.length];
+      if (a[2] <= 1 || b[2] <= 1 || !faces(k) || !faces((k + 1) % pts.length)) { on = false; continue; }
+      const c = Math.max(1, Math.min(400, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step)));
+      for (let i = on ? 1 : 0; i <= c; i++) {
+        const q = [0, 1, 2].map((d) => a[d] + ((b[d] - a[d]) * i) / c);
+        put(q[0], q[1], openAt(q, m));
+      }
+    }
+  }
+  // As seenAt, but by the farthest thing drawn right round the point, so a
+  // line on the edge of a fold is whole.
+  function openAt(q, m) {
+    const cx = Math.floor(q[0] / m.s), cy = Math.floor(q[1] / m.s);
+    let far = -Infinity;
+    for (const [x, y] of [[cx, cy], [cx - 1, cy], [cx + 1, cy], [cx, cy - 1], [cx, cy + 1]]) {
+      if (x < 0 || y < 0 || x >= m.gw || y >= m.gh) return true;
+      far = Math.max(far, m.z[y * m.gw + x]);
+    }
+    return q[2] <= far + m.tol;
   }
 
   function drawLabels(list) {
@@ -581,15 +608,11 @@ export function createView(canvas) {
         continue;
       }
       ctx.beginPath();
-      // (With normals, only where it faces the viewer.)
-      let on = false;
-      ov.pts.forEach((p, k) => {
-        if (ov.n && dot(ov.n[k], sub(B.eye, p)) < 0) { on = false; return; }
-        const [x, y] = project(p);
-        if (on) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-        on = true;
-      });
-      if (!ov.open) ctx.closePath();
+      // (Off the shape, as a handle's line or a straight cut is: all of it.)
+      if (ov.free) {
+        ov.pts.map(project).forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        if (!ov.open) ctx.closePath();
+      } else trace(ov.pts, ov.n, !ov.open);
       ctx.setLineDash(ov.dash ? [5 * dpr, 4 * dpr] : []);
       ctx.strokeStyle = colors.sel;
       ctx.lineWidth = (ov.thin ? 1.25 : 2.5) * dpr;
