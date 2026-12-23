@@ -185,7 +185,10 @@ test('the piece holder is closed, prints without overhangs, lets the glass out a
     const b = f.v[(k + 1) % f.v.length];
     for (const [x, y] of [[a, b], [b, a]]) { if (!lines.has(x)) lines.set(x, new Set()); lines.get(x).add(y); }
   });
-  const nodes = [...lines].filter(([, l]) => l.size >= 3).map(([v]) => X(v));
+  // (Where every line at the node is long enough for the whole gap; shorter
+  // ones give some of it up to hold their glass.)
+  const long = (v) => [...lines.get(v)].every((w) => lines.get(w).size < 3 || Math.hypot(...vsub(X(v), X(w))) > 34);
+  const nodes = [...lines].filter(([v, l]) => l.size >= 3 && long(v)).map(([v]) => X(v));
   const outs = mesh.faces.map((f) => ({ n: f.n, P: f.v.map((v) => X(v).map((x, k) => x + f.n[k] * GLASS.thickness)) }));
   let checked = 0;
   for (const p of corners.values()) {
@@ -218,6 +221,52 @@ test('a file handed over in the link comes back the same, and a bad link gives n
   assert.equal(await decodeHandoff(hash, 'svg', 100), null, 'too large');
   assert.equal(await decodeHandoff('#svg=d.AAAA', 'svg'), null);
   assert.equal(await decodeHandoff('', 'svg'), null);
+});
+
+test('the holder supports pieces nearly as small as a grain of rice, with no spikes', () => {
+  const small = N.fillFace(net, shape, middle, 5, {}, 80);
+  const mesh = computeMesh({ shape: profile, net: small }, {}, shape);
+  const pattern = buildPattern(mesh, GLASS), pieces = pattern.pieces;
+  const tiny = pieces.flatMap((p, i) => (p.cut && p.area < 40 ? [i] : []));
+  assert.ok(tiny.length > 60 && Math.min(...tiny.map((i) => pieces[i].area)) < 12, 'some pieces are tiny');
+  const tris = buildJig(mesh, pieces, GLASS, {}, new Set(tiny)), { up, across: ax } = tris, ay = vcross(up, ax);
+  const flat = (q) => [vdot(q, ax), vdot(q, ay)];
+  const at = (F, [x, y], n, o) => [0, 1, 2].map((k) => F.c[k] + F.e1[k] * x + F.e2[k] * y + n[k] * o);
+  const T = tris.map((t) => t.map((p) => [...flat(p), vdot(p, up)]));
+  // The holder's height under a point, or -Infinity.
+  const heightAt = ([x, y]) => T.reduce((best, [a, b, c]) => {
+    const d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    if (Math.abs(d) < 1e-9) return best;
+    const u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / d, v = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / d;
+    return u < 0 || v < 0 || u + v > 1 ? best : Math.max(best, a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]));
+  }, -Infinity);
+  for (const i of tiny) {
+    const F = pieces[i].frame, n = mesh.faces[i].n, cut = pieces[i].cut;
+    const mid = [0, 1].map((k) => cut.reduce((s, q) => s + q[k], 0) / cut.length);
+    let touch = 0;
+    for (let k = 0; k < cut.length; k++) {
+      const b = cut[(k + 1) % cut.length];
+      // Points across the piece: under the glass, or touching it, never through it.
+      for (const f of [0.35, 0.8]) {
+        const q = at(F, [0, 1].map((j) => mid[j] + f * ((cut[k][j] + b[j]) / 2 - mid[j])), n, GLASS.thickness);
+        const h = heightAt(flat(q)) - vdot(q, up);
+        assert.ok(h < 0.1, `piece ${i}: holder ${h.toFixed(2)} mm into the glass`);
+        if (h > -0.1) touch++;
+      }
+    }
+    assert.ok(touch >= 3, `piece ${i} rests on the holder (${touch} points)`);
+  }
+});
+
+test('the holder follows a wavy line, whichever side the middles of its pieces are on', () => {
+  const p = N.insidePoint(net, shape, middle), R = shape.radius(p.th, p.t);
+  const wave = Array.from({ length: 41 }, (_, k) => { const x = (k - 20) * 2; return { th: p.th + x / R, t: p.t + (9 * Math.sin(x / 9)) / shape.L, ...(k > 0 && k < 40 ? { cv: 1 } : {}) }; });
+  const waved = N.addLines(net, shape, wave, { sym: {}, snap: 0.5, endSnap: 30 });
+  const mesh = computeMesh({ shape: profile, net: waved }, {}, shape), pattern = buildPattern(mesh, GLASS);
+  assert.ok(mesh.faces.length > N.faces(net, shape).length - N.holeFaces(net, shape).size, 'the wave splits a piece');
+  const c = shape.point(p.th, p.t), hold = new Set(mesh.faces.flatMap((f, i) => (Math.hypot(...vsub(f.c, c)) < 45 ? [i] : [])));
+  const tris = buildJig(mesh, pattern.pieces, GLASS, {}, hold);
+  assert.ok(tris.length > 500 && tris.every((t) => t.every((q) => q.every(Number.isFinite))));
 });
 
 test('pieces that share a node are held in one part, others apart', () => {

@@ -22,9 +22,13 @@
  *   line with glass on one side only has a lip there; where the piece on
  *   the other side isn't held, the rib stops at the gap.
  * - Plastic melts far below what tacking takes, so round every node where
- *   three or more lines meet the rib keeps an air gap from the glass (and
- *   from every piece near by, as it lifts out); the walls meeting there
- *   cross under the node.
+ *   three or more lines meet the rib drops to a bare wall, an air gap
+ *   below the glass (every piece near by, as it lifts out); the walls
+ *   meeting there cross under the node.
+ * - A short line has no room for that, and the glass must rest on
+ *   something: the cleared stretches shrink, only as far as they must, to
+ *   leave each rib HOLD_PART of its length to hold with. On a small piece
+ *   the ribs' tops stop at its middle, so they make a pad under it.
  *
  * Every rib is a closed solid; where they meet they overlap,
  * which slicers join. Coordinates are the lamp's (mm, y up). No DOM
@@ -40,6 +44,8 @@ export const JIG_DEFAULTS = { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, rid
 // piece may be to the way out (cos, about 1°); and stations too close to
 // tell apart.
 const FIT = 0.3, BAND = 3;
+// The part of every line the glass rests on, however short the line is.
+const HOLD_PART = 0.4;
 const CHAMFER = Math.tan((50 * Math.PI) / 180), FLAT = 0.02, NEAR = 0.05;
 
 /**
@@ -106,13 +112,13 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
   };
   // The outside face of a piece as a plane; the height (along up) of a
   // plane over the point q; the same with the plane moved the air gap out.
-  const plane = (f, inset) => ({ n: f.n, k: dot(f.n, f.c) + hi, inset, c: f.c });
+  const plane = (f, inset) => ({ n: f.n, k: dot(f.n, f.c) + hi, inset });
   const H = (pl, q, out = 0) => dot(q, d) + (pl.k + out - dot(pl.n, q)) / dot(pl.n, d);
   const graph = (pl) => dot(pl.n, d) < -FLAT;
 
   // Lines: their ends and the pieces either side; and round each node, its
-  // lines, pieces and normal.
-  const seams = new Map(), lines = new Map(), around = new Map();
+  // lines.
+  const seams = new Map(), lines = new Map();
   // Each piece's outside face, flat on the bed (for whether a point is
   // under it, as the glass lifts out).
   const by = cross(d, across), flat = (q) => [dot(q, across), dot(q, by)];
@@ -124,10 +130,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       seams.set(key, s);
       for (const v of [a, b]) { if (!lines.has(v)) lines.set(v, []); lines.get(v).push(s); }
     }
-    seams.get(key).side.push({ f, fi, inset: pieces[fi]?.insets?.[k] ?? (glass.gap || 0) / 2 });
-    if (!around.has(a)) around.set(a, []);
-    const pl = plane(f, 0);
-    if (graph(pl)) around.get(a).push(pl);
+    seams.get(key).side.push({ f, fi, from: a, inset: pieces[fi]?.insets?.[k] ?? (glass.gap || 0) / 2 });
   }));
   const junction = (v) => (lines.get(v)?.length || 0) >= 3;
   const joints = [...lines.keys()].filter(junction).map((v) => [v, flat(X(v))]);
@@ -178,8 +181,11 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       const side = norm(cross(dir, m));
       let h = horiz(side);
       h = Math.hypot(...h) > 0.05 ? norm(h) : norm(cross(d, dir));
+      // (A piece's corners go round it counter-clockwise, so it's on the left
+      // of a line it runs along forwards. Its middle can be on either side,
+      // where the line is a curve.)
       const pick = (g) => {
-        const x = S.side.find((q) => g * dot(sub(q.f.c, A), side) > 0);
+        const x = S.side.find((q) => (q.from === ch.nodes[j]) === (g < 0));
         if (!x) return null;
         const pl = plane(x.f, x.inset);
         return graph(pl) ? { pl, held: held(x.fi), fi: x.fi } : null;
@@ -191,25 +197,30 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     if (total < 1e-6 || !(L?.held || R?.held)) continue;
     const tabs = o.ridge && L && R && Math.min(...seg.map((g) => g.L.pl.inset + g.R.pl.inset)) > 0.5;
     const lip = o.ridge && (!L || !R);
-    // The other pieces round the chain's nodes: nothing under them (as
-    // they lift out) comes nearer than the air gap.
-    // (Every piece whose outline on the bed comes near the chain's.)
+    // The pieces near the chain (whose outline on the bed comes near its):
+    // nothing in their way as they lift out, and nothing within the air
+    // gap of them where the rib keeps clear.
     const fl = P.map(flat), pad = 2 * hw + o.gap + 1;
     const bx = [Math.min(...fl.map((q) => q[0])) - pad, Math.max(...fl.map((q) => q[0])) + pad];
     const bz = [Math.min(...fl.map((q) => q[1])) - pad, Math.max(...fl.map((q) => q[1])) + pad];
-    const others = [];
+    const close = [];
     mesh.faces.forEach((f, fi) => {
-      if (fi === L?.fi || fi === R?.fi || !graph(plane(f, 0))) return;
-      const O = outline[fi];
+      const pl = plane(f, 0), O = outline[fi];
+      if (!graph(pl)) return;
       if (O.every((q) => q[0] < bx[0]) || O.every((q) => q[0] > bx[1]) || O.every((q) => q[1] < bz[0]) || O.every((q) => q[1] > bz[1])) return;
-      others.push({ pl: plane(f, 0), poly: O });
+      close.push({ pl, poly: O, low: Math.min(...f.v.map((v) => dot(X(v), d) + hi * dot(f.n, d))), own: fi === L?.fi || fi === R?.fi });
     });
-    const capOf = (q) => {
+    // The highest a point may be to keep the gap from every piece near by.
+    // (Never lower than the gap under a piece's lowest corner: a steep
+    // piece's plane runs on far below the piece.)
+    const capOf = (q, gap) => {
       let z = Infinity;
       const f = flat(q);
-      for (const O of others) if (near(f, O.poly, o.gap)) z = Math.min(z, H(O.pl, q, o.gap));
+      for (const O of close) if (near(f, O.poly, gap)) z = Math.min(z, Math.max(H(O.pl, q, gap), O.low - gap));
       return z;
     };
+    // Whether a point is in the way of a piece the rib isn't for.
+    const blocked = (q, z) => { const f = flat(q); return close.some((O) => !O.own && near(f, O.poly, 0) && z > H(O.pl, q) + 0.05); };
     const rh = Math.min(0.6 * t, 2), lipW = 1.5;
 
     // Stations: every node along the chain (mitred between its lines),
@@ -249,7 +260,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     const sideAt = (S, sd, g) => {
       const { pl } = sd, n = pl.n;
       let u = norm(cross(n, S.dir));
-      if (dot(u, sub(pl.c, S.p)) < 0) u = mul(u, -1);
+      if (g * dot(u, S.h) < 0) u = mul(u, -1);
       const sn = norm(cross(S.h, d)), dt = dot(S.dir, sn);
       const proj = (v) => (Math.abs(dt) < 0.05 ? v : sub(v, mul(S.dir, dot(v, sn) / dt)));
       const Q = add(S.p, proj(add(mul(u, pl.inset), mul(n, hi))));
@@ -258,8 +269,12 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       const at = (x) => add(S.p, mul(S.h, x * S.miter));
       const zf = (x) => H(pl, at(x));
       const xq = dot(sub(Q, S.p), S.h) / S.miter;
-      const a = zf(xq + 1) - zf(xq), ext = Math.max(hw / Math.sqrt(1 + a * a), 0.6 * hw);
-      return { held: sd.held, xq, zq: dot(Q, d), s: g < 0 ? Math.max(sl, 0) : Math.min(sl, 0), zf, at, end: g < 0 ? Math.min(-ext, xq - 0.5) : Math.max(ext, xq + 0.5), pl };
+      const a = zf(xq + 1) - zf(xq), wide = Math.max(hw / Math.sqrt(1 + a * a), 0.6 * hw);
+      // No further than just past the middle of the piece, where the rib
+      // from its other side takes over.
+      const mid = 0.55 * reach(outline[sd.fi], flat(S.p), flat(mul(S.h, g)));
+      const ext = Math.min(wide, Math.max(mid, Math.abs(xq) + 0.4)), small = ext < wide;
+      return { held: sd.held, xq, zq: dot(Q, d), s: g < 0 ? Math.max(sl, 0) : Math.min(sl, 0), zf, at, end: g < 0 ? Math.min(-ext, xq - 0.4) : Math.max(ext, xq + 0.4), small, pl };
     };
     const lift = (z) => Math.max(z, floor + 1);
     const top = (S) => {
@@ -284,29 +299,15 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       }
       if (r) pts.push([r.xq, r.zq]);
       if (r?.held) pts.push([r.end, r.zf(r.end)]);
-      // Kept clear of the glass: the air gap out from each piece's face
-      // over the rib, and from every piece round a junction near by.
-      const near = [];
-      if (j0 && S.s < o.clear + 1e-6) near.push(...around.get(ch.nodes[0]));
-      if (j1 && S.s > total - o.clear - 1e-6) near.push(...around.get(ch.nodes[P.length - 1]));
-      const x0 = pts[0][0], x1 = pts[pts.length - 1][0];
-      let zc = Infinity;
-      for (const sd of [l, r]) if (sd) for (const x of sd.held ? [sd.end, sd.xq] : [sd.xq]) zc = Math.min(zc, H(sd.pl, sd.at(x), o.gap));
-      const at = (x) => add(S.p, mul(S.h, x * S.miter));
-      for (const pl of near) for (const x of [x0, 0, x1]) zc = Math.min(zc, H(pl, at(x), o.gap));
-      for (const x of [x0, 0, x1]) zc = Math.min(zc, capOf(at(x)));
-      zc = lift(zc);
-      return { pts: pts.map(([x, z]) => [x, lift(Math.min(z, capOf(at(x))))]), x0, x1, zc };
+      return { pts: pts.map(([x, z]) => [x, lift(z)]), small: !!((l?.held && l.small) || (r?.held && r.small)) };
     };
 
-    // At a junction the rib runs on past the node, so the ribs meeting
-    // there overlap: at each height as far as it is wide there, so it
-    // closes the joint but doesn't stick out past the other ribs' sides
-    // (the wall at the bed is thinner than the top), and its end slopes
-    // like its sides, with no overhang.
+    // At a junction the wall runs on past the node by half its thickness, so
+    // the walls meeting there close the joint without sticking out past each
+    // other's sides.
     const past = (S, k, g) => {
-      const away = norm(sub(S.p, st[k].p)), p = add(S.p, mul(away, hw));
-      return { ...S, p, s: S.s + g * hw, sh: S.sh + g * Math.hypot(...horiz(mul(away, hw))), away };
+      const e = Math.max(0.3, o.wall / 2), away = mul(norm(sub(S.p, st[k].p)), e);
+      return { ...S, p: add(S.p, away), s: S.s + g * e, sh: S.sh + g * Math.hypot(...horiz(away)) };
     };
     const ends = [j0 ? [past(st[0], 1, -1)] : [], j1 ? [past(st[st.length - 1], st.length - 2, 1)] : []];
     const stationAt = (s) => {
@@ -332,49 +333,92 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       const [al, zl] = side(Math.min(x0, -0.2)), [ar, zr] = side(Math.max(x1, 0.2));
       return [[al, zb], [ar, zb], [ar, zr], [x1, sh], ...tp.slice().reverse(), [x0, sh], [al, zl]];
     };
-    // The strip starts and stops where all of it is clear of the junction.
-    // (Every junction near by, not just its ends: two can be nearer than
-    // that.)
-    const nearJ = joints.filter(([v, q]) => q[0] > bx[0] - o.clear && q[0] < bx[1] + o.clear && q[1] > bz[0] - o.clear && q[1] < bz[1] + o.clear).map(([v]) => X(v));
-    const clearOfNodes = (S) => {
+    // How far each stretch of the strip is from the junctions near by (not
+    // just its ends: two can be nearer than that), as a part of the
+    // distance asked for; 0 where it's in another piece's way.
+    const nearJ = joints.filter(([, q]) => q[0] > bx[0] - o.clear && q[0] < bx[1] + o.clear && q[1] > bz[0] - o.clear && q[1] < bz[1] + o.clear).map(([v]) => X(v));
+    const roomAt = (S) => {
+      const end = Math.min(j0 ? S.s : Infinity, j1 ? total - S.s : Infinity);
+      if (end < Math.min(0.12 * total, 1)) return 0;
       // (The rib's top, and its shoulders as near the glass as the gap.)
       const T = top(S), zt = Math.min(...T.pts.map((q) => q[1]));
-      return shaped(T.pts, floor).filter(([, z]) => z > zt - o.gap - 0.5).every(([x, z]) => {
-        const q = add(S.p, mul(S.h, x * S.miter)), p = add(q, mul(d, z - dot(q, d)));
-        return nearJ.every((c) => Math.hypot(...sub(p, c)) >= o.clear);
-      });
+      const at = (x, z) => { const q = add(S.p, mul(S.h, x * S.miter)); return add(q, mul(d, z - dot(q, d))); };
+      if (T.pts.some(([x, z]) => blocked(at(x, z), z))) return 0;
+      let far = Infinity;
+      for (const [x, z] of shaped(T.pts, floor)) if (z > zt - o.gap - 0.5) for (const c of nearJ) far = Math.min(far, Math.hypot(...sub(at(x, z), c)));
+      return o.clear > 0 ? far / o.clear : 1;
     };
-    const K = Math.max(1, Math.ceil(total / 0.5)), runs = [];
-    let from = -1;
-    for (let k = 0; k <= K; k++) {
-      const s = (total * k) / K, ok = clearOfNodes(stationAt(s));
-      if (ok && from < 0) from = s;
-      if ((!ok || k === K) && from >= 0) { const to = ok ? s : (total * (k - 1)) / K; if (to - from >= 2) runs.push([from, to]); from = -1; }
+    const K = Math.max(16, Math.ceil(total / 0.5)), least = Math.min(2, 0.2 * total);
+    const room = Array.from({ length: K + 1 }, (_, k) => roomAt(stationAt((total * k) / K)));
+    const runsFor = (part) => {
+      const out = [];
+      let from = -1;
+      for (let k = 0; k <= K + 1; k++) {
+        const ok = k <= K && room[k] > 0 && room[k] >= part - 1e-6;
+        if (ok && from < 0) from = k;
+        if (!ok && from >= 0) { if (((k - 1 - from) * total) / K >= least - 1e-9) out.push([(from * total) / K, ((k - 1) * total) / K]); from = -1; }
+      }
+      return out;
+    };
+    // The strip is where all of it is clear of the junctions; where that
+    // leaves too little to hold the glass, the clear distance (and the air
+    // gap with it) comes down until there's enough, or none is left.
+    let part = 1, runs = runsFor(1);
+    const long = (rs) => rs.reduce((q, [a, b]) => q + b - a, 0);
+    while (long(runs) < HOLD_PART * total - 1e-6 && part > 0.02) {
+      part = part > 0.1 ? part - 0.05 : part / 2;
+      runs = runsFor(part);
     }
+    const gap = Math.max(Math.min(o.gap, 0.5), o.gap * part);
     // (A strip's ends snap to a station near by: stations too close
     // together, either side of a bend, would cross.)
     const snap = (c) => st.find((S) => Math.abs(S.s - c) < NEAR)?.s ?? c;
-    for (const run of runs) for (let i = 0; i < 2; i++) { run[i] = snap(run[i]); if (!st.some((S) => S.s === run[i])) st.push(stationAt(run[i])); }
-    st.sort((a, b) => a.s - b.s);
-
-    const tops = new Map(st.map((S) => [S, top(S)]));
-    for (const E of [...ends[0], ...ends[1]]) tops.set(E, top(E));
-
-    // The rib: kept clear of the glass all along, down to the bed; and the
-    // strip the glass rests on, with its tabs, between
-    // the clear stretches.
-    const clearOf = (S) => { const T = tops.get(S); return shaped([[T.x0, T.zc], [T.x1, T.zc]], floor); };
-    const stripOf = (S) => shaped(tops.get(S).pts, floor);
+    const put = (s) => { s = snap(s); if (!st.some((S) => S.s === s)) st.push(stationAt(s)); return s; };
+    for (const run of runs) { run[0] = put(run[0]); run[1] = put(run[1]); }
+    // Where a small piece narrows the strip, stations close enough to
+    // follow it.
+    for (const [a, b] of runs) {
+      const m = Math.min(16, Math.ceil((b - a) / 1.2)), mid = Array.from({ length: m + 1 }, (_, k) => a + ((b - a) * k) / m);
+      const small = mid.map((s) => top(stationAt(s)).small);
+      mid.forEach((s, k) => { if (small[k] || small[k - 1] || small[k + 1]) put(s); });
+    }
     // The clear stretches are what the strips leave, overlapping them a
     // little.
     const gaps = [];
     let at = 0;
-    for (const [a, b] of runs) { if (a > at + 1e-6) gaps.push([at, Math.min(a + 1, total)]); at = Math.max(at, b - 1); }
+    for (const [a, b] of runs) {
+      const lap = Math.min(1, 0.25 * (b - a));
+      if (a > at + 1e-6) gaps.push([at, a + lap]);
+      at = b - lap;
+      if (b >= total - 1e-6) at = total;
+    }
     if (at < total - 1e-6) gaps.push([at, total]);
-    for (const gp of gaps) for (let i = 0; i < 2; i++) { gp[i] = snap(gp[i]); if (!st.some((S) => S.s === gp[i])) { const S = stationAt(gp[i]); tops.set(S, top(S)); st.push(S); } }
+    for (const gp of gaps) { gp[0] = put(gp[0]); gp[1] = put(gp[1]); }
     st.sort((a, b) => a.s - b.s);
-    for (const [a, b] of gaps) extrude([...(a < 1e-6 ? ends[0] : []), ...st.filter((S) => S.s >= a - 1e-6 && S.s <= b + 1e-6), ...(b > total - 1e-6 ? ends[1] : [])], clearOf);
-    for (const [a, b] of runs) extrude(st.filter((S) => S.s >= a - 1e-6 && S.s <= b + 1e-6), stripOf);
+
+    const between = ([a, b]) => st.filter((S) => S.s >= a - 1e-6 && S.s <= b + 1e-6);
+    for (const g of gaps) {
+      // A bare wall, its top one straight slope the gap under all the glass
+      // over it: following the glass piece by piece made steps and spikes.
+      const w = o.wall / 2, line = [...(g[0] < 1e-6 ? ends[0] : []), ...between(g), ...(g[1] > total - 1e-6 ? ends[1] : [])];
+      const m = Math.max(2, Math.ceil((g[1] - g[0]) / 0.4));
+      const probe = [...line, ...Array.from({ length: m }, (_, k) => stationAt(g[0] + ((g[1] - g[0]) * (k + 0.5)) / m))].map((S) => {
+        const z = Math.min(...[-w, 0, w].map((x) => capOf(add(S.p, mul(S.h, x * S.miter)), gap)));
+        return [S.sh, z];
+      }).filter(([, z]) => Number.isFinite(z)).sort((p, q) => p[0] - q[0]);
+      if (!probe.length) continue;
+      const slopeTo = (k) => probe.reduce((q, [sh, z]) => Math.min(q, z - k * sh), Infinity);
+      // (The slope that keeps the wall highest at its middle.)
+      const mid = (probe[0][0] + probe[probe.length - 1][0]) / 2;
+      let best = [0, slopeTo(0)];
+      for (const [i, p] of probe.entries()) for (const q of probe.slice(i + 1)) {
+        if (q[0] - p[0] < 0.5) continue;
+        const k = Math.max(-2, Math.min(2, (q[1] - p[1]) / (q[0] - p[0]))), c = slopeTo(k);
+        if (c + k * mid > best[1] + best[0] * mid) best = [k, c];
+      }
+      extrude(line, (S) => { const z = lift(best[1] + best[0] * S.sh); return [[-w, floor], [w, floor], [w, z], [-w, z]]; });
+    }
+    for (const run of runs) extrude(between(run), (S) => shaped(top(S).pts, floor));
   }
 
   // Lofts an outline (x across, z up) along stations into a closed solid.
@@ -382,8 +426,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     if (st.length < 2) return;
     const O = st.map(outline), n = O[0].length;
     const R = st.map((S, k) => O[k].map(([x, z]) => {
-      let q = add(S.p, mul(S.h, x * S.miter));
-      if (S.away) q = add(q, mul(S.away, Math.max(0.3, widthAt(O[k], Math.min(...O[k].map((q) => q[1]))) * S.miter) - hw));
+      const q = add(S.p, mul(S.h, x * S.miter));
       return add(q, mul(d, z - dot(q, d)));
     }));
     const list = [];
@@ -436,17 +479,18 @@ export function partsOf(faces, hold) {
   return [...up].filter(([v, r]) => v === r).length;
 }
 
-// How far out from x = 0 a closed outline (x across, z up) reaches at the
-// height z.
-function widthAt(poly, z) {
-  let w = 0;
+// How far a line from p (on or near a polygon's edge) towards dir runs to
+// the polygon's far side, in lengths of dir.
+function reach(poly, p, dir) {
+  let far = 0;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [ax, az] = poly[j], [bx, bz] = poly[i];
-    if (z < Math.min(az, bz) - 1e-9 || z > Math.max(az, bz) + 1e-9) continue;
-    const t = Math.abs(bz - az) < 1e-9 ? null : (z - az) / (bz - az);
-    w = Math.max(w, ...(t == null ? [Math.abs(ax), Math.abs(bx)] : [Math.abs(ax + t * (bx - ax))]));
+    const a = poly[j], ex = poly[i][0] - a[0], ey = poly[i][1] - a[1];
+    const det = dir[0] * ey - dir[1] * ex;
+    if (Math.abs(det) < 1e-9) continue;
+    const wx = a[0] - p[0], wy = a[1] - p[1], t = (wx * ey - wy * ex) / det, u = (wx * dir[1] - wy * dir[0]) / det;
+    if (u >= -1e-6 && u <= 1 + 1e-6) far = Math.max(far, t);
   }
-  return w;
+  return far;
 }
 
 // Whether the point p is inside the polygon, or within r of it.
