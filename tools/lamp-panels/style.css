@@ -274,6 +274,8 @@ body {
 @media (min-width: 720px) and (max-width: 1099px) {
   .lp-float-panel { width: 320px; }
   .lp-top .lp-state { font-size: 13px; }
+  /* The tool settings reach the middle here: the bars go below them. */
+  .lp-ctx, .lp-pen { top: auto; bottom: 64px; }
 }
 
 /* Phones: an app screen. The state on top, the lamp in the middle, one row

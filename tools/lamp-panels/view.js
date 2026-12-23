@@ -21,6 +21,8 @@ export function createView(canvas) {
   // Ghost: the bare surface, faint, over the pieces, so the shape being
   // drawn on shows where flat glass can't follow it.
   let ghost = true, ghostCells = null;
+  // Which of it is glass (a test of th, t); the rest is a gap, only hinted at.
+  let glassAt = null;
   // Render: the finished lamp drawn with WebGL on a canvas behind this one
   // (made when first wanted), this one then showing only what's drawn over it.
   let render = null, gl = null, glCanvas = null, sceneOf = null, sceneJig = null;
@@ -278,7 +280,8 @@ export function createView(canvas) {
     if (mesh?.solids && !bare) drawLabels(drawSolid(list, light).filter((o) => o.part === 'cap' && dot(o.n, o.face.n) > 0));
     else drawFlat(list);
     if (bare && wires) drawWires();
-    if (ghost && !bare && mesh) drawGhost(light);
+    if ((ghost || glassAt) && !bare && mesh) drawGhost(light);
+    if (!bare && wires) drawWires();
     drawTop();
   }
 
@@ -428,11 +431,15 @@ export function createView(canvas) {
       ghostCells = [];
       for (let j = 0; j < nv; j += k) for (let i = 0; i < nu; i += k) {
         const c = q(i, j), d = q(i + k, j + k);
-        ghostCells.push({ pts: [q(i, j).p, q(i + k, j).p, q(i + k, j + k).p, q(i, j + k).p], n: shape.frame((c.th + d.th) / 2, (c.t + d.t) / 2).n, c: shape.point((c.th + d.th) / 2, (c.t + d.t) / 2) });
+        ghostCells.push({ th: (c.th + d.th) / 2, t: (c.t + d.t) / 2, pts: [q(i, j).p, q(i + k, j).p, q(i + k, j + k).p, q(i, j + k).p], n: shape.frame((c.th + d.th) / 2, (c.t + d.t) / 2).n, c: shape.point((c.th + d.th) / 2, (c.t + d.t) / 2) });
       }
     }
-    ctx.fillStyle = colors.ghost;
+    // (With gaps, only they are hinted at: cells are too coarse for the edges
+    // of a piece.)
+    for (const g of ghostCells) if (g.of !== glassAt) { g.of = glassAt; g.gap = !!glassAt && !glassAt(g.th, g.t); }
+    const gaps = ghostCells.some((g) => g.gap);
     for (const g of ghostCells) {
+      if (gaps ? !g.gap : !ghost) continue;
       // Only the side facing out shows: the inside stays clear.
       if (dot(g.n, sub(B.eye, g.c)) <= 0) continue;
       const sp = g.pts.map(project);
@@ -440,7 +447,8 @@ export function createView(canvas) {
       ctx.beginPath();
       sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.closePath();
-      ctx.globalAlpha = 0.08 + 0.2 * Math.abs(dot(g.n, light)) ** 2;
+      ctx.fillStyle = g.gap ? colors.line : colors.ghost;
+      ctx.globalAlpha = g.gap ? 0.12 : 0.08 + 0.2 * Math.abs(dot(g.n, light)) ** 2;
       ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -573,7 +581,14 @@ export function createView(canvas) {
         continue;
       }
       ctx.beginPath();
-      ov.pts.map(project).forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      // (With normals, only where it faces the viewer.)
+      let on = false;
+      ov.pts.forEach((p, k) => {
+        if (ov.n && dot(ov.n[k], sub(B.eye, p)) < 0) { on = false; return; }
+        const [x, y] = project(p);
+        if (on) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+        on = true;
+      });
       if (!ov.open) ctx.closePath();
       ctx.setLineDash(ov.dash ? [5 * dpr, 4 * dpr] : []);
       ctx.strokeStyle = colors.sel;
@@ -633,6 +648,7 @@ export function createView(canvas) {
       return !on || !!gl?.ok;
     },
     // Lines drawn on the bare surface: [{pts, n}] (points and their normals).
+    setGlass(fn) { if (glassAt !== fn) { glassAt = fn; redraw(); } },
     setWires(list) { wires = list; redraw(); },
     setOverlays(list) { overlays = list; redraw(); },
     setLabels(l) { labels = l; redraw(); },

@@ -54,6 +54,28 @@ async function openSection(page, id) {
   if (!(await sec.evaluate((el) => el.open))) await sec.locator(':scope > summary').click();
   await expect(sec).toHaveAttribute('open', '');
 }
+// Opens the tool and fills the whole (blank) lamp with rows of pieces, in the
+// Panels stage with Select, for the tests that work on finished pieces.
+async function openFilled(page) {
+  await page.goto('./tools/lamp-panels/');
+  const r = await ready(page);
+  await openPanel(page, 'Panels');
+  await page.getByRole('button', { name: 'Fill all the gaps' }).click();
+  await ready(page, r);
+  await closeSheet(page);
+}
+// Clears the lamp and fills it again with pieces of another size.
+async function refill(page, size, r) {
+  await openPanel(page, 'Draw');
+  await page.getByRole('button', { name: 'Clear all lines' }).click();
+  r = await ready(page, r);
+  await openPanel(page, 'Panels');
+  const field = page.getByRole('spinbutton', { name: 'Piece size (mm)' });
+  await field.fill(String(size));
+  await field.press('Tab');
+  await page.getByRole('button', { name: 'Fill all the gaps' }).click();
+  return ready(page, r);
+}
 // A point on the lamp, as fractions across and down a box round it: the
 // lamp is sized by the view's height, and on wide screens the view is
 // wider than the lamp.
@@ -62,7 +84,7 @@ async function openSection(page, id) {
 async function lampBox(page) {
   const box = await canvas(page).boundingBox();
   const [l, r] = await page.evaluate(() => {
-    const c = document.querySelector('.lp-canvas-wrap canvas').getBoundingClientRect();
+    const c = document.querySelector('canvas.lp-canvas').getBoundingClientRect();
     const at = (s) => { const el = document.querySelector(s); return el && !el.hidden && el.isConnected ? el.getBoundingClientRect() : null; };
     const t = at('.lp-float-tool'), b = at('.lp-float-panel');
     return [t ? t.right - c.left : 0, b ? c.right - b.left : 0];
@@ -76,15 +98,23 @@ function onLamp(box, fx, fy) {
 }
 const pieces = async (page) => Number((await status(page).textContent()).match(/^(\d+) pieces/)[1]);
 
-test('opens on a dome covered in lead lines', async ({ page }) => {
+test('opens on a bare dome to sculpt; filling the gaps is up to you', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
-  await ready(page);
+  const r = await ready(page);
+  await expect(canvas(page)).toHaveAttribute('data-stage', 'sculpt');
+  await expect(status(page)).toHaveText('No pieces yet');
+  await openPanel(page, 'Panels');
+  await expect(page.getByText('Nothing is drawn yet.')).toBeVisible();
+  await page.getByRole('button', { name: 'Fill all the gaps' }).click();
+  await ready(page, r);
+  await expect(page.getByText('No gaps: the whole lamp is in pieces.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Fill all the gaps' })).toBeDisabled();
   await expect(status(page)).toHaveText(/^\d+ pieces, \d+ different shapes, \d+ to check$/);
   expect(await pieces(page)).toBeGreaterThan(20);
 });
 
 test('keyboard: Enter stamps at the centre mark, Ctrl+Z undoes it', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   const before = await status(page).textContent();
   await canvas(page).focus();
@@ -99,7 +129,7 @@ test('keyboard: Enter stamps at the centre mark, Ctrl+Z undoes it', async ({ pag
 });
 
 test('clicking the lamp stamps a piece', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   const before = await status(page).textContent();
   await page.keyboard.press('s');
@@ -110,7 +140,7 @@ test('clicking the lamp stamps a piece', async ({ page }) => {
 });
 
 test('the design is kept across reloads', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('s');
@@ -123,7 +153,7 @@ test('the design is kept across reloads', async ({ page }) => {
 });
 
 test('changing the shape recomputes the panels', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   await openPanel(page, 'Sculpt');
   await expect(page.getByRole('button', { name: 'Drum' })).toBeVisible();
@@ -133,7 +163,7 @@ test('changing the shape recomputes the panels', async ({ page }) => {
 });
 
 test('the pattern tab shows the cutting pattern and downloads it', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   await openPanel(page, 'Export');
   const sheet = page.getByRole('img', { name: 'Cutting pattern' });
@@ -151,7 +181,7 @@ test('the pattern tab shows the cutting pattern and downloads it', async ({ page
 
 test('tabs work with the arrow keys', async ({ page, isMobile }) => {
   test.skip(!isMobile, 'phones only: wider screens open each from the top bar');
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await openOptions(page);
   await page.getByRole('tab', { name: 'Sculpt' }).focus();
   await page.keyboard.press('ArrowRight');
@@ -160,22 +190,22 @@ test('tabs work with the arrow keys', async ({ page, isMobile }) => {
 });
 
 test('the glass thickness view can be switched off and is remembered', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
-  await openPanel(page, 'Export');
+  await openPanel(page, 'Panels');
   await openSection(page, 'show');
   const box = page.getByRole('checkbox', { name: 'Show the glass thickness and the gaps' });
   await expect(box).toBeChecked();
   await box.uncheck();
   await page.reload();
   await ready(page);
-  await openPanel(page, 'Export');
+  await openPanel(page, 'Panels');
   // (The section stays open, as it was left.)
   await expect(page.getByRole('checkbox', { name: 'Show the glass thickness and the gaps' })).not.toBeChecked();
 });
 
 test('keyboard shortcuts pick tools and list themselves', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('v');
@@ -191,7 +221,7 @@ test('keyboard shortcuts pick tools and list themselves', async ({ page }) => {
 });
 
 test('a piece can be selected, pushed out and deleted from the keyboard', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   let id = await ready(page);
   const before = await status(page).textContent();
   await canvas(page).focus();
@@ -215,11 +245,10 @@ test('a piece can be selected, pushed out and deleted from the keyboard', async 
 // The whole point of lead lines: dragging moves things, it never adds,
 // removes or breaks pieces.
 test('dragging moves the lines but keeps every piece', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   let id = await ready(page);
   const n = await pieces(page);
-  // In Export, where moves keep pieces fit to cut (Draw lets lines go anywhere).
-  await toStage(page, 'Export');
+  // In Panels, where moves keep pieces fit to cut (Draw lets lines go anywhere).
   await canvas(page).focus();
   await page.keyboard.press('v');
   const box = await lampBox(page);
@@ -235,12 +264,12 @@ test('dragging moves the lines but keeps every piece', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
   // Stretched pieces may come out not quite flat, but never with needle
   // points or inside corners too tight to cut.
-  await openPanel(page, 'Export');
+  await openPanel(page, 'Panels');
   await expect(page.locator('.lp-checks')).not.toContainText(/sharp|too tight/);
 });
 
 test('sculpting pushes the shape out, and undo takes it back', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   let id = await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('b');
@@ -266,7 +295,7 @@ test('sculpting pushes the shape out, and undo takes it back', async ({ page }) 
 
 test('on a phone, holding a tool opens its settings in a popup', async ({ page, isMobile }) => {
   test.skip(!isMobile, 'phones only: wider screens show the settings beside the lamp');
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   await toStage(page, 'Sculpt');
   const sculpt = page.getByRole('button', { name: 'Sculpt the shape (B)' });
@@ -293,11 +322,11 @@ test('on a phone, holding a tool opens its settings in a popup', async ({ page, 
 });
 
 test('a piece can be filled with a number of smaller pieces', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   const n = await pieces(page);
   await page.keyboard.press('f');
-  await expect(page.getByRole('button', { name: 'Subdivide a piece (F)' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Fill a gap or split a piece (F)' })).toHaveAttribute('aria-pressed', 'true');
   // 6 by default; [ three times makes it 3.
   await page.keyboard.press('[');
   await page.keyboard.press('[');
@@ -311,15 +340,9 @@ test('a piece can be filled with a number of smaller pieces', async ({ page }) =
 });
 
 test('big pieces that can\'t be flat split until they are', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   let r = await ready(page);
-  await openOptions(page);
-  const size = page.getByRole('spinbutton', { name: 'Piece size (mm)' });
-  await size.fill('150');
-  await size.press('Tab');
-  // Rows this big on a dome: some can't be flat.
-  await page.getByRole('button', { name: 'Rows' }).click();
-  r = await ready(page, r);
+  r = await refill(page, 150, r);
   const check = async () => Number((await status(page).textContent()).match(/(\d+) to check/)[1]);
   const before = await check();
   expect(before).toBeGreaterThan(0);
@@ -329,12 +352,12 @@ test('big pieces that can\'t be flat split until they are', async ({ page }) => 
 });
 
 test('stamping a hole leaves no glass there', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   await page.keyboard.press('s');
   await page.keyboard.press('h');
   const status = page.locator('#lp-status, [role=status]').first();
-  await expect(status).toContainText('cut holes');
+  await expect(status).toContainText('cuts holes');
   const box = await lampBox(page);
   await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
   await expect(status).toContainText('pieces');
@@ -346,7 +369,7 @@ test('stamping a hole leaves no glass there', async ({ page }) => {
 });
 
 test('several things can be selected and deleted together', async ({ page, isMobile }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   await page.keyboard.press('v');
   const box = await lampBox(page);
@@ -366,7 +389,7 @@ test('several things can be selected and deleted together', async ({ page, isMob
 });
 
 test('an outline can be drawn point by point', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   const before = await status(page).textContent();
   await canvas(page).focus();
@@ -379,7 +402,7 @@ test('an outline can be drawn point by point', async ({ page }) => {
 });
 
 test('the pen: a click puts a corner, a drag a smooth node, the first node closes', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('d');
@@ -408,7 +431,7 @@ test('the pen: a click puts a corner, a drag a smooth node, the first node close
 });
 
 test('the magnet turns on and off with Q, and the setting follows', async ({ page, isMobile }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('d');
@@ -421,7 +444,7 @@ test('the magnet turns on and off with Q, and the setting follows', async ({ pag
 });
 
 test('a curved line is one line: selected whole, bent, and straightened', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('v');
@@ -440,7 +463,7 @@ test('a curved line is one line: selected whole, bent, and straightened', async 
 });
 
 test('a click just off the lamp lands on its rim; far off, nothing', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('d');
@@ -466,7 +489,7 @@ test('a click just off the lamp lands on its rim; far off, nothing', async ({ pa
 });
 
 test('pieces can be merged', async ({ page, isMobile }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   const before = await pieces(page);
   await page.keyboard.press('v');
@@ -492,7 +515,7 @@ test('pieces can be merged', async ({ page, isMobile }) => {
 });
 
 test('the cut tool splits pieces along a line between two clicks', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const first = await ready(page);
   const before = await pieces(page);
   await page.keyboard.press('k');
@@ -507,7 +530,7 @@ test('the cut tool splits pieces along a line between two clicks', async ({ page
 
 test('a box selects nodes; they merge into one, and deleted nodes keep the pieces', async ({ page, isMobile }) => {
   test.skip(isMobile, 'a box needs a mouse; touch turns the view');
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   let ready0 = await ready(page);
   const before = await pieces(page);
   await page.keyboard.press('v');
@@ -546,9 +569,9 @@ test('a box selects nodes; they merge into one, and deleted nodes keep the piece
   expect(await pieces(page)).toBeGreaterThan(merged / 2);
 });
 
-test('the eraser takes away the nodes it passes over, and undo brings them back', async ({ page, isMobile }) => {
+test('the eraser takes nodes, or whole lines, and undo brings them back', async ({ page, isMobile }) => {
   test.skip(isMobile, 'a brush drag needs a mouse; touch turns the view');
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const ready0 = await ready(page);
   const before = await pieces(page);
   // The design is saved shortly after each change.
@@ -560,7 +583,8 @@ test('the eraser takes away the nodes it passes over, and undo brings them back'
   await expect.poll(() => savedNodes(page)).not.toBeNull();
   const nodes = await savedNodes(page);
   await page.keyboard.press('e');
-  for (let i = 0; i < 4; i++) await page.keyboard.press(']');
+  await page.getByRole('region', { name: 'Tool settings' }).getByText('Nodes', { exact: true }).click();
+  for (let i = 0; i < 6; i++) await page.keyboard.press(']');
   const box = await lampBox(page);
   const a = onLamp(box, 0.5, 0.35), b = onLamp(box, 0.5, 0.75);
   await page.mouse.move(box.x + a.x, box.y + a.y);
@@ -574,11 +598,110 @@ test('the eraser takes away the nodes it passes over, and undo brings them back'
   await page.keyboard.press('Control+z');
   await ready(page, ready1);
   await expect.poll(() => savedNodes(page)).toBe(nodes);
+  // Set to lines (as it is at first), the pieces either side join, or open.
+  await page.getByRole('region', { name: 'Tool settings' }).getByText('Lines', { exact: true }).click();
+  await page.mouse.move(box.x + a.x, box.y + a.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + b.x, box.y + b.y, { steps: 12 });
+  await page.mouse.up();
+  await expect(page.getByRole('status').first()).toHaveText(/lines erased|pieces/);
+  await expect.poll(() => pieces(page)).toBeLessThan(before);
+});
+
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path fill="none" stroke="#000" d="M20 90V10H75M20 48H60"/><circle cx="80" cy="75" r="12"/></svg>';
+const svgFile = (text, name = 'f.svg') => ({ name, mimeType: 'image/svg+xml', buffer: Buffer.from(text) });
+
+test('an SVG goes on where it is put, one or mirrored; gaps stay open until filled', async ({ page, isMobile }) => {
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  const file = page.locator('.lp-svg-file'), live = page.getByRole('status').first();
+  await file.setInputFiles(svgFile('<svg xmlns="http://www.w3.org/2000/svg"><text>hi</text></svg>'));
+  await expect(live).toContainText('No lines found in f.svg');
+  await file.setInputFiles(svgFile(SVG));
+  await expect(canvas(page)).toHaveAttribute('data-stage', 'draw');
+  const bar = page.getByRole('toolbar', { name: 'Drawing being placed' });
+  await expect(bar).toBeVisible();
+  await expectAccessible(page, 'lamp panels, placing a drawing');
+  // Dragged, sized, turned and flipped; Escape leaves nothing behind.
+  const box = await lampBox(page), cx = box.x + box.mid, cy = box.y + box.height * 0.5;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 25, cy + 10, { steps: 4 });
+  await page.mouse.up();
+  await canvas(page).focus();
+  for (const k of ['[', 'r', 'x', 'ArrowUp']) await page.keyboard.press(k);
+  await page.keyboard.press('Escape');
+  await expect(bar).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
+  // The tool brings it back; placed, its circle is a piece and the rest lines.
+  await page.keyboard.press('i');
+  await expect(bar).toBeVisible();
+  await bar.getByRole('button', { name: /^Place/ }).click();
+  r = await ready(page, r);
+  expect(await pieces(page)).toBe(1);
+  await expect(bar).toBeHidden();
+  await page.keyboard.press('Control+z');
+  r = await ready(page, r);
+  await expect(status(page)).toHaveText('No pieces yet');
+  if (!isMobile) {
+    await page.keyboard.press('i');
+    await page.getByRole('region', { name: 'Tool settings' }).getByText('Mirrored', { exact: true }).click();
+    await canvas(page).focus();
+    for (let i = 0; i < 20; i++) await page.keyboard.press('[');
+    await page.keyboard.press('Enter');
+    r = await ready(page, r);
+    expect(await pieces(page)).toBe(2);
+  }
+  if (isMobile) { await page.keyboard.press('i'); await page.keyboard.press('Enter'); r = await ready(page, r); }
+  await openPanel(page, 'Panels');
+  await expect(page.getByText('stay open with no glass')).toBeVisible();
+  await page.getByRole('button', { name: 'Fill all the gaps' }).click();
+  await ready(page, r);
+  expect(await pieces(page)).toBeGreaterThan(20);
+});
+
+test('drawing: a line anywhere, off the rims; it bends, gets nodes, and is erased', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'mouse drags and double-clicks');
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.55, w = box.height * 0.1;
+  const saved = () => page.evaluate(() => {
+    const find = (v) => (v && typeof v === 'object' ? (Array.isArray(v.edges) ? v.edges.length : Object.values(v).map(find).find((q) => q != null)) : null);
+    return find(JSON.parse(localStorage.getItem('sloppify:lamp-panels:design')));
+  });
+  // Six copies and their mirror images, off the mirror line in the middle.
+  await page.mouse.click(x + w * 0.4, y);
+  await page.mouse.click(x + w * 1.2, y + w * 0.3);
+  await page.keyboard.press('Enter');
+  r = await ready(page, r);
+  await expect(status(page)).toHaveText('No pieces yet');
+  await expect.poll(saved).toBe(48 + 12);
+  await page.keyboard.press('v');
+  const mx = x + w * 0.8, my = y + w * 0.15;
+  await page.mouse.move(mx, my);
+  await page.mouse.down();
+  await page.mouse.move(mx + 4, my + 25, { steps: 6 });
+  await page.mouse.up();
+  r = await ready(page, r);
+  await expect(page.locator('.lp-ctx-info')).toHaveText(/^Curve/);
+  await page.mouse.dblclick(mx + 4, my + 25);
+  r = await ready(page, r);
+  await expect(page.locator('.lp-ctx-info')).toHaveText(/^Node/);
+  await expect.poll(saved).toBe(48 + 24);
+  await page.keyboard.press('e');
+  await page.mouse.move(x + w * 0.55, y - 20);
+  await page.mouse.down();
+  await page.mouse.move(x + w * 0.55, y + 40, { steps: 10 });
+  await page.mouse.up();
+  await ready(page, r);
+  await expect.poll(saved).toBe(48 + 12);
 });
 
 test('a middle-button drag moves the view, and Home centres it again', async ({ page, isMobile }) => {
   test.skip(isMobile, 'needs a mouse');
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   const before = await pieces(page);
   const box = await lampBox(page);
@@ -596,7 +719,7 @@ test('a middle-button drag moves the view, and Home centres it again', async ({ 
 });
 
 test('painting colours a piece; the pattern names the colour, and undo takes it away', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const ready0 = await ready(page);
   const tints = () => page.evaluate(() => {
     const raw = localStorage.getItem('sloppify:lamp-panels:design');
@@ -622,7 +745,7 @@ test('painting colours a piece; the pattern names the colour, and undo takes it 
 
 test('any colour can be picked to paint with', async ({ page, isMobile }) => {
   test.skip(isMobile, 'the tool panel is for wide screens; phones use the options sheet');
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const ready0 = await ready(page);
   await canvas(page).focus();
   await page.keyboard.press('p');
@@ -635,30 +758,24 @@ test('any colour can be picked to paint with', async ({ page, isMobile }) => {
   await expect(page.locator('.lp-sheet svg text', { hasText: '#c03090' }).first()).toBeAttached();
 });
 
-test('the Export stage shows the finished lamp, and Draw brings the editing view back', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+test('the Export stage shows the finished lamp, and Panels brings the editing view back', async ({ page }) => {
+  await openFilled(page);
   await ready(page);
-  await expect(canvas(page)).toHaveAttribute('data-stage', 'draw');
+  await expect(canvas(page)).toHaveAttribute('data-stage', 'panels');
   await openPanel(page, 'Export');
   await expect(canvas(page)).toHaveAttribute('data-stage', 'export');
   // Where there's no WebGL the panel says so, and the view stays as it was.
   const note = page.getByText('This browser can’t draw the finished lamp');
   await expect.poll(async () => (await canvas(page).getAttribute('data-render')) === 'true' || (await note.isVisible())).toBe(true);
-  await openPanel(page, 'Draw');
+  await openPanel(page, 'Panels');
   await expect(canvas(page)).toHaveAttribute('data-render', 'false');
-  await expect(canvas(page)).toHaveAttribute('data-stage', 'draw');
+  await expect(canvas(page)).toHaveAttribute('data-stage', 'panels');
 });
 
 test('the pieces to check are listed with the panels, and picking one selects it', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   let r = await ready(page);
-  await openOptions(page);
-  const size = page.getByRole('spinbutton', { name: 'Piece size (mm)' });
-  await size.fill('150');
-  await size.press('Tab');
-  await page.getByRole('button', { name: 'Rows' }).click();
-  r = await ready(page, r);
-  await openPanel(page, 'Export');
+  r = await refill(page, 150, r);
   const item = page.locator('.lp-checks button').first();
   await expect(item).toBeVisible();
   const label = (await item.textContent()).match(/^Piece (\w+)/)[1];
@@ -669,7 +786,7 @@ test('the pieces to check are listed with the panels, and picking one selects it
 });
 
 test('designs save as files and in this browser, and open again', async ({ page }, info) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   let r = await ready(page);
   const n = await pieces(page);
   await openPanel(page, 'Designs');
@@ -687,12 +804,7 @@ test('designs save as files and in this browser, and open again', async ({ page 
   await expect(page.locator('.lp-designs')).toContainText('Test dome');
 
   // Something else on the lamp, then the file back.
-  await openOptions(page);
-  const size = page.getByRole('spinbutton', { name: 'Piece size (mm)' });
-  await size.fill('90');
-  await size.press('Tab');
-  await page.getByRole('button', { name: 'Rows' }).click();
-  r = await ready(page, r);
+  r = await refill(page, 90, r);
   expect(await pieces(page)).not.toBe(n);
   await page.locator('.lp-group input[type=file]').setInputFiles(path);
   r = await ready(page, r);
@@ -718,7 +830,7 @@ test('designs save as files and in this browser, and open again', async ({ page 
 });
 
 test('Start over goes back to a bare dome to sculpt, and Undo brings the lamp back', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   let r = await ready(page);
   const n = await pieces(page);
   await openPanel(page, 'Sculpt');
@@ -739,7 +851,7 @@ test('Start over goes back to a bare dome to sculpt, and Undo brings the lamp ba
 });
 
 test('the piece holder downloads as STL, whole or for a few segments', async ({ page }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   await ready(page);
   await openPanel(page, 'Export');
   // Folded at first: most people don't print one.
@@ -768,7 +880,7 @@ test('the piece holder downloads as STL, whole or for a few segments', async ({ 
 });
 
 test('the outlines open in svg panels, handed over in the link, with their colours', async ({ page, context }) => {
-  await page.goto('./tools/lamp-panels/');
+  await openFilled(page);
   const ready0 = await ready(page);
   const n = await pieces(page);
   // One piece (and its copies) in gold.
@@ -787,14 +899,9 @@ test('the outlines open in svg panels, handed over in the link, with their colou
   expect(new URL(other.url()).hash).toBe('');
 });
 
-test('from scratch: the pencil draws on a bare lamp, loose ends and all, and Export tidies them', async ({ page, isMobile }) => {
+test('from scratch: the pencil draws on a bare lamp, loose ends and all, and Panels tidies them', async ({ page }) => {
   await page.goto('./tools/lamp-panels/');
   let r = await ready(page);
-  await openPanel(page, 'Draw');
-  await page.getByRole('button', { name: 'Clear all lines' }).click();
-  r = await ready(page, r);
-  await expect(status(page)).toHaveText('No pieces yet');
-  if (isMobile) await closeSheet(page);
   await canvas(page).focus();
   await page.keyboard.press('w');
   await expect(page.getByRole('button', { name: 'Pencil (W)' })).toHaveAttribute('aria-pressed', 'true');
@@ -817,7 +924,7 @@ test('from scratch: the pencil draws on a bare lamp, loose ends and all, and Exp
   await page.mouse.up();
   r = await ready(page, r);
   expect(await pieces(page)).toBe(n);
-  await openPanel(page, 'Export');
+  await openPanel(page, 'Panels');
   const note = page.locator('.lp-loose');
   await expect(note).toContainText('end loose');
   await page.getByRole('button', { name: 'Take away loose lines' }).click();
@@ -829,16 +936,18 @@ test('from scratch: the pencil draws on a bare lamp, loose ends and all, and Exp
 for (const scheme of ['light', 'dark']) {
   test(`no accessibility violations (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.goto('./tools/lamp-panels/');
+    await openFilled(page);
     await ready(page);
     await expectAccessible(page, `lamp panels, ${scheme}, editor`);
     await openPanel(page, 'Sculpt');
     await expectAccessible(page, `lamp panels, ${scheme}, sculpt`);
     await openPanel(page, 'Draw');
-    for (const id of ['layout', 'symmetry']) await openSection(page, id);
     await expectAccessible(page, `lamp panels, ${scheme}, draw`);
+    await openPanel(page, 'Panels');
+    await openSection(page, 'show');
+    await expectAccessible(page, `lamp panels, ${scheme}, panels`);
     await openPanel(page, 'Export');
-    for (const id of ['outlines', 'jig', 'show']) await openSection(page, id);
+    for (const id of ['outlines', 'jig']) await openSection(page, id);
     await expect(page.getByRole('img', { name: 'Cutting pattern' })).toBeVisible();
     await expectAccessible(page, `lamp panels, ${scheme}, export`);
   });

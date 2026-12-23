@@ -141,6 +141,9 @@ export function faces(net, shape) {
   const to = (h) => (h & 1 ? net.edges[h >> 1].a : net.edges[h >> 1].b);
   const seen = new Uint8Array(net.edges.length * 2);
   F = [];
+  // A piece with another shape floating inside it would be glass with a hole
+  // in it, which can't be cut: that area is left open instead.
+  const holds = islands(net);
   // The loops that aren't pieces (round the openings, round blank areas,
   // round loose lines), kept aside: no glass is cut at their corners.
   const rest = [];
@@ -184,9 +187,30 @@ export function faces(net, shape) {
     if (Math.abs(wind) > Math.PI || area <= 0 || v.length < 3) { rest.push(loop); continue; }
     F.push({ v, he: loop, pts, area });
   }
+  F = F.filter((f) => { const on = !holds.some((o) => o.of[f.v[0]] !== o.id && inFace(f, o.q)); if (!on) rest.push(f.he); return on; });
   F.rest = rest;
   FACES.set(net, F);
   return F;
+}
+
+// Every closed shape that touches nothing else: a node of it, and which
+// group each node is in.
+function islands(net) {
+  const A = adjacency(net), seen = new Int32Array(net.nodes.length), out = [];
+  let groups = 0;
+  for (let i = 0; i < A.length; i++) {
+    if (seen[i] || !A[i].length) continue;
+    const st = [i];
+    let n = 0, e = 0, rim = false;
+    seen[i] = ++groups;
+    while (st.length) {
+      const x = st.pop();
+      n++; e += A[x].length; rim ||= net.nodes[x].rim >= 0;
+      for (const k of A[x]) { const y = other(net.edges[k], x); if (!seen[y]) { seen[y] = groups; st.push(y); } }
+    }
+    if (!rim && e / 2 >= n) out.push({ q: net.nodes[i], id: groups, of: seen });
+  }
+  return groups > 1 ? out : [];
 }
 
 // Whether (th, t) is inside a face's loop.
@@ -278,9 +302,15 @@ export function orbit(net, i, sym) {
 function work(net) {
   const w = copyNet(net);
   w.dead = new Set();
+  // Lines that already ended loose: they were drawn that way, so they stay.
+  const deg = new Int32Array(net.nodes.length);
+  for (const e of net.edges) { deg[e.a]++; deg[e.b]++; }
+  w.loose = new Set();
+  deg.forEach((d, i) => { if (d === 1) w.loose.add(i); });
   return w;
 }
 function finish(w) {
+  delete w.loose;
   if (!w.dead.size && !w.edges.some((e) => e.dead)) { delete w.dead; return w; }
   const map = new Int32Array(w.nodes.length).fill(-1), nodes = [];
   w.nodes.forEach((n, i) => { if (!w.dead.has(i)) { map[i] = nodes.length; nodes.push(n); } });
@@ -326,8 +356,10 @@ function splitEdge(w, k, s) {
 function nodeFor(w, shape, q, snap) {
   const m = metric(shape, q);
   let best = -1, bd = snap;
+  // (Only what's at about this height is measured: most of a big drawing isn't.)
+  const L = shape.L;
   w.nodes.forEach((n, i) => {
-    if (w.dead.has(i)) return;
+    if (Math.abs(n.t - q.t) * L >= bd || w.dead.has(i)) return;
     const [x, y] = m(n), d = Math.hypot(x, y);
     if (d < bd) { bd = d; best = i; }
   });
@@ -347,6 +379,8 @@ function nodeFor(w, shape, q, snap) {
   bd = snap;
   w.edges.forEach((e, k) => {
     if (e.dead) return;
+    const ta = w.nodes[e.a].t, tb = w.nodes[e.b].t;
+    if ((Math.min(ta, tb) - q.t) * L >= bd || (q.t - Math.max(ta, tb)) * L >= bd) return;
     const r = segDist([0, 0], ...m.seg(w.nodes[e.a], w.nodes[e.b]));
     if (r.d < bd && r.s > 1e-6 && r.s < 1 - 1e-6) { bd = r.d; ek = k; es = r.s; }
   });
@@ -365,15 +399,18 @@ function lineBetween(w, shape, a, b, snap) {
     const A = w.nodes[cur], m = metric(shape, A), P = [0, 0], Q = m(w.nodes[b]);
     const len = Math.hypot(Q[0], Q[1]);
     if (len < 1e-9) break;
+    const tb = w.nodes[b].t, slack = 2 / shape.L, lo = Math.min(A.t, tb) - slack, hi = Math.max(A.t, tb) + slack;
     // The first thing on the way: a node it passes close to, or a crossing.
     let first = null;
     w.nodes.forEach((n, i) => {
-      if (i === cur || i === b || w.dead.has(i)) return;
+      if (n.t < lo || n.t > hi || i === cur || i === b || w.dead.has(i)) return;
       const r = segDist(m(n), P, Q);
       if (r.d < Math.min(snap, 2) && r.s > 0 && r.s < 1 && (!first || r.s < first.s)) first = { s: r.s, node: i };
     });
     w.edges.forEach((e, k) => {
       if (e.dead || e.a === cur || e.b === cur || e.a === b || e.b === b) return;
+      const t1 = w.nodes[e.a].t, t2 = w.nodes[e.b].t;
+      if ((t1 < lo && t2 < lo) || (t1 > hi && t2 > hi)) return;
       const x = crossAt(P, Q, ...m.seg(w.nodes[e.a], w.nodes[e.b]));
       if (x && (!first || x.u < first.s - 1e-9)) first = { s: x.u, edge: k, v: x.v };
     });
@@ -392,9 +429,10 @@ function lineBetween(w, shape, a, b, snap) {
   return path;
 }
 
-// Takes away free nodes left at the end of a line (and their lines), over
-// and over, so every line is part of a piece's outline.
-function prune(w) {
+// Takes away lines an edit left ending in nothing, over and over, back to
+// where they meet others. Lines drawn loose stay (with all, they go too),
+// and while drawing freely so does everything: only nodes with no line go.
+function prune(w, all = false) {
   const deg = () => {
     const d = new Int32Array(w.nodes.length);
     for (const e of w.edges) if (!e.dead) { d[e.a]++; d[e.b]++; }
@@ -405,6 +443,7 @@ function prune(w) {
     let any = false;
     w.nodes.forEach((n, i) => {
       if (w.dead.has(i) || n.rim >= 0 || d[i] >= 2) return;
+      if (!all && d[i] === 1 && (FREE || w.loose.has(i))) return;
       w.dead.add(i);
       for (const e of w.edges) if (!e.dead && (e.a === i || e.b === i)) e.dead = true;
       any = true;
@@ -414,9 +453,10 @@ function prune(w) {
 }
 
 // Joins every group of lines that touches nothing else to the nearest node
-// outside it (a piece can't have another piece floating inside it).
-function bridge(w, shape) {
-  for (let guard = 0; guard < 50; guard++) {
+// outside it (a piece can't have another piece floating inside it). With
+// `near`, only groups with a node it says yes to.
+function bridge(w, shape, near = null) {
+  for (let guard = 0; guard < 300; guard++) {
     const n = w.nodes.length, comp = new Int32Array(n).fill(-1), A = Array.from({ length: n }, () => []);
     for (const e of w.edges) if (!e.dead) { A[e.a].push(e.b); A[e.b].push(e.a); }
     let c = 0;
@@ -431,13 +471,16 @@ function bridge(w, shape) {
     // The smallest group joins whatever is nearest, with a line that crosses nothing.
     const size = new Int32Array(c);
     for (let i = 0; i < n; i++) if (comp[i] >= 0) size[comp[i]]++;
-    let small = 0;
-    for (let k = 1; k < c; k++) if (size[k] < size[small]) small = k;
+    const may = new Uint8Array(c).fill(near ? 0 : 1);
+    if (near) for (let i = 0; i < n; i++) if (comp[i] >= 0 && !may[comp[i]] && near(w.nodes[i])) may[comp[i]] = 1;
+    if (may.reduce((a, b) => a + b, 0) < 2 && near) return;
+    let small = -1;
+    for (let k = 0; k < c; k++) if (may[k] && (small < 0 || size[k] < size[small])) small = k;
     const pairs = [];
     for (let i = 0; i < n; i++) {
       if (comp[i] !== small) continue;
       const m = metric(shape, w.nodes[i]);
-      for (let j = 0; j < n; j++) if (comp[j] >= 0 && comp[j] !== small) pairs.push([Math.hypot(...m(w.nodes[j])), i, j]);
+      for (let j = 0; j < n; j++) if (comp[j] >= 0 && comp[j] !== small && may[comp[j]]) pairs.push([Math.hypot(...m(w.nodes[j])), i, j]);
     }
     pairs.sort((p, q) => p[0] - q[0]);
     let done = false;
@@ -465,7 +508,7 @@ function mend(net, shape, sym = {}) {
   if (net.edges.every((e) => net.nodes[e.a].rim >= 0 && net.nodes[e.a].rim === net.nodes[e.b].rim)) return net;
   let out = net;
   const G = transforms(sym);
-  for (let guard = 0; guard < 20; guard++) {
+  for (let guard = 0; guard < 300; guard++) {
     const n = out.nodes.length, comp = new Int32Array(n).fill(-1), A = adjacency(out);
     let c = 0;
     for (let i = 0; i < n; i++) {
@@ -551,8 +594,12 @@ function attractTo(net, shape, paths, closed, d, sym = {}) {
   return out;
 }
 
-/** Several lines (each a list of points) at once, as addLines. */
-function addPaths(net, shape, paths, { sym = {}, snap = 4, closed = false, maps = null, attract = 0, attractSym = null, minArea = 0, removeNew = false, keep = false, endSnap = snap } = {}) {
+/**
+ * Several lines (each a list of points) at once, as addLines. Lines apart
+ * from the rest are joined to it if everything was joined before, or with
+ * `join` (true, or a test for nodes of the groups to join).
+ */
+function addPaths(net, shape, paths, { sym = {}, snap = 4, closed = false, maps = null, attract = 0, attractSym = null, minArea = 0, removeNew = false, keep = false, endSnap = snap, join = connected(net) } = {}) {
   const F = maps || transforms(sym).map((g) => g.f);
   // Nodes near any of the new lines (every copy) move onto them first.
   let w = work(attract > 0 ? attractTo(net, shape, F.flatMap((f) => paths.map((pts) => pts.map(f))), closed, attract, attractSym || (maps ? {} : sym)) : net);
@@ -574,7 +621,7 @@ function addPaths(net, shape, paths, { sym = {}, snap = 4, closed = false, maps 
       if (closed && prev !== first) along(lineBetween(w, shape, prev, first, snap));
     }
   }
-  if (!FREE) { prune(w); bridge(w, shape); }
+  if (!FREE) { prune(w); if (join) bridge(w, shape, join === true ? null : join); }
   const out = finish(w);
   if (keep) return out;
   return strip(minArea > 0 && !FREE ? tidy(out, shape, { minArea, removeNew }) : out);
@@ -1425,11 +1472,11 @@ export function curveLines(net, shape, list, sym = {}, bulge = 0.08) {
 }
 
 /**
- * Adds a node halfway along each line (indices), with copies: a curve
- * splits there into two curves that keep its shape, a straight line into
- * two lines.
+ * Adds a node along each line (indices), with copies, at a share u of the
+ * way from its a end (halfway): a curve splits there into two curves that
+ * keep its shape, a straight line into two lines.
  */
-export function splitLines(net, shape, list, sym = {}, pieces = 2) {
+export function splitLines(net, shape, list, sym = {}, u = 0.5) {
   const curves = [], lines = [];
   for (const k of list) if (net.edges[k]) (net.edges[k].c ? curves : lines).push(k);
   let out = net;
@@ -1438,11 +1485,11 @@ export function splitLines(net, shape, list, sym = {}, pieces = 2) {
     for (const k0 of curves) {
       const e0 = net.edges[k0];
       for (const g of transforms(sym)) {
-        const k = edgeBetween(net, nodeAt(net, g.f(net.nodes[e0.a])), nodeAt(net, g.f(net.nodes[e0.b])));
+        const ka = nodeAt(net, g.f(net.nodes[e0.a])), k = edgeBetween(net, ka, nodeAt(net, g.f(net.nodes[e0.b])));
         if (k < 0 || done.has(k)) continue;
         done.add(k);
-        const e = net.edges[k], C = controls(net, e), mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
-        // De Casteljau at the middle: two cubics that make up the one.
+        const e = net.edges[k], C = controls(net, e), s = net.edges[k].a === ka ? u : 1 - u, mid = (p, q) => [p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s];
+        // De Casteljau there: two cubics that make up the one.
         const p01 = mid(C[0], C[1]), p12 = mid(C[1], C[2]), p23 = mid(C[2], C[3]), a = mid(p01, p12), b = mid(p12, p23), M = mid(a, b);
         const d = ((net.nodes[e.a].d || 0) + (net.nodes[e.b].d || 0)) / 2;
         nodes.push({ th: wrap(M[0]), t: M[1], rim: -1, ...(d ? { d } : {}) });
@@ -1455,8 +1502,7 @@ export function splitLines(net, shape, list, sym = {}, pieces = 2) {
   }
   for (const k0 of lines) {
     const e = net.edges[k0];
-    const pts = [];
-    for (let s = 0; s <= pieces; s++) pts.push(along(net, e, s / pieces));
+    const pts = [0, u, 1].map((s) => along(net, e, s));
     out = addLinesC(out, shape, pts, { sym, snap: 0.01 });
   }
   return out;
@@ -2106,7 +2152,7 @@ export function looseEnds(net) {
 /** Finished for cutting: loose lines are taken away, back to where they meet others. */
 export function finishLines(net) {
   const w = work(net);
-  prune(w);
+  prune(w, true);
   return finish(w);
 }
 /** Whether every line is joined to every other (through other lines). */
