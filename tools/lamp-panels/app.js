@@ -1073,7 +1073,9 @@ const bareStage = () => settings.stage === 'sculpt' || settings.stage === 'draw'
 let wiresFor = null;
 let gapsFor = null;
 const wireOf = (net, k) => {
-  const Q = N.curvePoints(net, shape, k, net.edges[k].c ? 0 : 6);
+  // (A straight line follows the shape too: a point every few mm of it.)
+  const e = net.edges[k], n = e.c ? 0 : Math.max(6, Math.min(64, Math.ceil(dist(surf(net.nodes[e.a]), surf(net.nodes[e.b])) / 4)));
+  const Q = N.curvePoints(net, shape, k, n);
   return { pts: Q.map(surf), n: Q.map((q) => shape.frame(q.th, Math.min(1, Math.max(0, q.t))).n) };
 };
 function showBare() {
@@ -1097,12 +1099,7 @@ function showBare() {
   if (wiresFor?.net !== net || wiresFor.shape !== shape || wiresFor.tints !== design.tints) {
     const list = net.edges.map((_, k) => wireOf(net, k));
     const F = N.faces(net, shape), holes = new Set(N.holeFaces(net, shape)), tint = tintFaces(net, shape, design.tints);
-    const fl = N.flat(net, shape);
-    const areas = F.map((f, i) => {
-      const th = f.pts.reduce((a, p) => a + p[0], 0) / f.pts.length, t = f.pts.reduce((a, p) => a + p[1], 0) / f.pts.length;
-      const fr = shape.frame(th, Math.min(1, Math.max(0, t)));
-      return { pts: f.v.map((v) => surf(fl.nodes[v])), n: fr.n, c: fr.p, tint: tint.get(i) ?? null, hole: holes.has(i) };
-    });
+    const areas = F.map((f, i) => ({ pts: f.pts, tint: tint.get(i) ?? null, hole: holes.has(i) }));
     wiresFor = { net, shape, tints: design.tints, list, areas };
   }
   view.setWires(wiresFor.list);
@@ -1864,8 +1861,8 @@ function handleOverlays(net, k) {
   const fr = N.curveFrame(net, shape, k), e = net.edges[k];
   const h1 = surf(fr.to(fr.C[1])), h2 = surf(fr.to(fr.C[2]));
   return [
-    { pts: [nodePos(e.a), h1], open: true, dash: true, thin: true },
-    { pts: [nodePos(e.b), h2], open: true, dash: true, thin: true },
+    { pts: [nodePos(e.a), h1], open: true, free: true, dash: true, thin: true },
+    { pts: [nodePos(e.b), h2], open: true, free: true, dash: true, thin: true },
     { handle: h1 }, { handle: h2 },
   ];
 }
@@ -1874,7 +1871,7 @@ const nodeHandleList = (net, i) => N.nodeHandles(net, i).filter((h) => isCurve(n
 function nodeHandleOverlays(net, i) {
   return nodeHandleList(net, i).flatMap((h) => {
     const fr = N.curveFrame(net, shape, h.k), p = surf(fr.to(fr.C[h.end === 0 ? 1 : 2]));
-    return [{ pts: [nodePos(i), p], open: true, dash: true, thin: true }, { handle: p }];
+    return [{ pts: [nodePos(i), p], open: true, free: true, dash: true, thin: true }, { handle: p }];
   });
 }
 // The handle of the selected curve (or of a curve at the selected node)
@@ -2260,9 +2257,9 @@ function drawOverlays() {
         // A handle snapped along a line or a curve: that tangent shows.
         if (q.tan) {
           const l = 3 * Math.hypot(q.h[0], q.h[1]);
-          out.push({ pts: Array.from({ length: 17 }, (_, j) => surf(tangentToShape(q, ((j - 8) / 8) * l * q.tan[0], ((j - 8) / 8) * l * q.tan[1]))), open: true, dash: true, thin: true });
+          out.push({ pts: Array.from({ length: 17 }, (_, j) => surf(tangentToShape(q, ((j - 8) / 8) * l * q.tan[0], ((j - 8) / 8) * l * q.tan[1]))), open: true, free: true, dash: true, thin: true });
         }
-        out.push({ pts: [surf(a), seen(q), surf(b)], open: true, dash: true }, { node: surf(a) }, { node: surf(b) });
+        out.push({ pts: [surf(a), seen(q), surf(b)], open: true, free: true, dash: true }, { node: surf(a) }, { node: surf(b) });
       }
     });
   }
