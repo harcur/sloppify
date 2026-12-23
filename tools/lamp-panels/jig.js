@@ -422,6 +422,20 @@ export function segmentsOf(pieces, n) {
   return ths.map((th) => (th == null ? -1 : Math.floor(((((th - best) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / unit + 1e-9) % n));
 }
 
+/**
+ * How many separate parts a holder for these faces (indices) comes out as:
+ * the ribs join at the nodes, so pieces that share one are in one part.
+ */
+export function partsOf(faces, hold) {
+  const up = new Map();
+  const root = (v) => { while (up.has(v) && up.get(v) !== v) v = up.get(v); return v; };
+  for (const fi of hold) for (const v of faces[fi].v) {
+    if (!up.has(v)) up.set(v, v);
+    up.set(root(v), root(faces[fi].v[0]));
+  }
+  return [...up].filter(([v, r]) => v === r).length;
+}
+
 // How far out from x = 0 a closed outline (x across, z up) reaches at the
 // height z.
 function widthAt(poly, z) {

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { PRESETS, buildShape, cleanProfile } from '../../tools/lamp-panels/shape.js';
 import * as N from '../../tools/lamp-panels/net.js';
 import { layoutNet } from '../../tools/lamp-panels/convert.js';
-import { compactTints, cleanTints } from '../../tools/lamp-panels/tint.js';
+import { cleanTints, compactTints, setTint, carryTints, tintFaces, cleanHold, HOLD } from '../../tools/lamp-panels/tint.js';
 import { toFile, fromFile, fileName, FILE_FORMAT, FILE_VERSION } from '../../tools/lamp-panels/file.js';
 
 const SYM = { n: 8, mirror: true };
@@ -22,6 +22,19 @@ const settings = {
   jig: { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, ridge: true, span: 2, show: true },
   render: { on: true, foil: 1.6 },
 };
+
+test('the pieces painted for the holder are kept in the file, and follow edits', () => {
+  const d = design(), sh = buildShape(d.shape);
+  const hold = setTint(d.net, sh, [], 3, HOLD);
+  const r = fromFile(JSON.parse(JSON.stringify(toFile({ ...d, hold }, settings, N.compactNet, compactTints))));
+  const back = cleanHold(r.design.hold);
+  assert.deepEqual([...tintFaces(d.net, sh, back).keys()], [3]);
+  // Filled into smaller pieces, all of them are held.
+  const cut = N.fillFace(d.net, sh, 3, 45, {}, 4);
+  assert.ok(tintFaces(cut, sh, carryTints(d.net, cut, sh, back)).size > 1);
+  assert.deepEqual(cleanHold([['x', 1], null, [1, 5]]), [{ th: 1, t: 1, c: HOLD }]);
+  assert.deepEqual(cleanHold(undefined), []);
+});
 
 test('a design file carries the format, its version, the lamp and the design settings', () => {
   const d = design();
