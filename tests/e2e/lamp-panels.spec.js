@@ -262,8 +262,8 @@ test('dragging moves the lines but keeps every piece', async ({ page }) => {
     await expect(status(page)).toHaveText(new RegExp(`^${n} pieces, `));
   }
   await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
-  // Stretched pieces may come out not quite flat, but never with needle
-  // points or inside corners too tight to cut.
+  // Stretched pieces may come out not quite flat, but never with
+  // inside corners too tight to cut.
   await openPanel(page, 'Panels');
   await expect(page.locator('.lp-checks')).not.toContainText(/sharp|too tight/);
 });

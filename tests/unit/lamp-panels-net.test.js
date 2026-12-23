@@ -10,7 +10,7 @@ import * as N from '../../tools/lamp-panels/net.js';
 import { solveNet } from '../../tools/lamp-panels/solve.js';
 import { layoutNet, netFromDesign } from '../../tools/lamp-panels/convert.js';
 import { compute } from '../../tools/lamp-panels/compute.js';
-import { buildPattern } from '../../tools/lamp-panels/pattern.js';
+import { angles, buildPattern } from '../../tools/lamp-panels/pattern.js';
 import * as E from '../../tools/lamp-panels/edit.js';
 
 const SIZE = 45;
@@ -122,7 +122,7 @@ test('dragging never changes the pieces or makes bad ones', () => {
     const m = solveNet(net, shape);
     assert.equal(m.faces.length, before);
     // No needle points or tight inside corners where there were none.
-    const bad = (n) => compute({ shape: PRESETS[preset], net: n }, { glass: GLASS }).pattern.pieces.filter((p) => p.warn.some((w) => w === 'sharp' || w === 'corner')).length;
+    const bad = (n) => compute({ shape: PRESETS[preset], net: n }, { glass: GLASS }).pattern.pieces.filter((p) => p.warn.includes('corner') || angles(p.cut || p.ref).some((a) => a < 25)).length;
     assert.ok(bad(net) <= bad(start(preset, 'organic').net), `${preset}: ${bad(net)} pieces with bad corners`);
   }
 });

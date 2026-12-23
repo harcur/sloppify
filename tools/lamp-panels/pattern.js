@@ -26,7 +26,7 @@ import { cross, dot, sub, norm, len } from './shape.js';
 import { faceNeighbours } from './mesh.js';
 import { colourRank, hexOf } from './tint.js';
 
-export const WARN = { corner: 'corner', sharp: 'sharp', small: 'small', flat: 'flat' };
+export const WARN = { corner: 'corner', small: 'small', flat: 'flat' };
 
 export function insetFor(angle, convex, glass) {
   const { thickness: t, gap: g, ref } = glass;
@@ -178,7 +178,6 @@ export function buildPattern(mesh, glass) {
     p.cut = dedupe(p.cut);
     const poly = p.cut || p.ref;
     if (tight.has(fi)) p.warn.push(WARN.corner);
-    if (angles(poly).some((a) => a < 25)) p.warn.push(WARN.sharp);
     p.area = p.cut ? area2(p.cut) : 0;
     if (!p.cut || p.area < 100) p.warn.push(WARN.small);
     // Out of flat by more than the solder can take up.

@@ -451,3 +451,12 @@ test('a hole leaves no glass, keeps its shape, and panels meet round it', () => 
 });
 
 
+
+test('a sharp point alone is nothing to check', () => {
+  // A flat triangle with a 14° tip.
+  const mesh = { verts: [0, 0, 100, 40, 0, 100, 20, 160, 100], faces: [{ v: [0, 1, 2], n: [0, 0, 1], c: [20, 53.3, 100], dev: 0, kind: -1, nf: 0 }] };
+  const { pieces, totals } = buildPattern(mesh, { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 });
+  assert.ok(Math.min(...angles(pieces[0].cut)) < 20);
+  assert.deepEqual(pieces[0].warn, []);
+  assert.equal(totals.warnings, 0);
+});
