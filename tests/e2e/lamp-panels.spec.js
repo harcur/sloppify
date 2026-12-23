@@ -211,7 +211,7 @@ test('keyboard shortcuts pick tools and list themselves', async ({ page }) => {
   await page.keyboard.press('v');
   await expect(page.getByRole('button', { name: 'Select and move (V)' })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('d');
-  await expect(page.getByRole('button', { name: 'Draw lines (D)' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Pen (D)' })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('?');
   const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
   await expect(dialog).toBeVisible();
@@ -443,6 +443,56 @@ test('the magnet turns on and off with Q, and the setting follows', async ({ pag
   if (!isMobile) await expect(page.getByRole('region', { name: 'Tool settings' }).getByRole('checkbox', { name: 'Magnet (Q)' })).toBeChecked();
 });
 
+test('the pen snaps to a symmetry axis, top and bottom, which divides the lamp in 8', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await openPanel(page, 'Draw');
+  const n = page.getByLabel('Repeat around');
+  await n.fill('8');
+  await n.press('Tab');
+  await closeSheet(page);
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  const box = await lampBox(page), x = box.x + box.mid, middle = box.y + box.height / 2;
+  // What the magnet catches at a point, and the first place it does.
+  const caught = async (px, py) => { await page.mouse.move(px, py); return canvas(page).evaluate((c) => c.dataset.snap || ''); };
+  const find = async (want, from, dx, dy, steps) => {
+    for (let k = 0; k < steps; k++) {
+      const q = [from[0] + dx * k, from[1] + dy * k];
+      if (want.test(await caught(...q))) return q;
+    }
+    throw new Error(`nothing like ${want}`);
+  };
+  // The rims under the middle, then along them to the first axis on the left.
+  const rim = await find(/^(line|axisBottom)$/, [x, box.y + box.height - 12], 0, -5, 90);
+  const mouth = await find(/^(line|axisTop)$/, [x, middle], 0, -4, 90);
+  const bottom = await find(/^axisBottom$/, rim, -5, 0, 40), top = await find(/^axisTop$/, [mouth[0] - 8, mouth[1]], -2, 0, 40);
+  await page.mouse.click(...top);
+  await page.mouse.click(...bottom);
+  await page.keyboard.press('Enter');
+  await expect(status(page)).toHaveText(/^8 pieces, 1 different/);
+});
+
+test('each thing the magnet snaps to has its own switch, and they are kept', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'the tool panel is for wide screens; phones use the popup');
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await toStage(page, 'Draw');
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  const tools = page.getByRole('region', { name: 'Tool settings' });
+  const axes = tools.getByRole('checkbox', { name: 'Symmetry axes' }), button = page.getByRole('button', { name: /^Magnet/ });
+  await axes.uncheck();
+  await page.reload();
+  await ready(page);
+  await expect(axes).not.toBeChecked();
+  await expect(tools.getByRole('checkbox', { name: 'Nodes' })).toBeChecked();
+  await expectAccessible(page, 'lamp panels, magnet');
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await expect(axes).toBeHidden();
+});
+
 test('a curved line is one line: selected whole, bent, and straightened', async ({ page }) => {
   await openFilled(page);
   const first = await ready(page);
@@ -528,9 +578,15 @@ test('the cut tool splits pieces along a line between two clicks', async ({ page
   await page.keyboard.press('k');
   await expect(page.getByRole('button', { name: 'Cut pieces (K)' })).toHaveAttribute('aria-pressed', 'true');
   const box = await lampBox(page);
-  await canvas(page).click({ position: onLamp(box, 0.35, 0.78) });
-  await expect(page.getByRole('status').first()).toHaveText(/click where the cut ends/);
-  await canvas(page).click({ position: onLamp(box, 0.65, 0.78) });
+  // (Where a row lies depends on the screen, and a cut along its edge splits
+  // off nothing big enough to be a piece: then the next height.)
+  for (const y of [0.7, 0.66, 0.74]) {
+    await canvas(page).click({ position: onLamp(box, 0.35, y) });
+    await expect(page.getByRole('status').first()).toHaveText(/click where the cut ends/);
+    await canvas(page).click({ position: onLamp(box, 0.65, y) });
+    await expect(page.getByRole('status').first()).not.toHaveText(/click where the cut ends/);
+    if (!/^Nothing/.test(await page.getByRole('status').first().textContent())) break;
+  }
   await ready(page, first);
   expect(await pieces(page)).toBeGreaterThan(before);
 });
@@ -591,7 +647,7 @@ test('the eraser takes nodes, or whole lines, and undo brings them back', async 
   await expect.poll(() => savedNodes(page)).toBeGreaterThan(48);
   const nodes = await savedNodes(page);
   await page.keyboard.press('e');
-  await page.getByRole('region', { name: 'Tool settings' }).getByText('Nodes', { exact: true }).click();
+  await page.getByRole('region', { name: 'Tool settings' }).getByRole('radio', { name: 'Nodes' }).check({ force: true });
   for (let i = 0; i < 6; i++) await page.keyboard.press(']');
   const box = await lampBox(page);
   const a = onLamp(box, 0.5, 0.35), b = onLamp(box, 0.5, 0.75);

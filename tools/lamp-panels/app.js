@@ -20,6 +20,7 @@ import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { netFromDesign } from './convert.js';
 import { buildJig, segmentsOf, partsOf, stl, JIG_DEFAULTS } from './jig.js';
+import { SNAPS, SNAP_DEFAULTS, cleanSnap, axesOf, axisCrossings, nearestOn } from './snap.js';
 import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints, tintFaces, HOLD, cleanHold } from './tint.js';
 import { toFile, fromFile, fileName } from './file.js';
 import { fillGaps, coverage } from './panelize.js';
@@ -57,7 +58,7 @@ const COPIES = ['one', 'pair', 'all'];
 const GAP_KINDS = ['rows', 'columns', 'organic'];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
-  tool: 'sculpt', stage: 'sculpt', size: 45, labels: false, solid: true, ghost: true, magnet: true,
+  tool: 'sculpt', stage: 'sculpt', size: 45, labels: false, solid: true, ghost: true, magnet: true, snap: { ...SNAP_DEFAULTS },
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true },
   hole: false,
@@ -100,6 +101,7 @@ function cleanSettings(s) {
     solid: typeof o.solid === 'boolean' ? o.solid : DEFAULTS.solid,
     ghost: typeof o.ghost === 'boolean' ? o.ghost : DEFAULTS.ghost,
     magnet: typeof o.magnet === 'boolean' ? o.magnet : DEFAULTS.magnet,
+    snap: cleanSnap(o.snap),
     sym: { n: Math.round(num(sy.n, 1, 24, DEFAULTS.sym.n)), mirror: typeof sy.mirror === 'boolean' ? sy.mirror : DEFAULTS.sym.mirror },
     stamp: {
       sides: Math.round(num(st.sides, 3, 12, DEFAULTS.stamp.sides)),
@@ -320,6 +322,7 @@ const ICONS = {
   fill: '<path d="M3 3h18v18H3z"/><path d="M3 12h9l4-9M12 12l4 9M12 12l9-2" stroke-dasharray="2 2"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  magnet: '<path d="M5 3h4v9a3 3 0 0 0 6 0V3h4v9a7 7 0 0 1-14 0z"/><path d="M5 7h4M15 7h4"/>',
   redo: '<path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/>',
   out: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
@@ -367,8 +370,10 @@ const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL
 }));
 const undoBtn = toolBtn('undo', T('cap.undo'), T('undoTitle'), 'Control+Z', { onclick: () => undo() });
 const redoBtn = toolBtn('redo', T('cap.redo'), T('redoTitle'), 'Control+Y', { onclick: () => redo() });
+const magnetBtn = toolBtn('magnet', T('cap.magnet'), T('magnetTitle'), 'Q', { onclick: () => toggleMagnet() });
+magnetBtn.refresh = () => magnetBtn.setAttribute('aria-pressed', String(settings.magnet));
 const moreBtn = toolBtn('more', T('cap.more'), T('moreTitle'), '', { class: 'lp-tool lp-mob', 'aria-haspopup': 'dialog', onclick: () => optSheet.open() });
-const toolbar = h('div', { class: 'lp-tools', role: 'toolbar', 'aria-label': T('tools') }, toolBtns, undoBtn, redoBtn, moreBtn);
+const toolbar = h('div', { class: 'lp-tools', role: 'toolbar', 'aria-label': T('tools') }, toolBtns, magnetBtn, undoBtn, redoBtn, moreBtn);
 const optSheet = optionsSheet({ title: T('options'), sourcePath: SOURCE_PATH, returnFocus: moreBtn });
 document.body.append(optSheet.sheet);
 
@@ -398,6 +403,7 @@ const ctxBar = h('div', { class: 'lp-ctx', role: 'toolbar', 'aria-label': T('ctx
 // What the current tool does, and its settings.
 const fields = [];
 const keep = (el) => { fields.push(el); return el; };
+keep(magnetBtn);
 // Fill by a number of pieces, or by a piece size: only the one in use shows.
 const fillCountField = keep(sliderField(T('fill.count'), () => settings.fill.count, (v) => { settings.fill.count = v; save(); }, { min: 2, max: 40 }));
 const fillSizeField = keep(sliderField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300, step: 5 }));
@@ -430,8 +436,22 @@ svgInput.addEventListener('change', async () => {
 document.body.append(svgInput);
 // What a tool does: folded away under its settings, open where it has none.
 const toolHelp = (k) => h('details', { class: 'lp-tool-help' }, h('summary', {}, T('howItWorks')), h('p', { class: 'lp-help' }, T(`help.${k}`)));
-// The magnet (Q): points snap to nodes, lines, mirror lines and guides.
-const magnetField = () => keep(checkField(T('magnet'), () => settings.magnet, (v) => { settings.magnet = v; save(); refreshFields(); }));
+// The magnet (Q), on or off, and while it's on, what it snaps to.
+const MAGNET_TOOLS = ['draw', 'pencil', 'cut'];
+function setMagnet(on) {
+  settings.magnet = on;
+  save(); refreshFields();
+  view.setOverlays(restOverlays());
+}
+const magnetField = () => {
+  const main = checkField(T('magnet'), () => settings.magnet, setMagnet);
+  const each = SNAPS.map((k) => checkField(T(`snap.${k}`), () => settings.snap[k], (v) => { settings.snap[k] = v; setMagnet(true); }));
+  const list = h('fieldset', { class: 'lp-snaps' }, h('legend', {}, T('snap.to')), each);
+  const el = h('div', {}, main, list);
+  el.refresh = () => { main.refresh(); each.forEach((f) => f.refresh()); list.hidden = !settings.magnet; };
+  el.refresh();
+  return keep(el);
+};
 const makesField = () => keep(segField(T('makes'), [[false, T('makes.glass')], [true, T('makes.hole')]], () => settings.hole, (v) => setHole(v)));
 // The SVG tool (see openSvg).
 let drawing = null; // the last file's lines
@@ -497,6 +517,7 @@ function setStage(k) {
   N.setFree(k === 'draw');
   const list = STAGE_TOOLS[k];
   toolBtns.forEach((b) => { b.hidden = !list.includes(b.dataset.tool); });
+  magnetBtn.hidden = !MAGNET_TOOLS.some((n) => list.includes(n));
   for (const b of [...stageBtns, ...boxBtns]) if (b.dataset.stage) b.setAttribute('aria-pressed', String(b.dataset.stage === k));
   canvas.dataset.stage = k;
   if (!list.includes(settings.tool)) setTool(list[0]);
@@ -1797,7 +1818,7 @@ const segDist2 = (x, y, a, b) => {
 };
 // The node, line or piece under a client position: nodes first, then
 // lines, then the piece (or hole) the point is in.
-function pickAt(x, y, touch = false) {
+function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: true }) {
   const net = design.net, Nn = normals();
   let best = null, bd = touch ? 22 : 12;
   const S = net.nodes.map((_, i) => {
@@ -1805,7 +1826,7 @@ function pickAt(x, y, touch = false) {
     const p = nodePos(i);
     return view.facing(p, Nn[i]) ? view.toClient(p) : null;
   });
-  S.forEach((s, i) => {
+  if (want.nodes) S.forEach((s, i) => {
     if (!s) return;
     const d = Math.hypot(s[0] - x, s[1] - y);
     if (d < bd) { bd = d; best = { kind: 'node', i }; }
@@ -1819,13 +1840,13 @@ function pickAt(x, y, touch = false) {
     const q = F.nodes[i], p = nodePos(i);
     return view.facing(p, shape.frame(q.th, q.t).n) ? view.toClient(p) : null;
   };
-  F.edges.forEach((e, fk) => {
+  if (want.lines) F.edges.forEach((e, fk) => {
     const A = at(e.a), B = at(e.b);
     if (!A || !B) return;
     const d = segDist2(x, y, A, B);
     if (d < bd) { bd = d; best = { kind: 'line', i: lineOfFlat(net, fk), seg: [e.a, e.b] }; }
   });
-  if (best) return best;
+  if (best || !want.pieces) return best;
   const fi = pieceAt(x, y);
   return fi >= 0 ? { kind: 'piece', i: fi } : null;
 }
@@ -1894,6 +1915,7 @@ function restOverlays() {
   if (settings.tool === 'select') return selectionOverlays();
   if (settings.tool === 'draw') return drawOverlays();
   if (settings.tool === 'cut') return cutOverlays();
+  if (settings.tool === 'pencil') return axisOverlays();
   if (settings.tool === 'svg') return svgOverlays();
   // Erase works on nodes, so they show.
   if (settings.tool === 'erase') return nodeOverlays();
@@ -2310,14 +2332,14 @@ function drawPath(pts, closed) {
 }
 const handleEnd = (q, sgn) => tangentToShape(q, sgn * q.h[0], sgn * q.h[1]);
 function drawOverlays() {
-  const out = nodeOverlays();
+  const out = [...axisOverlays(), ...nodeOverlays()];
   if (drawPts.length) {
     const pts = drawHover && !pen?.moved ? [...drawPts, drawHover] : drawPts;
     if (pts.length >= 2) {
       const path = drawPath(pts, false);
-      out.push({ pts: path.map(seen), open: true });
+      out.push({ pts: stepped(path).map(seen), open: true });
       // Its copies, dashed, so symmetry shows while drawing.
-      N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: path.map((q) => surf(g.f(q))), open: true, dash: true }));
+      N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: stepped(path).map((q) => surf(g.f(q))), open: true, dash: true }));
     }
     drawPts.forEach((q, k) => {
       out.push({ dot: seen(q), active: k === 0 && drawPts.length >= 2 });
@@ -2343,54 +2365,128 @@ function drawOverlay() {
   for (const b of [drawCancel, penCancel]) b.disabled = !n;
   penBar.hidden = settings.tool !== 'draw' || !n;
 }
-// The point under the pointer. With the magnet on: on a node if one is
-// close on screen; else on a line under the pointer, at the point of it
-// that's under the pointer (worked out on screen, along the line as it
-// shows: worked out on the shade, a click at the top opening or on a slant
-// could land well along the line); else, with mirror symmetry, on a mirror
-// line close by (so a shape drawn across one comes out whole); else in line
-// with the last point put down, round the lamp or straight up it. With the
-// magnet off, or Ctrl held, just where the pointer is. Either way a point
-// just off the lamp lands on its edge or rim.
+// The symmetry's axes, for the magnet: each a line up the lamp, as points
+// on the shade and where they show (null round the back).
+const AXIS_STEPS = 32;
+function axisLines() {
+  return axesOf(settings.sym).map((th) => {
+    const pts = Array.from({ length: AXIS_STEPS + 1 }, (_, k) => surf({ th, t: k / AXIS_STEPS }));
+    return { th, pts, line: pts.map((p, k) => (view.facing(p, shape.frame(th, k / AXIS_STEPS).n) ? view.toClient(p) : null)) };
+  });
+}
+const showsAxes = () => settings.magnet && MAGNET_TOOLS.includes(settings.tool);
+// They show, faintly, while they can be snapped to, with a mark at the top
+// and the bottom.
+function axisOverlays() {
+  if (!showsAxes()) return [];
+  const out = [];
+  for (const th of axesOf(settings.sym)) {
+    if (settings.snap.axes) out.push({ pts: Array.from({ length: AXIS_STEPS + 1 }, (_, k) => surf({ th, t: k / AXIS_STEPS })), open: true, dash: true, thin: true, faint: true });
+    if (settings.snap.axisPoints) for (const t of [0, 1]) out.push({ tick: surf({ th, t }), n: shape.frame(th, t).n });
+  }
+  return out;
+}
+// Points along a line's straight stretches, so it shows lying on the shade.
+const stepped = (path) => path.flatMap((q, k) => {
+  const b = path[k + 1];
+  if (!b || q.cv || b.cv) return [q];
+  const d = N.wpi(b.th - q.th), m = Math.max(1, Math.min(32, Math.ceil(dist(surf(q), surf(b)) / 6)));
+  return [q, ...Array.from({ length: m - 1 }, (_, i) => ({ th: wrap(q.th + (d * (i + 1)) / m), t: q.t + ((b.t - q.t) * (i + 1)) / m }))];
+});
+// The points to snap to besides nodes, nearest first on screen: the middles
+// of lines, and on the axes their top, their bottom and where they cross a
+// line.
+function snapPoint(x, y, on, axes) {
+  const net = design.net, F = flatOf(net);
+  let best = null, bd = 10;
+  const offer = (p, n, make) => {
+    const c = view.toClient(p), d = Math.hypot(c[0] - x, c[1] - y);
+    if (d < bd && view.facing(p, n)) { bd = d; best = make(); }
+  };
+  const along = (ia, ib, f, more) => {
+    const A = flatNode(net, ia), B = flatNode(net, ib), q = { th: wrap(A.th + N.wpi(B.th - A.th) * f), t: A.t + (B.t - A.t) * f };
+    const p = add(mul(nodePos(ia), 1 - f), mul(nodePos(ib), f));
+    offer(p, shape.frame(q.th, q.t).n, () => ({ ...q, p, seg: [ia, ib], ...more }));
+  };
+  if (on.mids) net.edges.forEach((e, k) => {
+    if (isRimLine(net, k)) return;
+    const idx = e.c ? lineIdx(net, k) : [e.a, e.b], P = idx.map(nodePos), L = P.slice(1).map((p, i) => dist(P[i], p));
+    let left = L.reduce((a, b) => a + b, 0) / 2, i = 0;
+    while (i < L.length - 1 && left > L[i]) left -= L[i++];
+    along(idx[i], idx[i + 1], L[i] > 0 ? left / L[i] : 0.5, { snap: 'mid', edge: k });
+  });
+  if (on.axisPoints) {
+    for (const { th } of axes) for (const t of [0, 1]) offer(surf({ th, t }), shape.frame(th, t).n, () => ({ th, t, snap: 'axisPoint', what: t ? 'axisBottom' : 'axisTop', axis: true }));
+    for (const c of axisCrossings(F, axes.map((a) => a.th))) along(c.a, c.b, c.f, { th: c.th, snap: 'axisPoint', what: 'axisCross', axis: true });
+  }
+  return best;
+}
+// The point under the pointer. With the magnet on, as its switches say: on
+// a node if one is close on screen; else another point (snapPoint); else on
+// a line, or on one of the symmetry's axes, whichever is nearer, at the
+// point of it that's under the pointer (worked out on screen, along the line
+// as it shows: worked out on the shade, a click at the top opening or on a
+// slant could land well along it); else in line with the last point put
+// down, round the lamp or straight up it. On an axis, both: level with the
+// last point. With the magnet off, or Ctrl held, just where the pointer is.
+// Either way a point just off the lamp lands on its edge or rim.
 // The point keeps where it shows (`p`) and what it snapped to (`snap`).
 function drawSnap(x, y, free = false) {
   const net = design.net, magnet = settings.magnet && !free;
-  const pick = magnet ? pickAt(x, y, false) : null;
+  if (!magnet) return view.pickNear(x, y);
+  const on = settings.snap, pick = pickAt(x, y, false, on);
   if (pick?.kind === 'node') return { ...pos(net.nodes[pick.i]), p: nodePos(pick.i), snap: 'node', node: pick.i };
+  const axes = on.axes || on.axisPoints ? axisLines() : [];
+  const point = snapPoint(x, y, on, axes);
+  if (point) return point;
+  // In line with the last point (or the first, to close a shape square).
+  const refs = !on.align ? [] : (settings.tool === 'cut' ? [cutStart] : settings.tool === 'draw' ? [drawPts[drawPts.length - 1], drawPts[0]] : []).filter(Boolean);
+  let axis = null;
+  if (on.axes) for (const a of axes) { const q = nearestOn(a.line, x, y); if (q && q.d < (axis?.d ?? 9)) axis = { ...q, th: a.th, pts: a.pts }; }
+  let line = null;
   if (pick?.kind === 'line') {
     // (On a curve, the straight step of it under the pointer.)
-    const [ia, ib] = pick.seg, pa = nodePos(ia), pb = nodePos(ib), A = view.toClient(pa), B = view.toClient(pb);
-    const ux = B[0] - A[0], uy = B[1] - A[1], l2 = ux * ux + uy * uy || 1;
-    const fs = Math.max(0, Math.min(1, ((x - A[0]) * ux + (y - A[1]) * uy) / l2));
-    // That far along on screen, in perspective: how far along in 3D.
-    let lo = 0, hi = 1;
-    for (let k = 0; k < 20; k++) {
-      const m = (lo + hi) / 2, c = view.toClient(add(mul(pa, 1 - m), mul(pb, m)));
-      if (((c[0] - A[0]) * ux + (c[1] - A[1]) * uy) / l2 < fs) lo = m; else hi = m;
-    }
-    const f = (lo + hi) / 2;
+    const [ia, ib] = pick.seg, pa = nodePos(ia), pb = nodePos(ib);
+    line = { ia, ib, pa, pb, ...nearestOn([view.toClient(pa), view.toClient(pb)], x, y) };
+  }
+  // (Cut wants lines: a cut from the middle of a piece splits nothing.)
+  if (line && !(axis && axis.d < line.d && settings.tool !== 'cut')) {
+    const { ia, ib, pa, pb } = line, f = alongSeen(pa, pb, line.f);
     const NA = flatNode(net, ia), NB = flatNode(net, ib);
     return { th: wrap(NA.th + N.wpi(NB.th - NA.th) * f), t: NA.t + (NB.t - NA.t) * f, p: add(mul(pa, 1 - f), mul(pb, f)), snap: 'line', edge: pick.i, seg: pick.seg };
   }
-  const hit = view.pickNear(x, y);
-  if (!hit || !magnet) return hit;
-  if (settings.sym.mirror) {
-    const R = Math.max(1, shape.radius(hit.th, hit.t)), tol = (10 * mmPerPx(hit)) / R;
-    const th = N.snapMirror(hit.th, settings.sym, tol);
-    if (th !== hit.th) return { ...hit, th, snap: 'mirror' };
+  if (axis) {
+    const { th, k, pts } = axis, t = (k + alongSeen(pts[k], pts[k + 1], axis.f)) / AXIS_STEPS;
+    const at = view.toClient(surf({ th, t }));
+    let row = null;
+    for (const r of refs) {
+      const c = view.toClient(surf({ th, t: r.t })), d = Math.hypot(c[0] - at[0], c[1] - at[1]);
+      if (d < (row?.d ?? 8) && Math.abs(N.wpi(r.th - th)) > 1e-6) row = { d, t: r.t };
+    }
+    return { th, t: row ? row.t : t, snap: 'axis', axis: true, row: !!row, ...(row ? { what: 'axisLevel' } : {}) };
   }
-  // In line with the last point (or the first, to close a shape square).
-  const refs = settings.tool === 'cut' ? [cutStart] : [drawPts[drawPts.length - 1], drawPts[0]];
+  const hit = view.pickNear(x, y);
+  if (!hit) return hit;
   const at = view.toClient(surf(hit)), off = (q) => { const c = view.toClient(surf(q)); return Math.hypot(c[0] - at[0], c[1] - at[1]); };
   let row = null, col = null;
   for (const r of refs) {
-    if (!r) continue;
     const dr = off({ th: hit.th, t: r.t }), dc = off({ th: r.th, t: hit.t });
     if (dr < 8 && (!row || dr < row.d) && Math.abs(r.t - hit.t) > 1e-6) row = { d: dr, t: r.t };
     if (dc < 8 && (!col || dc < col.d) && Math.abs(N.wpi(r.th - hit.th)) > 1e-6) col = { d: dc, th: r.th };
   }
   if (!row && !col) return hit;
   return { th: col ? col.th : hit.th, t: row ? row.t : hit.t, snap: 'guide', row: !!row, col: !!col };
+}
+// How far along from pa to pb in 3D a point fs of the way along on screen
+// is, in perspective.
+function alongSeen(pa, pb, fs) {
+  const A = view.toClient(pa), B = view.toClient(pb), ux = B[0] - A[0], uy = B[1] - A[1], l2 = ux * ux + uy * uy || 1;
+  let lo = 0, hi = 1;
+  for (let k = 0; k < 20; k++) {
+    const m = (lo + hi) / 2, c = view.toClient(add(mul(pa, 1 - m), mul(pb, m)));
+    if (((c[0] - A[0]) * ux + (c[1] - A[1]) * uy) / l2 < fs) lo = m; else hi = m;
+  }
+  return (lo + hi) / 2;
 }
 // Where a drawn point shows: on the line or node it snapped to, as drawn
 // (the glass can stand a little off the shade), else on the shade.
@@ -2399,14 +2495,18 @@ const seen = (q) => q.p || surf(q);
 // lines up on, near it.
 function snapGuides(q) {
   if (!q) return [];
-  if (q.snap === 'mirror') return [mirrorOverlay(q)];
-  const out = [];
+  const out = q.axis ? [mirrorOverlay(q)] : [];
   if (q.row) out.push({ pts: Array.from({ length: 33 }, (_, k) => surf({ th: q.th + ((k - 16) / 16) * 0.8, t: q.t })), open: true, dash: true, thin: true });
   if (q.col) out.push({ pts: Array.from({ length: 25 }, (_, k) => surf({ th: q.th, t: k / 24 })), open: true, dash: true, thin: true });
   return out;
 }
 // The marker for where a click will land, shaped by what it snapped to.
-const snapMark = (q) => (q ? [{ snap: seen(q), kind: q.snap || 'free' }] : []);
+// (Also on the canvas as data-snap, for tests.)
+function snapMark(q) {
+  const what = q?.what || q?.snap || '';
+  canvas.dataset.snap = what;
+  return q ? [{ snap: seen(q), kind: q.snap || 'free', text: what ? T(`snapped.${what}`) : '' }] : [];
+}
 // Directions a pen node's handles can snap to, as handle vectors (see
 // tangentToShape): along the lines at the node or on the line it's on
 // (tangent to them), and round the lamp and straight up it.
@@ -2422,7 +2522,7 @@ function handleDirs(q) {
     out.push(...vs);
     // Through a curve: the tangent of the curve, between its two lines.
     if (vs.length === 2) { const d = [vs[0][0] - vs[1][0], vs[0][1] - vs[1][1]], l = Math.hypot(d[0], d[1]); if (l > 1e-9) out.push([d[0] / l, d[1] / l]); }
-  } else if (q.snap === 'line') {
+  } else if (q.seg) {
     const v = vec(flatNode(net, q.seg[1])) || vec(flatNode(net, q.seg[0]));
     if (v) out.push(v);
   }
@@ -2460,7 +2560,7 @@ function addDrawPoint(hit) {
     const [x0, y0] = view.toClient(surf(last)), [x1, y1] = view.toClient(surf(hit));
     if (Math.hypot(x1 - x0, y1 - y0) < 6) return false;
   }
-  drawPts.push({ th: hit.th, t: hit.t, h: null, p: hit.p, snap: hit.snap, node: hit.node, edge: hit.edge });
+  drawPts.push({ th: hit.th, t: hit.t, h: null, p: hit.p, snap: hit.snap, node: hit.node, edge: hit.edge, seg: hit.seg });
   announce(T('draw.count', { n: drawPts.length }));
   drawOverlay();
   return true;
@@ -2490,7 +2590,7 @@ function penMove(e) {
   let h = [(u / R) * gth, (v / shape.L) * gt];
   // The magnet: a handle close to tangent to a line it starts on (or round
   // the lamp, or straight up it) snaps to it, so curves meet lines smoothly.
-  const d = settings.magnet && !e.ctrlKey && !e.metaKey ? snapHandle(h, handleDirs(q)) : null;
+  const d = settings.magnet && settings.snap.handles && !e.ctrlKey && !e.metaKey ? snapHandle(h, handleDirs(q)) : null;
   if (d) { const l = Math.hypot(h[0], h[1]); h = [d[0] * l, d[1] * l]; }
   q.tan = d;
   // Closing on the first node pulls its back handle: the line comes in smooth.
@@ -2563,7 +2663,7 @@ function pencilMove(e) {
   pencilOverlay();
 }
 function pencilOverlay() {
-  const out = nodeOverlays();
+  const out = [...axisOverlays(), ...nodeOverlays()];
   if (scribble && scribble.pts.length > 1) {
     out.push({ pts: scribble.pts.map(surf), open: true });
     N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: scribble.pts.map((q) => surf(g.f(q))), open: true, dash: true }));
@@ -2806,7 +2906,7 @@ function placeSvg() {
 // crosses. The ends snap to nodes and lines, like the pen's.
 let cutStart = null, cutHover = null;
 function cutOverlays() {
-  const out = nodeOverlays();
+  const out = [...axisOverlays(), ...nodeOverlays()];
   const a = cutStart, b = cutHover;
   if (a) out.push({ dot: seen(a), active: true });
   if (a && b) {
@@ -2830,7 +2930,7 @@ function cutAt(q) {
   const endSnap = Math.min(4, 5 * mmPerPx(a));
   const net = N.addLines(design.net, shape, [a, q].map((r) => ({ th: r.th, t: r.t })), { sym: settings.sym, snap: 1.5, endSnap, minArea: minArea() });
   view.setOverlays(cutOverlays());
-  if (N.faces(net, shape).length === N.faces(design.net, shape).length && net.edges.length === design.net.edges.length) { announce(T('cut.none')); return; }
+  if (N.faces(net, shape).length === N.faces(design.net, shape).length) { announce(T('cut.none')); return; }
   commit({ ...design, net });
   announce(T('cut.done'));
 }
@@ -3179,6 +3279,11 @@ function useAtCentre(key, add = false) {
   if (hit) { startStroke(hit); endStroke(); }
 }
 
+function toggleMagnet() {
+  setMagnet(!settings.magnet);
+  announce(T(settings.magnet ? 'magnetOn' : 'magnetOff'));
+}
+
 const sizeKey = (k, v, lo, hi, step) => Math.min(hi, Math.max(lo, v + (k === ']' ? step : -step)));
 
 // A tool's key picks it, moving to its stage if this one doesn't have it.
@@ -3327,9 +3432,7 @@ document.addEventListener('keydown', (e) => {
     settings.labels = !settings.labels;
     refreshFields(); save(); showLabels();
   } else if (k === 'q') {
-    settings.magnet = !settings.magnet;
-    refreshFields(); save();
-    announce(T(settings.magnet ? 'magnetOn' : 'magnetOff'));
+    toggleMagnet();
   } else if (k === 'm') {
     settings.sym.mirror = !settings.sym.mirror;
     refreshFields(); save(); showSelection();

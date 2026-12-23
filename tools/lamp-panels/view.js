@@ -582,18 +582,43 @@ export function createView(canvas) {
         continue;
       }
       if (ov.snap) {
-        // Where a click will land: a ring on a node, a diamond on a line, a
-        // cross on a guide or mirror line, a small ring anywhere else.
+        // Where a click will land: a ring on a node, a triangle on the middle
+        // of a line, a square on a point of an axis, a diamond on a line, a
+        // cross on an axis or guide, a small ring anywhere else; with what
+        // it snaps to in words.
         const [x, y] = project(ov.snap), r = (ov.kind === 'node' ? 9 : ov.kind === 'free' ? 4 : 7) * dpr;
         ctx.beginPath();
         if (ov.kind === 'line') { ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath(); }
-        else if (ov.kind === 'guide' || ov.kind === 'mirror') { ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); }
+        else if (ov.kind === 'mid') { ctx.moveTo(x, y - r); ctx.lineTo(x + r, y + r * 0.8); ctx.lineTo(x - r, y + r * 0.8); ctx.closePath(); }
+        else if (ov.kind === 'axisPoint') ctx.rect(x - r * 0.85, y - r * 0.85, r * 1.7, r * 1.7);
+        else if (ov.kind === 'guide' || ov.kind === 'axis') { ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); }
         else ctx.arc(x, y, r, 0, TAU);
         ctx.strokeStyle = colors.bg;
         ctx.lineWidth = 4 * dpr;
         ctx.stroke();
         ctx.strokeStyle = colors.sel;
         ctx.lineWidth = 2 * dpr;
+        ctx.stroke();
+        if (ov.text) {
+          ctx.font = `${12 * dpr}px system-ui, sans-serif`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const tw = ctx.measureText(ov.text).width, left = x + 16 * dpr + tw + 6 * dpr > W ? x - 16 * dpr - tw : x + 16 * dpr, ty = Math.max(12 * dpr, y - 16 * dpr);
+          ctx.fillStyle = colors.bg;
+          ctx.fillRect(left - 4 * dpr, ty - 9 * dpr, tw + 8 * dpr, 18 * dpr);
+          ctx.fillStyle = colors.sel;
+          ctx.fillText(ov.text, left, ty);
+        }
+        continue;
+      }
+      if (ov.tick) {
+        // The end of an axis: a small cross; hidden round the back.
+        if (dot(ov.n, sub(B.eye, ov.tick)) < 0 || !seen(ov.tick)) continue;
+        const [x, y] = project(ov.tick), r = 3.5 * dpr;
+        ctx.beginPath();
+        ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r);
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 1.5 * dpr;
         ctx.stroke();
         continue;
       }
@@ -616,7 +641,9 @@ export function createView(canvas) {
       ctx.setLineDash(ov.dash ? [5 * dpr, 4 * dpr] : []);
       ctx.strokeStyle = colors.sel;
       ctx.lineWidth = (ov.thin ? 1.25 : 2.5) * dpr;
+      ctx.globalAlpha = ov.faint ? 0.55 : 1;
       ctx.stroke();
+      ctx.globalAlpha = 1;
       ctx.setLineDash([]);
     }
     if (band) {

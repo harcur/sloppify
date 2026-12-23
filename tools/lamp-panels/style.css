@@ -155,6 +155,9 @@ body {
   font: inherit;
 }
 .lp-field .lp-help { margin-top: 4px; }
+.lp-snaps { margin: 0 0 8px; padding: 0 0 0 30px; border: 0; min-width: 0; }
+.lp-snaps legend { padding: 0; font-size: 13px; color: var(--muted); }
+.lp-snaps .lp-check { min-height: 32px; }
 .lp-check { display: flex; align-items: center; gap: 10px; min-height: 40px; }
 .lp-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--text); flex: none; }
 .lp-check label { font-size: 15px; }
@@ -306,6 +309,8 @@ body {
   .lp-main > .lp-tools .lp-tool { min-height: 52px; border: 0; }
   .lp-main > .lp-tools .lp-mob { display: flex; }
   .lp-cap { font-size: 10px; }
+  .lp-snaps { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; padding-left: 0; }
+  .lp-snaps .lp-check label { font-size: 13px; }
   .lp-ctx, .lp-pen { left: 4px; top: 4px; max-width: calc(100% - 8px); padding: 1px; }
   .lp-ctx-info, .lp-pen-info { display: none; }
   .lp-ctx-btn { min-width: 36px; height: 44px; padding: 0 2px; }
