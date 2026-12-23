@@ -442,7 +442,6 @@ export const strings = {
     'lamp-panels.checkHelp': 'Pieces that may be hard to cut or fit. Pick one to select it and turn the lamp to it.',
     'lamp-panels.checkNone': 'Nothing to check.',
     'lamp-panels.warn.corner': 'sharp inside corner, too tight to round',
-    'lamp-panels.warn.sharp': 'very sharp point',
     'lamp-panels.warn.small': 'too small for the gap',
     'lamp-panels.warn.flat': 'not quite flat',
     'lamp-panels.piece': 'Piece {label}: {issues}',
