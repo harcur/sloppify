@@ -887,6 +887,53 @@ test('the piece holder downloads as STL, whole or for a few segments', async ({ 
   expect(two.tris).toBeLessThan(whole.tris * 0.6);
 });
 
+test('the holder can be painted: only those pieces are held, kept and undone', async ({ page }) => {
+  await openFilled(page);
+  await toStage(page, 'Export');
+  const held = () => page.evaluate(() => {
+    const find = (v) => (v && typeof v === 'object' ? (Array.isArray(v.tints) ? (v.hold || []).length : Object.values(v).map(find).find((x) => x != null)) : null);
+    return find(JSON.parse(localStorage.getItem('sloppify:lamp-panels:design')));
+  });
+  const said = (text) => expect(page.getByRole('status').filter({ hasText: text })).toBeVisible();
+  await canvas(page).focus();
+  await page.keyboard.press('t');
+  await expect(canvas(page)).toHaveAttribute('data-tool', 'hold');
+  const box = await lampBox(page);
+  await page.mouse.click(box.x + box.mid, box.y + box.height / 2);
+  await said('Holder supports 1 painted piece');
+  await expect.poll(held).toBe(1);
+  // A drag adds the pieces it crosses (from one not painted yet).
+  await page.mouse.move(box.x + box.mid, box.y + box.height * 0.62);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.mid + 60, box.y + box.height * 0.62, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(held).toBeGreaterThan(1);
+  const n = await held();
+  // The download is those pieces.
+  await openPanel(page, 'Export');
+  await openSection(page, 'jig');
+  await expect(page.getByText(`Holds the pieces you painted (${n}).`)).toBeVisible();
+  await expect(page.getByLabel('Segments to hold')).toBeHidden();
+  const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download the holder (STL)' }).click()]);
+  expect(d.suggestedFilename()).toBe('lamp-jig-painted.stl');
+  await closeSheet(page);
+  // It's still there after a reload; painting over a held piece takes it out.
+  await page.reload();
+  await ready(page);
+  const again = await lampBox(page);
+  await page.mouse.click(again.x + again.mid, again.y + again.height / 2);
+  await expect.poll(held).toBe(n - 1);
+  await canvas(page).focus();
+  await page.keyboard.press('Control+z');
+  await expect.poll(held).toBe(n);
+  // Cleared, it follows the segments again.
+  await openPanel(page, 'Export');
+  await openSection(page, 'jig');
+  await page.locator('details[data-section="jig"]').getByRole('button', { name: 'Clear the painted pieces' }).click();
+  await expect(page.getByText('Holds the whole lamp, all 6 segments.')).toBeVisible();
+  await expect.poll(held).toBe(0);
+});
+
 test('the outlines open in svg panels, handed over in the link, with their colours', async ({ page, context }) => {
   await openFilled(page);
   const ready0 = await ready(page);

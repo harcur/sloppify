@@ -19,8 +19,8 @@ import { sheetSVG, piecesSVG, buildPattern } from './pattern.js';
 import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { netFromDesign } from './convert.js';
-import { buildJig, segmentsOf, stl, JIG_DEFAULTS } from './jig.js';
-import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints, tintFaces } from './tint.js';
+import { buildJig, segmentsOf, partsOf, stl, JIG_DEFAULTS } from './jig.js';
+import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints, tintFaces, HOLD, cleanHold } from './tint.js';
 import { toFile, fromFile, fileName } from './file.js';
 import { fillGaps, coverage } from './panelize.js';
 import { readSvg, sizeLines, paperAt, layLines, copyMaps, turned, MAX_POINTS } from './place.js';
@@ -39,7 +39,7 @@ const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
-const TOOLS = ['select', 'draw', 'pencil', 'svg', 'cut', 'stamp', 'fill', 'paint', 'sculpt', 'erase'];
+const TOOLS = ['select', 'draw', 'pencil', 'svg', 'cut', 'stamp', 'fill', 'paint', 'hold', 'sculpt', 'erase'];
 // The stages of a design, left to right: shape the lamp, draw its lines on
 // it, make panels of them, then print. Each has only the tools for its job.
 const STAGES = ['sculpt', 'draw', 'panels', 'export'];
@@ -47,8 +47,10 @@ const STAGE_TOOLS = {
   sculpt: ['sculpt'],
   draw: ['select', 'draw', 'pencil', 'svg', 'erase'],
   panels: ['select', 'cut', 'stamp', 'fill', 'paint'],
-  export: ['select', 'paint'],
+  export: ['select', 'paint', 'hold'],
 };
+// Pieces painted for the holder.
+const HOLD_BLUE = '#2f6fe0';
 const COLOURS = PALETTE.map(([id]) => id);
 // The piece holder whole, or a slice of it: 1/2, 1/3, ... of a turn.
 const COPIES = ['one', 'pair', 'all'];
@@ -64,6 +66,7 @@ const DEFAULTS = {
   svg: { copies: 'one' },
   pencil: { smooth: 4 },
   paint: { colour: 'amber' },
+  hold: { copies: false },
   render: { on: true, tape: 5.6 },
   open: {},
   jig: { ...JIG_DEFAULTS, span: 0, show: false },
@@ -114,6 +117,7 @@ function cleanSettings(s) {
     svg: { copies: COPIES.includes((o.svg || {}).copies) ? o.svg.copies : DEFAULTS.svg.copies },
     pencil: { smooth: Math.round(num((o.pencil || {}).smooth, 1, 10, DEFAULTS.pencil.smooth)) },
     paint: { colour: isColour((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
+    hold: { copies: (o.hold || {}).copies === true },
     render: {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
       tape: tapeOf(o.render || {}, g),
@@ -175,7 +179,7 @@ function loadDesign(src) {
   // Slivers along mirror lines (a line and its copy just apart) close up.
   if (net) {
     const sh = buildShape(shapeDef), sym = editOpts().sym, base = net.curves === 1 ? net : N.mend(N.legacyCurves(net, sh), sh, sym);
-    return { shape: shapeDef, net: N.mendMirrorSlivers(base, sh, sym), tints: cleanTints(src.tints) };
+    return { shape: shapeDef, net: N.mendMirrorSlivers(base, sh, sym), tints: cleanTints(src.tints), hold: cleanHold(src.hold) };
   }
   if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
   try {
@@ -198,7 +202,7 @@ function writeNow() {
   clearTimeout(saveTimer);
   saveTimer = 0;
   if (!saving) return;
-  store.set('design', { shape: design.shape, net: N.compactNet(design.net), tints: compactTints(design.tints) });
+  store.set('design', { shape: design.shape, net: N.compactNet(design.net), tints: compactTints(design.tints), hold: compactTints(design.hold) });
   store.set('settings', settings);
 }
 function save() {
@@ -314,6 +318,7 @@ const ICONS = {
   flip: '<path d="M12 3v18" stroke-dasharray="3 2"/><path d="M9 7v10H3zM15 7v10h6z"/>',
   erase: '<path d="M9 20h11M4 15l8-9 7 6-7 8H8z"/>',
   paint: '<path d="M5 11l7-7 7 7-7 7z"/><path d="M5 11h14"/><path d="M20 15c0 0 2 2.6 2 3.8a2 2 0 0 1-4 0c0-1.2 2-3.8 2-3.8z"/>',
+  hold: '<path d="M6 4l6-2 6 2v7H6z"/><path d="M3 8v12h18V8"/><path d="M8 20v-5M16 20v-5"/>',
   fill: '<path d="M3 3h18v18H3z"/><path d="M3 12h9l4-9M12 12l4 9M12 12l9-2" stroke-dasharray="2 2"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
@@ -358,7 +363,7 @@ const view = createView(canvas);
 view.setGhost(settings.ghost);
 const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
 const status = h('p', { class: 'lp-state', role: 'status' }, name);
-const TOOL_KEYS = { select: 'v', draw: 'd', pencil: 'w', svg: 'i', cut: 'k', stamp: 's', fill: 'f', paint: 'p', sculpt: 'b', erase: 'e' };
+const TOOL_KEYS = { select: 'v', draw: 'd', pencil: 'w', svg: 'i', cut: 'k', stamp: 's', fill: 'f', paint: 'p', hold: 't', sculpt: 'b', erase: 'e' };
 const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL_KEYS[k], {
   'data-tool': k, 'aria-pressed': String(settings.tool === k), onclick: () => toolClick(k),
 }));
@@ -436,6 +441,9 @@ let place = null; // { th, t, size, turn, flip } while it's being placed
 let laid = null; // the lines at that place, worked out once
 // What gaps are filled with.
 const gapKindField = () => segField(T('gaps.kind'), GAP_KINDS.map((k) => [k, T(`layout.${k}`)]), () => settings.fill.kind, (v) => { settings.fill.kind = v; save(); refreshFields(); });
+// The holder's painted pieces: start from what's held, or clear them.
+const holdStartBtn = () => { const b = btn(T('hold.start'), holdStart); b.refresh = () => { b.hidden = !!design.hold?.length; }; return b; };
+const holdClearBtn = () => { const b = btn(T('hold.clear'), () => setHold([])); b.refresh = () => { b.hidden = !design.hold?.length; }; return b; };
 const toolOpts = {
   select: h('div', {}, toolHelp('select')),
   cut: h('div', {}, toolHelp('cut'), magnetField()),
@@ -470,6 +478,9 @@ const toolOpts = {
     keep(sliderField(T('sculpt.strength'), () => settings.sculpt.strength, (v) => { settings.sculpt.strength = v; save(); }, { min: 0.2, max: 20, step: 0.2 })),
     h('div', { class: 'lp-buttons' }, btn(T('sculpt.flatten'), () => flattenSculpt()))),
   paint: h('div', {}, toolHelp('paint'), keep(swatchField())),
+  hold: h('div', {}, toolHelp('hold'),
+    keep(checkField(T('hold.copies'), () => settings.hold.copies, (v) => { settings.hold.copies = v; save(); })),
+    h('div', { class: 'lp-buttons' }, keep(holdStartBtn()), keep(holdClearBtn()))),
   erase: h('div', {},
     toolHelp('erase'),
     keep(segField(T('eraseBy'), [['lines', T('eraseBy.lines')], ['nodes', T('eraseBy.nodes')]], () => settings.erase.by, (v) => { settings.erase.by = v; save(); })),
@@ -507,7 +518,9 @@ function setTool(k) {
   if (k !== 'svg') { place = null; svgBar.hidden = true; }
   if (k !== 'cut') cutStart = null;
   if (k !== 'select') select([], true);
+  const marks = (settings.tool === 'hold') !== (k === 'hold');
   settings.tool = k;
+  if (marks) showMesh();
   toolBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === k)));
   for (const [n, el] of Object.entries(toolOpts)) el.hidden = n !== k;
   toolTitle.textContent = T(`tool.${k}`);
@@ -736,10 +749,15 @@ const jigNote = h('p', { class: 'lp-help' });
 // lift straight out (under 10°).
 const jigWarn = h('p', { class: 'lp-help', role: 'status', hidden: true });
 jigNote.refresh = () => {
-  const k = jigSpan(), n = settings.sym.n;
-  jigNote.textContent = k ? T('jig.holds', { k, n }) : T('jig.holdsAll', { n });
+  const k = jigSpan(), n = settings.sym.n, painted = paintedFaces();
+  if (painted.size) {
+    const parts = partsOf(result.faces, painted);
+    jigNote.textContent = [T('jig.holdsPainted', { n: painted.size }), ...(parts > 1 ? [T('jig.parts', { n: parts })] : [])].join(' ');
+  } else jigNote.textContent = k ? T('jig.holds', { k, n }) : T('jig.holdsAll', { n });
 };
 jigNote.refresh();
+// How many segments, for a holder with no pieces painted.
+const spanField = numberField(T('jig.span'), () => settings.jig.span, (v) => jigSet('span')(Math.round(v)), { min: 0, max: 24, step: 1 }, T('jig.spanHelp'));
 const jigFields = h('div', {},
   keep(checkField(T('jig.show'), () => settings.jig.show, jigSet('show'))),
   h('div', { class: 'lp-row' },
@@ -749,7 +767,8 @@ const jigFields = h('div', {},
     keep(numberField(T('jig.clear'), () => settings.jig.clear, jigSet('clear'), { min: 0, max: 40, step: 0.5 }, T('jig.clearHelp'))),
     keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp')))),
   keep(checkField(T('jig.ridge'), () => settings.jig.ridge, jigSet('ridge'))),
-  keep(numberField(T('jig.span'), () => settings.jig.span, (v) => jigSet('span')(Math.round(v)), { min: 0, max: 24, step: 1 }, T('jig.spanHelp'))),
+  h('div', { class: 'lp-buttons' }, btn(T('jig.paint'), () => { optSheet.close(); pickTool('hold'); canvas.focus(); }), keep(holdClearBtn())),
+  keep(Object.assign(h('div', {}, spanField), { refresh() { spanField.refresh(); this.hidden = !!design.hold?.length; } })),
   jigNote,
   jigWarn,
   h('div', { class: 'lp-buttons' }, btn(T('jig.download'), downloadJig, 'btn btn-primary')),
@@ -1139,6 +1158,8 @@ function commit(next, base = design) {
     const sh = next.shape === base.shape ? shape : buildShape(next.shape);
     // Every piece takes the colour of the piece its middle was in.
     if (next.tints === base.tints) next.tints = carryTints(base.net, next.net, sh, base.tints);
+    // So do the pieces painted for the holder.
+    if (next.hold === base.hold) next.hold = carryTints(base.net, next.net, sh, base.hold);
   }
   past.push(base);
   if (past.length > 60) past.shift();
@@ -1242,6 +1263,7 @@ function finish(id, r) {
   if (selected >= r.faces.length) selected = -1;
   view.setSelected(selected);
   showMesh();
+  jigNote.refresh();
   showLabels();
   showSelection();
   const tot = r.pattern.totals;
@@ -1271,7 +1293,15 @@ function showMesh() {
       return { lo: at(lo), hi: at(hi) };
     });
   }
-  view.setMesh({ verts: r.verts, faces: r.faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces: r.pattern.pieces, glass: { ...settings.glass, foil: foilOver() } });
+  // While painting for the holder, the held pieces are blue and the rest
+  // clear, in place of their colours.
+  let { faces } = r, { pieces } = r.pattern;
+  if (settings.tool === 'hold') {
+    const held = paintedFaces(), mark = (i) => (held.has(i) ? HOLD_BLUE : 'clear');
+    faces = faces.map((f, i) => ({ ...f, tint: mark(i) }));
+    pieces = pieces.map((p, i) => ({ ...p, tint: mark(p.face ?? i) }));
+  }
+  view.setMesh({ verts: r.verts, faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces, glass: { ...settings.glass, foil: foilOver() } });
   if (settings.jig.show) updateRender();
 }
 
@@ -1333,17 +1363,20 @@ async function openInSvgPanels() {
   if (w) w.opener = null; else location.assign(url);
 }
 // The jig for the lamp as it is, worked out again only when it changes.
-let jigCache = null, jigOf = null, jigKey = '';
+let jigCache = null, jigOf = null, jigKey = '', jigHold = null;
 function jigTris() {
   if (!result) return null;
+  // (Not in the middle of a stroke: once it ends.)
+  if (stroke && jigCache) return jigCache;
   // The segments that will be printed (the first few in a row), or the whole.
   const k = jigSpan(), key = `${k}/${settings.sym.n}`;
-  if (jigOf !== result || !jigCache || jigKey !== key) {
-    const pieces = result.pattern.pieces;
+  if (jigOf !== result || !jigCache || jigKey !== key || jigHold !== design.hold) {
+    const pieces = result.pattern.pieces, painted = paintedFaces();
     let hold = null;
-    if (k) { const seg = segmentsOf(pieces, settings.sym.n); hold = new Set(); pieces.forEach((p, i) => { if (seg[i] >= 0 && seg[i] < k) hold.add(p.face ?? i); }); }
+    if (painted.size) hold = painted;
+    else if (k) { const seg = segmentsOf(pieces, settings.sym.n); hold = new Set(); pieces.forEach((p, i) => { if (seg[i] >= 0 && seg[i] < k) hold.add(p.face ?? i); }); }
     jigCache = buildJig(result, pieces, settings.glass, settings.jig, hold);
-    jigOf = result; jigKey = key;
+    jigOf = result; jigKey = key; jigHold = design.hold;
     const stuck = jigCache.length > 0 && jigCache.margin < 0.17;
     jigWarn.hidden = !stuck;
     jigWarn.textContent = stuck ? T('jig.stuck', { deg: Math.max(0, Math.round((Math.asin(Math.max(-1, Math.min(1, jigCache.margin))) * 180) / Math.PI)) }) : '';
@@ -1354,7 +1387,7 @@ function downloadJig() {
   if (!result) return;
   const tris = jigTris(), k = jigSpan();
   if (!tris || !tris.length) { announce(T('jig.none')); return; }
-  saveFile(new Blob([stl(tris)], { type: 'model/stl' }), k ? `lamp-jig-${k}-of-${settings.sym.n}.stl` : 'lamp-jig.stl');
+  saveFile(new Blob([stl(tris)], { type: 'model/stl' }), paintedFaces().size ? 'lamp-jig-painted.stl' : k ? `lamp-jig-${k}-of-${settings.sym.n}.stl` : 'lamp-jig.stl');
 }
 function saveSvg(svg, file) { saveFile(new Blob([svg], { type: 'image/svg+xml' }), file); }
 function saveFile(blob, file) {
@@ -1435,6 +1468,7 @@ function applyAt(d, hit, dir) {
   if (tool === 'stamp') return { ...d, net: N.stampOutline(d.net, shape, stampOutline(hit, dir), { sym, hole: settings.hole, minArea: minArea() }) };
   if (tool === 'erase') { markErase(hit); return d; }
   if (tool === 'paint') return paintAt(d, hit);
+  if (tool === 'hold') return holdAt(d, hit);
   if (tool === 'sculpt') return { ...d, shape: E.sculptDab(d.shape, shape, hit.th, hit.t, { ...settings.sculpt, strength: settings.sculpt.strength * dabShare }, sym) };
   return d;
 }
@@ -1447,6 +1481,37 @@ function paintAt(d, hit) {
   const c = settings.paint.colour === 'clear' ? null : settings.paint.colour;
   const tints = setTint(d.net, shape, d.tints, fi, c, settings.sym);
   return tints === d.tints ? d : { ...d, tints };
+}
+// Holder: the piece the stroke starts on says whether it adds pieces to the
+// painted ones or takes them out.
+function holdAt(d, hit) {
+  const fi = N.faceAt(d.net, shape, hit);
+  if (fi < 0 || N.holeFaces(d.net, shape).has(fi)) return d;
+  stroke.add ??= !tintFaces(d.net, shape, d.hold).has(fi);
+  const hold = setTint(d.net, shape, d.hold || [], fi, stroke.add ? HOLD : null, settings.hold.copies ? settings.sym : {});
+  return hold === (d.hold || []) || hold === d.hold ? d : { ...d, hold };
+}
+// The painted pieces, as faces of the result.
+function paintedFaces() {
+  if (!result || !design?.hold?.length) return new Set();
+  const on = tintFaces(result.net, shape, design.hold);
+  return new Set(result.faces.flatMap((f, i) => (on.has(f.nf) ? [i] : [])));
+}
+function setHold(hold) {
+  commit({ ...design, hold });
+  sayHold();
+}
+const sayHold = () => { const n = design.hold.length; announce(n ? T(n === 1 ? 'hold.one' : 'hold.now', { n }) : T('hold.none')); };
+// Paints the pieces held as the settings are (the whole lamp, or the
+// segments), to add to or take from.
+function holdStart() {
+  if (!result || design.hold?.length) return;
+  const k = jigSpan(), { net } = design, seg = segmentsOf(result.pattern.pieces, settings.sym.n);
+  let hold = [];
+  result.pattern.pieces.forEach((p, i) => {
+    if (!k || (seg[i] >= 0 && seg[i] < k)) hold.push({ ...N.insidePoint(net, shape, result.faces[p.face ?? i].nf), c: HOLD });
+  });
+  if (hold.length) setHold(hold);
 }
 function paintSel() {
   const pieces = resolved().filter((r) => r.kind === 'piece');
@@ -1508,12 +1573,13 @@ function startStroke(hit) {
   // While sculpting the view shows the bare shape: the pieces are worked out
   // once the stroke ends.
   if (settings.tool === 'sculpt') setShape();
+  else if (settings.tool === 'hold') showMesh();
   else requestCompute();
 }
 function extendStroke(hit) {
   const last = stroke.pts[stroke.pts.length - 1];
   const P = shape.point(last.th, last.t), Q = shape.point(hit.th, hit.t), d = dist(P, Q);
-  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'sculpt' ? settings.sculpt.radius * DAB : settings.tool === 'paint' ? 5 : eraseRadius() * 0.5;
+  const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'sculpt' ? settings.sculpt.radius * DAB : settings.tool === 'paint' || settings.tool === 'hold' ? 5 : eraseRadius() * 0.5;
   if (d < spacing) return;
   const f = spacing / d;
   let next = { th: wrap(last.th + N.wpi(hit.th - last.th) * f), t: last.t + (hit.t - last.t) * f };
@@ -1529,6 +1595,7 @@ function extendStroke(hit) {
   }
   view.setOverlays(previewAt(next));
   if (settings.tool === 'sculpt') setShape();
+  else if (settings.tool === 'hold') showMesh();
   else requestCompute();
   if (d - spacing >= spacing) extendStroke(hit);
 }
@@ -1556,6 +1623,7 @@ function endStroke() {
   const next = design;
   design = base;
   commit(next, base);
+  if (settings.tool === 'hold') sayHold();
 }
 function cancelStroke() {
   if (!stroke) return;
@@ -1588,6 +1656,10 @@ function previewAt(hit) {
   if (tool === 'paint') {
     const fi = N.faceAt(design.net, shape, hit);
     return fi < 0 ? [] : pieceCopies(design.net, fi).map((f, k) => ({ pts: pieceOutline(design.net, f), dash: k > 0 }));
+  }
+  if (tool === 'hold') {
+    const fi = N.faceAt(design.net, shape, hit);
+    return fi < 0 ? [] : (settings.hold.copies ? pieceCopies(design.net, fi) : [fi]).map((f, k) => ({ pts: pieceOutline(design.net, f), dash: k > 0 }));
   }
   if (tool === 'fill') {
     const fi = N.faceAt(design.net, shape, hit);

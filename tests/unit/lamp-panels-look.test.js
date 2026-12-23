@@ -13,7 +13,7 @@ import { computeMesh } from '../../tools/lamp-panels/compute.js';
 import { buildPattern, piecesSVG } from '../../tools/lamp-panels/pattern.js';
 import { PALETTE, setTint, tintFaces, carryTints, cleanTints, compactTints, hexOf } from '../../tools/lamp-panels/tint.js';
 import { triangulate, buildScene } from '../../tools/lamp-panels/render.js';
-import { buildJig, segmentsOf, stl } from '../../tools/lamp-panels/jig.js';
+import { buildJig, segmentsOf, partsOf, stl } from '../../tools/lamp-panels/jig.js';
 import { encodeHandoff, decodeHandoff } from '../../shared/handoff.js';
 
 const SYM = { n: 6, mirror: true };
@@ -218,6 +218,14 @@ test('a file handed over in the link comes back the same, and a bad link gives n
   assert.equal(await decodeHandoff(hash, 'svg', 100), null, 'too large');
   assert.equal(await decodeHandoff('#svg=d.AAAA', 'svg'), null);
   assert.equal(await decodeHandoff('', 'svg'), null);
+});
+
+test('pieces that share a node are held in one part, others apart', () => {
+  const faces = [{ v: [0, 1, 2] }, { v: [2, 3, 4] }, { v: [5, 6, 7] }, { v: [4, 5, 8] }];
+  assert.equal(partsOf(faces, new Set([0, 1])), 1);
+  assert.equal(partsOf(faces, new Set([0, 2])), 2);
+  assert.equal(partsOf(faces, new Set([0, 1, 2, 3])), 1);
+  assert.equal(partsOf(faces, new Set()), 0);
 });
 
 test('a holder for two segments, turned one segment, is the holder for the next two', () => {

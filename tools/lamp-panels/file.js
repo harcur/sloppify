@@ -29,7 +29,7 @@ export function toFile(design, settings, compactNet, compactTints, name = '', no
     version: FILE_VERSION,
     name: String(name || '').slice(0, 120),
     savedAt: now.toISOString(),
-    design: { shape: design.shape, net: compactNet(design.net), tints: compactTints(design.tints) },
+    design: { shape: design.shape, net: compactNet(design.net), tints: compactTints(design.tints), ...(design.hold?.length ? { hold: compactTints(design.hold) } : {}) },
     settings: s,
   };
 }

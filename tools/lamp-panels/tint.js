@@ -90,4 +90,12 @@ export function cleanTints(src) {
   const num = (v) => typeof v === 'number' && Number.isFinite(v);
   return src.filter((q) => Array.isArray(q) && num(q[0]) && num(q[1]) && isColour(q[2])).map(([th, t, c]) => ({ th, t: Math.min(1, Math.max(0, t)), c }));
 }
+/**
+ * The pieces painted for the holder are kept the same way: a point in each,
+ * with HOLD in place of a colour, so they follow edits as colours do.
+ */
+export const HOLD = 'hold';
+export const cleanHold = (src) => (Array.isArray(src) ? src : [])
+  .filter((q) => Array.isArray(q) && Number.isFinite(q[0]) && Number.isFinite(q[1]))
+  .map(([th, t]) => ({ th, t: Math.min(1, Math.max(0, t)), c: HOLD }));
 export const compactTints = (tints) => (tints || []).map((q) => [Math.round(q.th * 1e6) / 1e6, Math.round(q.t * 1e6) / 1e6, q.c]);
