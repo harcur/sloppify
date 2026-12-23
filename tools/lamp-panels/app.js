@@ -66,7 +66,6 @@ const DEFAULTS = {
   svg: { copies: 'one' },
   pencil: { smooth: 4 },
   paint: { colour: 'amber' },
-  hold: { copies: false },
   render: { on: true, tape: 5.6 },
   open: {},
   jig: { ...JIG_DEFAULTS, span: 0, show: false },
@@ -117,7 +116,6 @@ function cleanSettings(s) {
     svg: { copies: COPIES.includes((o.svg || {}).copies) ? o.svg.copies : DEFAULTS.svg.copies },
     pencil: { smooth: Math.round(num((o.pencil || {}).smooth, 1, 10, DEFAULTS.pencil.smooth)) },
     paint: { colour: isColour((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
-    hold: { copies: (o.hold || {}).copies === true },
     render: {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
       tape: tapeOf(o.render || {}, g),
@@ -479,7 +477,6 @@ const toolOpts = {
     h('div', { class: 'lp-buttons' }, btn(T('sculpt.flatten'), () => flattenSculpt()))),
   paint: h('div', {}, toolHelp('paint'), keep(swatchField())),
   hold: h('div', {}, toolHelp('hold'),
-    keep(checkField(T('hold.copies'), () => settings.hold.copies, (v) => { settings.hold.copies = v; save(); })),
     h('div', { class: 'lp-buttons' }, keep(holdStartBtn()), keep(holdClearBtn()))),
   erase: h('div', {},
     toolHelp('erase'),
@@ -1488,7 +1485,7 @@ function holdAt(d, hit) {
   const fi = N.faceAt(d.net, shape, hit);
   if (fi < 0 || N.holeFaces(d.net, shape).has(fi)) return d;
   stroke.add ??= !tintFaces(d.net, shape, d.hold).has(fi);
-  const hold = setTint(d.net, shape, d.hold || [], fi, stroke.add ? HOLD : null, settings.hold.copies ? settings.sym : {});
+  const hold = setTint(d.net, shape, d.hold || [], fi, stroke.add ? HOLD : null);
   return hold === (d.hold || []) || hold === d.hold ? d : { ...d, hold };
 }
 // The painted pieces, as faces of the result.
@@ -1659,7 +1656,7 @@ function previewAt(hit) {
   }
   if (tool === 'hold') {
     const fi = N.faceAt(design.net, shape, hit);
-    return fi < 0 ? [] : (settings.hold.copies ? pieceCopies(design.net, fi) : [fi]).map((f, k) => ({ pts: pieceOutline(design.net, f), dash: k > 0 }));
+    return fi < 0 ? [] : [{ pts: pieceOutline(design.net, fi) }];
   }
   if (tool === 'fill') {
     const fi = N.faceAt(design.net, shape, hit);
