@@ -69,7 +69,7 @@ export const strings = {
     'lamp-panels.jig.depth': 'Height off the bed (mm)',
     'lamp-panels.jig.depthHelp': 'How high the lowest glass sits above the print bed.',
     'lamp-panels.jig.clear': 'Clear round nodes (mm)',
-    'lamp-panels.jig.clearHelp': 'How far from each node the ribs stay away from the glass.',
+    'lamp-panels.jig.clearHelp': 'How far from each node the ribs stay away from the glass. Less on short lines, so small pieces are still held.',
     'lamp-panels.jig.gap': 'Air gap (mm)',
     'lamp-panels.jig.gapHelp': 'How far the holder keeps back from the glass round each node.',
     'lamp-panels.jig.span': 'Segments to hold',
