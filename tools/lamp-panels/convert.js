@@ -68,7 +68,7 @@ export function netFromMesh(mesh, shape, holes = [], { merge = 1.5, minArea = 0 
   // The rest go in as lines, so any that cross (old meshes could overlap
   // where stamps met their mirror images) meet at a node instead, and
   // slivers left between them join a neighbour.
-  return addPaths({ nodes, edges, holes }, shape, inner, { sym: { n: 1 }, snap: 0.05, minArea, removeNew: true });
+  return addPaths({ nodes, edges, holes }, shape, inner, { sym: { n: 1 }, snap: 0.05, minArea, removeNew: true, join: true });
 }
 
 /** One of the layouts (rows, columns, organic), as lines. */
