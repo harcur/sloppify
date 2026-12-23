@@ -47,7 +47,6 @@ export const strings = {
     'lamp-panels.tool.hold': 'Paint which pieces the holder supports (T)',
     'lamp-panels.cap.hold': 'Holder',
     'lamp-panels.help.hold': 'Click or drag over pieces to have the piece holder support them; start on a blue piece to take pieces out again. Only the blue pieces are held. With none painted, the holder follows “Segments to hold”.',
-    'lamp-panels.hold.copies': 'Paint every copy too',
     'lamp-panels.hold.start': 'Start from what’s held now',
     'lamp-panels.hold.clear': 'Clear the painted pieces',
     'lamp-panels.hold.now': 'Holder supports {n} painted pieces',
