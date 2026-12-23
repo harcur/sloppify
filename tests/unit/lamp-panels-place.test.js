@@ -150,3 +150,21 @@ test('one gap fills on its own, up to the lines round it', () => {
   assert.equal(coverage(out, shape), 'open');
   assert.equal(coverage(fillGaps(out, shape, profile, 'rows', { size: 45, sym: {} }), shape), 'closed');
 });
+
+test('wide pieces meet along their lines, and the rims stay level', () => {
+  for (const name of ['cone', 'drum', 'dome']) for (const n of [3, 4, 6]) {
+    const prof = cleanProfile(PRESETS[name]), s = buildShape(prof);
+    const net = N.addLines(blank(), s, [{ th: 0.1, t: 0 }, { th: 0.1, t: 1 }], { sym: { n }, snap: 0.5 });
+    const { verts, faces: F, pattern } = compute({ shape: prof, net, tints: [] }, { glass: GLASS });
+    assert.equal(F.length, n);
+    const P = (v) => [...verts.slice(v * 3, v * 3 + 3)], used = F.flatMap((f) => f.v);
+    F.forEach((f, i) => {
+      const { n: m, c } = pattern.pieces[i].frame;
+      for (const v of f.v) assert.ok(Math.abs(m.reduce((a, x, d) => a + x * (P(v)[d] - c[d]), 0)) < 0.2, `${name} ${n}: every corner and rim point is on its glass`);
+    });
+    for (const rim of [0, 1]) {
+      const ys = used.filter((v) => net.nodes[v]?.rim === rim).map((v) => P(v)[1]);
+      assert.ok(Math.max(...ys) - Math.min(...ys) < 0.5, `${name} ${n}: rim ${rim} level`);
+    }
+  }
+});

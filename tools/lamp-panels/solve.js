@@ -5,8 +5,8 @@
  * From lead lines to flat glass: every node sits on the shade (or pushed out
  * by its d), then moves only in or out along the shade's normal so the
  * pieces round it come out as flat as they can. Nodes never move sideways,
- * so the pattern on the shade stays where it was drawn. Same input, same
- * result, and a small change gives a small change.
+ * so the pattern on the shade stays where it was drawn. (Rim points between
+ * a piece's corners then come in level to its glass.) Same input, same result, and a small change gives a small change.
  *
  * The result is a mesh: verts (x, y, z per node), and faces { v, n, c, dev,
  * nf, kind } with v counter-clockwise seen from outside, n the piece's plane
@@ -75,8 +75,10 @@ export function solveNet(net, shape) {
   }
   const verts = new Float64Array(N * 3);
   for (let v = 0; v < N; v++) verts.set(X(v), v * 3);
+  const uses = new Uint8Array(N);
+  for (const i of glass) for (const v of F[i].v) uses[v]++;
   const out = glass.map((i) => {
-    const P = F[i].v.map(X), c = P.reduce((a, p) => add(a, mul(p, 1 / P.length)), [0, 0, 0]);
+    const P = F[i].v.map(X), mid = P.reduce((a, p) => add(a, mul(p, 1 / P.length)), [0, 0, 0]);
     let n = newell(P);
     const sf = shape.frame(net.nodes[F[i].v[0]].th, net.nodes[F[i].v[0]].t);
     if (dot(n, sf.n) < 0) n = mul(n, -1);
@@ -84,6 +86,20 @@ export function solveNet(net, shape) {
     const C = corners[i].length >= 3 ? corners[i].map(X) : P, cc = C.reduce((a, p) => add(a, mul(p, 1 / C.length)), [0, 0, 0]);
     if (corners[i].length >= 3) n = (() => { let m = newell(C); if (dot(m, n) < 0) m = mul(m, -1); return m; })();
     for (const p of C) dev = Math.max(dev, Math.abs(dot(n, sub(p, cc))));
+    // The glass lies through its corners, where it meets its neighbours. A
+    // rim between them bows out from that (a lot, on a wide piece), so its
+    // points come in to the glass, level, and the rim stays level too.
+    const inPlane = new Set(corners[i]);
+    F[i].v.forEach((v, k) => {
+      if (net.nodes[v].rim < 0 || uses[v] > 1 || inPlane.has(v)) return;
+      // (Level unless the glass itself is nearly level; then along the normal.)
+      const up = [nrm[v * 3], nrm[v * 3 + 1], nrm[v * 3 + 2]], h = Math.hypot(up[0], up[2]);
+      let m = h > 1e-3 ? [up[0] / h, 0, up[2] / h] : up;
+      if (Math.abs(dot(n, m)) < 0.3) m = up;
+      const a = dot(n, m);
+      if (Math.abs(a) > 0.3) verts.set(add(P[k], mul(m, dot(n, sub(cc, P[k])) / a)), v * 3);
+    });
+    const c = add(mid, mul(n, dot(n, sub(cc, mid))));
     return { v: F[i].v.slice(), n, c, dev, nf: i, kind: -1, label: i };
   });
   const vertLabels = net.nodes.map((q) => (q.rim === 0 ? [-2] : q.rim === 1 ? [-3] : []));
