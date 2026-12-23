@@ -616,3 +616,57 @@ test('a line along a mirror line makes no sliver, and old slivers close up', () 
   const leaf = line.map((q, k) => (k === 0 || k === 8 ? q : { ...q, th: W(0.08 * Math.sin((k / 8) * Math.PI)) }));
   assert.deepEqual(N.alongMirrors(leaf, shape, SYM), leaf);
 });
+
+test('drawing freely keeps loose lines out of the pieces, and finishing takes them away', () => {
+  const { shape, net } = start();
+  const fi = N.faceAt(net, shape, { th: 0.3, t: 0.5 }), p = N.insidePoint(net, shape, fi), R = shape.radius(p.th, p.t);
+  // From a line into the middle of a piece, and stopping there.
+  const F0 = N.faces(net, shape), f = F0[fi], a = net.nodes[f.v[0]];
+  const line = Array.from({ length: 6 }, (_, k) => ({ th: wrap(a.th + (wrap(p.th - a.th + Math.PI) - Math.PI) * (k / 5)), t: a.t + (p.t - a.t) * (k / 5) }));
+  N.setFree(true);
+  let drawn;
+  try { drawn = N.addLines(net, shape, line, { sym: SYM, snap: 0.5 }); } finally { N.setFree(false); }
+  const loose = N.looseEnds(drawn);
+  assert.equal(loose.length, 12, 'one loose end per copy');
+  assert.equal(pieces(drawn, shape), pieces(net, shape), 'the pieces stay as they were');
+  // No piece outline runs out along a loose line and back.
+  for (const g of N.faces(drawn, shape)) for (let k = 0; k < g.he.length; k++) assert.notEqual(g.he[k] >> 1, g.he[(k + 1) % g.he.length] >> 1);
+  const done = N.finishLines(drawn);
+  assert.equal(N.looseEnds(done).length, 0);
+  assert.equal(pieces(done, shape), pieces(net, shape));
+});
+
+test('a lamp with nothing but its rims is left as it is', () => {
+  const { shape } = start();
+  const n = 12, nodes = [], edges = [];
+  for (const rim of [0, 1]) {
+    for (let i = 0; i < n; i++) nodes.push({ th: (i * 2 * Math.PI) / n, t: rim, rim });
+    for (let i = 0; i < n; i++) edges.push({ a: rim * n + i, b: rim * n + ((i + 1) % n) });
+  }
+  const blank = { nodes, edges, holes: [] };
+  assert.equal(N.mend(blank, shape, SYM), blank);
+  assert.equal(N.connected(blank), false);
+  assert.equal(pieces(blank, shape), 0);
+});
+
+test('a node is made smooth or a corner, with its copies', () => {
+  const { shape, net } = start();
+  const k0 = net.edges.findIndex((e) => net.nodes[e.a].rim < 0 && net.nodes[e.b].rim < 0);
+  const split = N.splitLines(net, shape, [k0], SYM), A = N.adjacency(split);
+  const i = split.nodes.findIndex((q, j) => A[j].length === 2 && q.rim < 0 && !net.nodes.some((o) => o.th === q.th && o.t === q.t));
+  const bent = N.curveLines(split, shape, [N.nodeHandles(split, i)[0].k], SYM, 0.1);
+  const angle = (n) => {
+    const q = n.nodes[i], Rn = shape.radius(q.th, q.t), [a, b] = N.nodeHandles(n, i).map((h) => [h.v[0] * Rn, h.v[1] * shape.L]);
+    return Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b))))) * 180 / Math.PI;
+  };
+  assert.ok(angle(bent) < 175, `bent: ${angle(bent).toFixed(1)}°`);
+  const sm = N.setNodeKind(bent, shape, i, false, SYM);
+  assert.equal(sm.f, 1);
+  assert.ok(angle(sm.net) > 179.5, `smooth: ${angle(sm.net).toFixed(1)}°`);
+  assert.equal(sm.net.edges.filter((e) => e.c).length, 24, 'both lines at it are curves, and so at its copies');
+  checkSound(sm.net, shape, 'smooth node');
+  const co = N.setNodeKind(sm.net, shape, i, true, SYM);
+  assert.equal(co.f, 1);
+  assert.ok(angle(co.net) < 179.5, 'a corner again');
+  checkSound(co.net, shape, 'corner node');
+});

@@ -20,7 +20,7 @@ import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { layoutNet, netFromDesign } from './convert.js';
 import { buildJig, segmentsOf, stl, JIG_DEFAULTS } from './jig.js';
-import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints } from './tint.js';
+import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints, tintFaces } from './tint.js';
 import { toFile, fromFile, fileName } from './file.js';
 
 extendStrings(strings);
@@ -37,17 +37,26 @@ const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
-const TOOLS = ['select', 'draw', 'cut', 'stamp', 'fill', 'paint', 'sculpt', 'erase'];
+const TOOLS = ['select', 'draw', 'pencil', 'cut', 'stamp', 'fill', 'paint', 'sculpt', 'erase'];
+// The stages of a design, left to right: shape the lamp, draw its lead
+// lines on it, then make the pieces and print them. Each has its own tools.
+const STAGES = ['sculpt', 'draw', 'export'];
+const STAGE_TOOLS = {
+  sculpt: ['sculpt'],
+  draw: ['select', 'draw', 'pencil', 'cut', 'stamp', 'fill', 'paint', 'erase'],
+  export: ['select', 'paint'],
+};
 const COLOURS = PALETTE.map(([id]) => id);
 // The piece holder whole, or a slice of it: 1/2, 1/3, ... of a turn.
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
-  tool: 'select', size: 45, labels: false, solid: true, ghost: true, magnet: true,
+  tool: 'select', stage: 'draw', size: 45, labels: false, solid: true, ghost: true, magnet: true,
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true },
   hole: false,
   sculpt: { mode: 'raise', radius: 60, strength: 4 },
   erase: { radius: 10 },
+  pencil: { smooth: 4 },
   paint: { colour: 'amber' },
   render: { on: true, tape: 5.6 },
   open: {},
@@ -76,6 +85,7 @@ function cleanSettings(s) {
   const st = o.stamp || {}, g = o.glass || {}, sy = o.sym || {}, sc = o.sculpt || {};
   return {
     tool: TOOLS.includes(o.tool) ? o.tool : DEFAULTS.tool,
+    stage: STAGES.includes(o.stage) ? o.stage : DEFAULTS.stage,
     size: num(o.size, 10, 300, DEFAULTS.size),
     labels: o.labels === true,
     solid: typeof o.solid === 'boolean' ? o.solid : DEFAULTS.solid,
@@ -94,6 +104,7 @@ function cleanSettings(s) {
       strength: num(sc.strength, 0.2, 20, DEFAULTS.sculpt.strength),
     },
     erase: { radius: num((o.erase || {}).radius, 2, 100, DEFAULTS.erase.radius) },
+    pencil: { smooth: Math.round(num((o.pencil || {}).smooth, 1, 10, DEFAULTS.pencil.smooth)) },
     paint: { colour: isColour((o.paint || {}).colour) ? o.paint.colour : DEFAULTS.paint.colour },
     render: {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
@@ -134,6 +145,15 @@ function freshDesign(profile = PRESETS.dome, kind = 'rows') {
   const shapeDef = cleanProfile(profile);
   return { shape: shapeDef, net: layoutNet(buildShape(shapeDef), shapeDef, kind, editOpts()), tints: [] };
 }
+// No lines but the rims: a lamp to draw on.
+function blankNet(sym = settings.sym) {
+  const k = 2 * Math.max(1, sym.n | 0), n = k * Math.max(1, Math.round(24 / k)), nodes = [], edges = [];
+  for (const rim of [0, 1]) {
+    for (let i = 0; i < n; i++) nodes.push({ th: (i * 2 * Math.PI) / n, t: rim, rim });
+    for (let i = 0; i < n; i++) edges.push({ a: rim * n + i, b: rim * n + ((i + 1) % n) });
+  }
+  return { nodes, edges, holes: [] };
+}
 // A saved design: lead lines, or (saved before there were lead lines)
 // stamped panels and orbs, turned into lines once.
 function loadDesign(src) {
@@ -141,12 +161,12 @@ function loadDesign(src) {
   const shapeDef = cleanProfile(src.shape);
   const net = N.cleanNet(src.net);
   // Curves saved as runs of short lines (before curves were lines of their
-  // own) become curves. Lines cut off from the rest (left by an older
-  // version) are joined up. Slivers along mirror lines (a line and its copy
-  // just apart) close up.
+  // own) become curves, and lines cut off from the rest (left by those
+  // older versions) are joined up; since, lines drawn apart are kept apart.
+  // Slivers along mirror lines (a line and its copy just apart) close up.
   if (net) {
-    const sh = buildShape(shapeDef), sym = editOpts().sym, base = net.curves === 1 ? net : N.legacyCurves(net, sh);
-    return { shape: shapeDef, net: N.mendMirrorSlivers(N.mend(base, sh, sym), sh, sym), tints: cleanTints(src.tints) };
+    const sh = buildShape(shapeDef), sym = editOpts().sym, base = net.curves === 1 ? net : N.mend(N.legacyCurves(net, sh), sh, sym);
+    return { shape: shapeDef, net: N.mendMirrorSlivers(base, sh, sym), tints: cleanTints(src.tints) };
   }
   if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
   try {
@@ -277,6 +297,9 @@ const ICONS = {
   select: '<path d="M6 3l13 7-6 2-2.5 6z"/>',
   stamp: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/>',
   sculpt: '<path d="M3 17c3 0 4.5-7 9-7s6 7 9 7"/><path d="M3 21h18M12 3v4M9.5 5.5L12 3l2.5 2.5"/>',
+  pencil: '<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>',
+  smooth: '<path d="M3 17c4-10 14-10 18 0"/><path d="M5 9h14" stroke-dasharray="2 2"/><circle cx="12" cy="9.5" r="1.6"/>',
+  corner: '<path d="M4 18L12 6l8 12"/><circle cx="12" cy="6" r="1.6"/>',
   draw: '<path d="M4 19L9 6l6 8 5-9"/><path d="M4 19h.01M9 6h.01M15 14h.01M20 5h.01" stroke-width="4" stroke-linecap="round"/>',
   erase: '<path d="M9 20h11M4 15l8-9 7 6-7 8H8z"/>',
   paint: '<path d="M5 11l7-7 7 7-7 7z"/><path d="M5 11h14"/><path d="M20 15c0 0 2 2.6 2 3.8a2 2 0 0 1-4 0c0-1.2 2-3.8 2-3.8z"/>',
@@ -324,7 +347,7 @@ const view = createView(canvas);
 view.setGhost(settings.ghost);
 const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
 const status = h('p', { class: 'lp-state', role: 'status' }, name);
-const TOOL_KEYS = { select: 'v', draw: 'd', cut: 'k', stamp: 's', fill: 'f', paint: 'p', sculpt: 'b', erase: 'e' };
+const TOOL_KEYS = { select: 'v', draw: 'd', pencil: 'w', cut: 'k', stamp: 's', fill: 'f', paint: 'p', sculpt: 'b', erase: 'e' };
 const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL_KEYS[k], {
   'data-tool': k, 'aria-pressed': String(settings.tool === k), onclick: () => toolClick(k),
 }));
@@ -343,6 +366,8 @@ const CTX = [
   ['split', 'split', ['line'], () => splitSel(), 'N'],
   ['curve', 'curve', ['line'], () => curveSel(1), 'U'],
   ['straight', 'straight', ['line'], () => straightenSel(), 'Shift+L'],
+  ['smooth', 'smooth', ['node'], () => nodeKindSel(false), 'Shift+S'],
+  ['corner', 'corner', ['node'], () => nodeKindSel(true), 'Shift+C'],
   ['hole', 'hole', ['piece'], () => holeSel(), 'H'],
   ['paint', 'paint', ['piece'], () => paintSel(), ''],
   ['fill', 'fill', ['piece'], () => fillSel(), ''],
@@ -384,6 +409,9 @@ const makesField = () => keep(segField(T('makes'), [[false, T('makes.glass')], [
 const toolOpts = {
   select: h('div', {}, toolHelp('select')),
   cut: h('div', {}, toolHelp('cut'), magnetField()),
+  pencil: h('div', {}, toolHelp('pencil'),
+    keep(sliderField(T('pencil.smooth'), () => settings.pencil.smooth, (v) => { settings.pencil.smooth = v; save(); }, { min: 1, max: 10, step: 1 })),
+    magnetField()),
   draw: h('div', {}, toolHelp('draw'),
     makesField(),
     magnetField(),
@@ -413,6 +441,28 @@ const toolOpts = {
 const toolTitle = h('h2', { class: 'lp-h2 lp-tool-title' });
 const toolPanel = h('section', { class: 'lp-tool-opts', 'aria-labelledby': 'lp-tool-title' }, toolTitle, Object.values(toolOpts));
 toolTitle.id = 'lp-tool-title';
+
+// Moves to a stage: its tools show (the one in use, if it has it, or its
+// first), and the view with it: the bare shape to sculpt and draw on,
+// the finished pieces to export.
+function setStage(k) {
+  if (!STAGES.includes(k)) return;
+  const was = settings.stage;
+  settings.stage = k;
+  N.setFree(k === 'draw');
+  const list = STAGE_TOOLS[k];
+  toolBtns.forEach((b) => { b.hidden = !list.includes(b.dataset.tool); });
+  for (const b of [...stageBtns, ...boxBtns]) if (b.dataset.stage) b.setAttribute('aria-pressed', String(b.dataset.stage === k));
+  canvas.dataset.stage = k;
+  if (!list.includes(settings.tool)) setTool(list[0]);
+  else { showBare(); save(); }
+  if (was !== k) {
+    const i = tabs.findIndex(([n]) => n === k);
+    if (currentTab !== i && (narrow.matches || !panelOpen || STAGES.includes(tabs[currentTab][0]))) showTab(i);
+    updateRender();
+    announce(T('stageNow', { stage: T(`tab.${k}`) }));
+  }
+}
 
 function setTool(k) {
   if (popTool && popTool !== k) closePop();
@@ -506,7 +556,9 @@ const checks = h('ul', { class: 'lp-checks' });
 async function startOver() {
   if (!(await confirmDialog({ title: T('startOverTitle'), body: T('startOverBody'), confirmLabel: T('startOver') }))) return;
   select([], true);
-  commit(freshDesign());
+  const shapeDef = cleanProfile(PRESETS.dome);
+  commit({ shape: shapeDef, net: blankNet(), tints: [] });
+  setStage('sculpt');
   setName('');
   currentId = null;
   if (saving) store.remove('current');
@@ -555,8 +607,7 @@ function section(id, title, open, ...kids) {
 }
 const about = (...keys) => h('details', { class: 'lp-tool-help' }, h('summary', {}, T('howItWorks')), keys.map((k) => h('p', { class: 'lp-help' }, T(k))));
 // The Lamp tab: the shape, the pieces on it and how they repeat.
-const lampTab = h('div', {},
-  section('check', T('check'), true, h('p', { class: 'lp-help' }, T('checkHelp')), checks),
+const sculptTab = h('div', {},
   section('shape', T('tab.shape'), true,
     h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('presets') },
       h('span', { class: 'lp-buttons-label', 'aria-hidden': 'true' }, T('presets')),
@@ -573,6 +624,12 @@ const lampTab = h('div', {},
       (shapeFields[2] = numberField(T('lobes'), () => design.shape.lobes, (v) => commit({ ...design, shape: cleanProfile({ ...design.shape, lobes: Math.round(v), depth: design.shape.depth || (v ? 0.06 : 0) }) }), { min: 0, max: 24 })),
       (shapeFields[3] = numberField(T('lobeDepth'), () => Math.round(design.shape.depth * 100), (v) => commit({ ...design, shape: cleanProfile({ ...design.shape, depth: v / 100 }) }), { min: 0, max: 30 }))),
     about('profileHelp', 'sculptHelp')),
+  h('div', { class: 'lp-buttons lp-start-over' }, btn(T('startOver'), () => startOver())),
+);
+const looseNote = h('p', { class: 'lp-help', role: 'status' });
+const looseBtn = btn(T('loose.trim'), () => trimLoose());
+const looseRow = h('div', { class: 'lp-loose', hidden: true }, looseNote, h('div', { class: 'lp-buttons' }, looseBtn));
+const drawTab = h('div', {},
   section('layout', T('layout'), true,
     keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; save(); }, { min: 10, max: 300 })),
     h('div', { class: 'lp-buttons', role: 'group', 'aria-label': T('layout') },
@@ -586,11 +643,7 @@ const lampTab = h('div', {},
       keep(numberField(T('repeat'), () => settings.sym.n, (v) => { settings.sym.n = Math.round(v); save(); jigNote.refresh(); if (settings.jig.show) updateRender(); }, { min: 1, max: 24 }))),
     keep(checkField(T('mirror'), () => settings.sym.mirror, (v) => { settings.sym.mirror = v; save(); })),
     about('symmetryHelp')),
-  section('show', T('show'), false,
-    keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
-    keep(checkField(T('ghost'), () => settings.ghost, (v) => { settings.ghost = v; save(); view.setGhost(v); })),
-    keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); }))),
-  h('div', { class: 'lp-buttons lp-start-over' }, btn(T('startOver'), () => startOver())),
+  h('div', { class: 'lp-buttons lp-start-over' }, btn(T('clearLines'), () => clearLines())),
 );
 
 // Pattern tab
@@ -641,7 +694,8 @@ const jigFields = h('div', {},
   h('div', { class: 'lp-buttons' }, btn(T('jig.download'), downloadJig, 'btn btn-primary')),
 );
 const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
-const patternTab = h('div', {},
+const exportTab = h('div', {},
+  section('check', T('check'), true, h('p', { class: 'lp-help' }, T('checkHelp')), looseRow, checks),
   section('glass', T('glass'), true,
     h('div', { class: 'lp-row' },
       keep(numberField(T('thickness'), () => settings.glass.thickness, (v) => { settings.glass.thickness = v; recomputeSetting(); tapeField.refresh(); }, { min: 0, max: 20, step: 0.1 })),
@@ -659,6 +713,10 @@ const patternTab = h('div', {},
     h('div', { class: 'lp-buttons' }, btn(T('outlines.download'), () => downloadOutlines()), btn(T('outlines.open'), () => openInSvgPanels())),
     about('outlinesHelp')),
   section('jig', T('jig'), false, jigFields, about('jig.help')),
+  section('show', T('show'), false,
+    keep(checkField(T('solid'), () => settings.solid, (v) => { settings.solid = v; save(); showMesh(); })),
+    keep(checkField(T('ghost'), () => settings.ghost, (v) => { settings.ghost = v; save(); view.setGhost(v); })),
+    keep(checkField(T('labels'), () => settings.labels, (v) => { settings.labels = v; save(); showLabels(); }))),
 );
 
 // Designs tab: design files, and designs kept in this browser's local
@@ -763,7 +821,8 @@ const designsTab = h('div', {},
 );
 
 // Tabs
-const tabs = [['lamp', lampTab], ['pattern', patternTab], ['designs', designsTab]];
+// The first three are the stages; Designs stands apart.
+const tabs = [['sculpt', sculptTab], ['draw', drawTab], ['export', exportTab], ['designs', designsTab]];
 const tabBtns = tabs.map(([k], i) => h('button', {
   type: 'button', role: 'tab', id: `lp-tab-${k}`, 'aria-controls': `lp-panel-${k}`, class: 'lp-tab',
   'aria-selected': String(i === 0), tabindex: i === 0 ? '0' : '-1',
@@ -778,13 +837,14 @@ function showTab(i, focus = false) {
   tabBtns.forEach((b, k) => { b.setAttribute('aria-selected', String(k === i)); b.tabIndex = k === i ? 0 : -1; });
   tabPanels.forEach((p, k) => { p.hidden = k !== i; });
   if (focus) tabBtns[i].focus();
-  if (tabs[i][0] === 'pattern') renderSheet();
+  if (tabs[i][0] === 'export') renderSheet();
+  // Picking a stage's tab moves to that stage.
+  if (STAGES.includes(tabs[i][0]) && settings.stage !== tabs[i][0]) setStage(tabs[i][0]);
   updateRender();
 }
-// The render shows while the Pattern panel is open; on a phone, where the
-// options sheet covers the view, while Pattern is the tab picked in it.
+// The finished lamp shows in the Export stage.
 function updateRender() {
-  const shown = tabs[currentTab][0] === 'pattern' && (narrow.matches || panelOpen);
+  const shown = settings.stage === 'export';
   const on = settings.render.on && shown;
   const ok = view.setRender(on);
   view.setJig(on && ok && settings.jig.show ? jigTris() : null);
@@ -794,13 +854,15 @@ function updateRender() {
 const tablist = h('div', { class: 'lp-tablist', role: 'tablist', 'aria-label': T('tabs') }, tabBtns);
 tablist.addEventListener('keydown', (e) => {
   const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-  if (d) { e.preventDefault(); showTab((currentTab + d + tabs.length) % tabs.length, true); }
+  // From the tab with the focus (the stage's own tab may be another).
+  const at = Math.max(0, tabBtns.indexOf(document.activeElement)), from = tabBtns.includes(document.activeElement) ? at : currentTab;
+  if (d) { e.preventDefault(); showTab((from + d + tabs.length) % tabs.length, true); }
   if (e.key === 'Home') { e.preventDefault(); showTab(0, true); }
   if (e.key === 'End') { e.preventDefault(); showTab(tabs.length - 1, true); }
 });
 
 // Keyboard shortcuts, listed in a dialog (? opens it).
-const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'band', 'move', 'push', 'merge', 'split', 'curve', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'pan', 'zoom', 'toggles', 'undo', 'file', 'help'];
+const KEYS = ['tools', 'hole', 'sculpt', 'sides', 'size', 'turn', 'band', 'move', 'push', 'merge', 'split', 'curve', 'nodeKind', 'relax', 'multi', 'delete', 'escape', 'draw', 'view', 'pan', 'zoom', 'toggles', 'undo', 'file', 'help'];
 // On wide screens the page fills the window, so the footer's text and
 // source link are here instead.
 const keysFoot = h('div', { class: 'sheet-foot lp-keys-foot' },
@@ -830,8 +892,25 @@ main.append(h('h1', { class: 'tool-title' }, name), status, h('div', { class: 'l
 const toolBox = h('section', { class: 'lp-float lp-float-tool', 'aria-label': T('toolSettings') });
 const boxBtns = tabs.map(([k], i) => h('button', {
   type: 'button', class: 'lp-top-btn', 'aria-expanded': 'false', 'aria-controls': 'lp-panel-box',
-  onclick: () => togglePanel(i),
+  ...(STAGES.includes(k) ? { 'data-stage': k, 'aria-pressed': String(settings.stage === k) } : {}),
+  onclick: () => stageClick(i),
 }, T(`tab.${k}`)));
+// A stage's button: a different stage moves to it (its panel showing if
+// the panel was open); the stage already in, opens or closes its panel.
+function stageClick(i) {
+  const k = tabs[i][0];
+  if (STAGES.includes(k) && settings.stage !== k) {
+    setStage(k);
+    if (panelOpen) { showTab(i); panelTitle.textContent = T(`tab.${k}`); boxBtns.forEach((b, j) => b.setAttribute('aria-expanded', String(j === i))); setInsets(); }
+    return;
+  }
+  togglePanel(i);
+}
+// On a phone, the stages are a row over the lamp.
+const stageBtns = STAGES.map((k) => h('button', {
+  type: 'button', class: 'lp-stage-btn', 'data-stage': k, 'aria-pressed': String(settings.stage === k), onclick: () => setStage(k),
+}, T(`tab.${k}`)));
+const stageBar = h('div', { class: 'lp-stages', role: 'group', 'aria-label': T('stages') }, stageBtns);
 const helpBtn = h('button', { type: 'button', class: 'lp-top-btn', 'aria-keyshortcuts': '?', 'aria-haspopup': 'dialog', onclick: () => keysDialog.showModal() }, T('help'));
 const panelClose = h('button', { type: 'button', class: 'lp-pop-close lp-float-close', 'aria-label': T('closeSettings'), onclick: () => togglePanel(-1, true) }, ico('close'));
 const panelTitle = h('h2', { class: 'lp-h2 lp-float-title', id: 'lp-panel-title' });
@@ -860,6 +939,7 @@ function arrange() {
     panelOpen = false;
     toolbar.append(undoBtn, redoBtn, moreBtn);
     main.insertBefore(status, main.querySelector('.lp'));
+    main.insertBefore(stageBar, main.querySelector('.lp'));
     optSheet.body.prepend(toolPanel, settingsEl, keysBtn, introEl);
     main.insertBefore(toolbar, printArea);
     main.insertBefore(pop, toolbar);
@@ -869,7 +949,9 @@ function arrange() {
     pop.remove();
     optSheet.close();
     moreBtn.remove();
-    topBar.replaceChildren(status, h('span', { class: 'lp-top-gap' }), undoBtn, redoBtn, h('span', { class: 'lp-top-sep', 'aria-hidden': 'true' }), ...boxBtns, helpBtn);
+    stageBar.remove();
+    const sep = () => h('span', { class: 'lp-top-sep', 'aria-hidden': 'true' });
+    topBar.replaceChildren(status, h('span', { class: 'lp-top-gap' }), undoBtn, redoBtn, sep(), h('span', { class: 'lp-top-group', role: 'group', 'aria-label': T('stages') }, boxBtns.slice(0, 3)), sep(), boxBtns[3], helpBtn);
     toolBox.replaceChildren(toolPanel);
     panelBox.replaceChildren(h('div', { class: 'lp-float-head' }, panelTitle, panelClose), settingsEl);
     panelBox.hidden = !panelOpen;
@@ -892,7 +974,8 @@ function setInsets() {
 }
 new ResizeObserver(setInsets).observe(canvas);
 // The panels open at the start where there's room for them beside the lamp.
-if (!narrow.matches && matchMedia('(min-width: 1200px)').matches) togglePanel(0, false, false);
+if (!narrow.matches && matchMedia('(min-width: 1200px)').matches) togglePanel(STAGES.indexOf(settings.stage), false, false);
+else showTab(STAGES.indexOf(settings.stage));
 
 
 // Design changes --------------------------------------------------------
@@ -915,22 +998,51 @@ function setShape() {
   view.setShape(shape);
   showBare();
 }
-// Sculpting shows the bare shape, shaded, with the lead lines drawn on it:
-// the pieces would hide the bumps. The pieces come back with any other tool.
+// Sculpting and drawing show the bare shape, smooth, with the lead lines
+// drawn on it (and, while drawing, the pieces they make lightly tinted):
+// flat glass would hide the shape being drawn on. Export shows the pieces.
 let wiresFor = null;
 function showBare() {
-  const on = settings.tool === 'sculpt';
+  const on = settings.stage !== 'export';
   view.setBare(on);
-  if (!on) { view.setWires(null); return; }
+  if (!on) { view.setWires(null); view.setAreas(null); return; }
   const net = design.net;
-  if (wiresFor?.net !== net || wiresFor.shape !== shape) {
+  if (wiresFor?.net !== net || wiresFor.shape !== shape || wiresFor.tints !== design.tints) {
     const list = net.edges.map((e, k) => {
       const Q = N.curvePoints(net, shape, k, e.c ? 0 : 6);
       return { pts: Q.map(surf), n: Q.map((q) => shape.frame(q.th, Math.min(1, Math.max(0, q.t))).n) };
     });
-    wiresFor = { net, shape, list };
+    const F = N.faces(net, shape), holes = new Set(N.holeFaces(net, shape)), tint = tintFaces(net, shape, design.tints);
+    const fl = N.flat(net, shape);
+    const areas = F.map((f, i) => {
+      const th = f.pts.reduce((a, p) => a + p[0], 0) / f.pts.length, t = f.pts.reduce((a, p) => a + p[1], 0) / f.pts.length;
+      const fr = shape.frame(th, Math.min(1, Math.max(0, t)));
+      return { pts: f.v.map((v) => surf(fl.nodes[v])), n: fr.n, c: fr.p, tint: tint.get(i) ?? null, hole: holes.has(i) };
+    });
+    wiresFor = { net, shape, tints: design.tints, list, areas };
   }
   view.setWires(wiresFor.list);
+  view.setAreas(settings.stage === 'draw' ? wiresFor.areas : null);
+}
+
+// Draw: every line gone but the rims (Undo brings them back).
+function clearLines() {
+  select([], true);
+  commit({ ...design, net: blankNet(), tints: [] });
+  announce(T('linesCleared'));
+}
+// Export: loose lines (ending in nothing) taken away, for cutting.
+function trimLoose() {
+  const n = N.looseEnds(design.net).length;
+  if (!n) return;
+  select([], true);
+  commit({ ...design, net: N.finishLines(design.net) });
+  announce(T('loose.trimmed', { n }));
+}
+function showLoose() {
+  const n = N.looseEnds(design.net).length;
+  looseRow.hidden = !n;
+  looseNote.textContent = n ? T('loose.count', { n }) : '';
 }
 
 function refreshFields() {
@@ -942,10 +1054,11 @@ function refreshFields() {
 }
 
 function commit(next, base = design) {
-  // Lines cut off from the rest are joined up, so no ring is left blank.
+  // Lines an edit cut off from the rest are joined up, so no ring is left
+  // blank (lines drawn apart on purpose, or while drawing, are left).
   if (next.net !== base.net) {
     const sh = next.shape === base.shape ? shape : buildShape(next.shape);
-    next = { ...next, net: N.mend(next.net, sh, settings.sym) };
+    if (N.connected(base.net)) next = { ...next, net: N.mend(next.net, sh, settings.sym) };
     // Every piece takes the colour of the piece its middle was in.
     if (next.tints === base.tints) next.tints = carryTints(base.net, next.net, sh, base.tints);
   }
@@ -959,6 +1072,7 @@ function commit(next, base = design) {
 }
 function changed() {
   showBare();
+  showLoose();
   refreshFields();
   save();
   requestCompute();
@@ -1057,7 +1171,7 @@ function finish(id, r) {
   clearTimeout(sheetTimer);
   sheetTimer = setTimeout(() => {
     renderTotals();
-    if (tabs[currentTab][0] === 'pattern') renderSheet();
+    if (tabs[currentTab][0] === 'export') renderSheet();
   }, drag || stroke ? 400 : 0);
   if (id === rev) canvas.dataset.ready = String(id);
 }
@@ -1603,6 +1717,8 @@ function selectionOverlays() {
       active.add(r.i);
       // Its copies, which move with it: a ring round each.
       for (const [j] of N.orbit(net, r.i, settings.sym)) if (j !== r.i) out.push({ copy: nodePos(j) });
+      // The handles of the curves that meet there.
+      if (R.length === 1) out.push(...nodeHandleOverlays(net, r.i));
     } else if (r.kind === 'line') {
       const e = net.edges[r.i], A = net.nodes[e.a], B = net.nodes[e.b];
       for (const g of G) {
@@ -1629,9 +1745,35 @@ function handleOverlays(net, k) {
     { handle: h1 }, { handle: h2 },
   ];
 }
-// The handle of the selected curve under a client position, if any.
+// At a node: each curve's handle there.
+const nodeHandleList = (net, i) => N.nodeHandles(net, i).filter((h) => isCurve(net, h.k));
+function nodeHandleOverlays(net, i) {
+  return nodeHandleList(net, i).flatMap((h) => {
+    const fr = N.curveFrame(net, shape, h.k), p = surf(fr.to(fr.C[h.end === 0 ? 1 : 2]));
+    return [{ pts: [nodePos(i), p], open: true, dash: true, thin: true }, { handle: p }];
+  });
+}
+// The handle of the selected curve (or of a curve at the selected node)
+// under a client position, if any. At a smooth node, its other handle
+// (in line with this one) comes along to stay in line.
 function handleAt(x, y) {
   const R = resolved();
+  if (R.length === 1 && R[0].kind === 'node') {
+    const net = design.net, i = R[0].i, H = nodeHandleList(net, i);
+    for (const h of H) {
+      const fr = N.curveFrame(net, shape, h.k), [hx, hy] = view.toClient(surf(fr.to(fr.C[h.end === 0 ? 1 : 2])));
+      if (Math.hypot(hx - x, hy - y) >= 12) continue;
+      const all = N.nodeHandles(net, i);
+      let pair = null;
+      if (all.length === 2) {
+        const o = all.find((g) => g.k !== h.k), q = net.nodes[i], Rn = shape.radius(q.th, q.t), L = shape.L;
+        const a = [h.v[0] * Rn, h.v[1] * L], b = [o.v[0] * Rn, o.v[1] * L], la = Math.hypot(...a), lb = Math.hypot(...b);
+        if (la > 1e-6 && lb > 1e-6 && (a[0] * b[0] + a[1] * b[1]) / (la * lb) < -0.996 && isCurve(net, o.k)) pair = { k: o.k, end: o.end, len: lb, node: i };
+      }
+      return { k: h.k, end: h.end === 0 ? 1 : 2, pair };
+    }
+    return null;
+  }
   if (R.length !== 1 || R[0].kind !== 'line') return null;
   const net = design.net, k = R[0].i;
   if (!isCurve(net, k)) return null;
@@ -1869,6 +2011,24 @@ function straightenSel() {
   commit({ ...design, net: next });
   showSelection();
   announce(T(f < 1 ? 'blocked' : 'straightened'));
+}
+// Nodes made smooth (their two lines run through without a corner) or
+// corners (each line heads straight at its other handle), with copies.
+function nodeKindSel(corner) {
+  const R = resolved().filter((r) => r.kind === 'node');
+  if (!R.length) return;
+  let next = design.net, any = false;
+  for (const r of R) {
+    const i = N.nodeAt(next, design.net.nodes[r.i]);
+    if (i < 0) continue;
+    const res = N.setNodeKind(next, shape, i, corner, settings.sym);
+    if (res.f >= 1) { next = res.net; any = true; }
+  }
+  if (!any) { announce(T(corner ? 'cornerNo' : 'smoothNo')); return; }
+  commit({ ...design, net: next });
+  keepSel(next, R);
+  showSelection();
+  announce(T(corner ? 'cornered' : 'smoothed'));
 }
 function relaxSel() {
   const net = design.net, R = resolved(), ids = nodesOf(net, R);
@@ -2164,20 +2324,159 @@ function finishDraw(closed = false) {
   // was on one), so little snapping: 1.5 mm, enough that no line comes out
   // too short to cut, more at an open line's ends to land on the line
   // clicked. Snapping more pulls a curve onto lines it passes near.
-  const endSnap = Math.min(4, 5 * mmPerPx(pts[0])), attract = Math.min(4, 0.06 * settings.size);
-  const net = N.mendMirrorSlivers(closed
-    ? N.stampOutline(design.net, shape, ccw(pts), { sym, hole: settings.hole, snap: 1.5, attract, minArea: minArea() })
-    : N.addLines(design.net, shape, pts, { sym, snap: 1.5, endSnap, attract, minArea: minArea() }), shape, sym);
   drawPts = [];
   drawHover = null;
   pen = null;
   drawOverlay();
+  addDrawn(pts, closed);
+}
+// A drawn line (points, those along curves marked cv) into the design.
+function addDrawn(pts, closed) {
+  const sym = settings.sym;
+  const endSnap = Math.min(4, 5 * mmPerPx(pts[0])), attract = Math.min(4, 0.06 * settings.size);
+  const net = N.mendMirrorSlivers(closed
+    ? N.stampOutline(design.net, shape, ccw(pts), { sym, hole: settings.hole, snap: 1.5, attract, minArea: minArea() })
+    : N.addLines(design.net, shape, pts, { sym, snap: 1.5, endSnap, attract, minArea: minArea() }), shape, sym);
   if (net.edges.length === design.net.edges.length && N.faces(net, shape).length === N.faces(design.net, shape).length) {
     announce(T('draw.loose'));
-    return;
+    return false;
   }
   commit({ ...design, net });
   announce(T(closed ? 'draw.closed' : 'draw.done'));
+  return true;
+}
+
+// Pencil: a line drawn by hand, as it's dragged; let go, it's smoothed and
+// fitted with as few curves as follow it (within about a millimetre, more
+// with Smoothing up), joined smoothly at nodes, as a pen line would be.
+let scribble = null;
+function pencilDown(e) {
+  const at = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
+  if (!at) { orbit = { x: e.clientX, y: e.clientY, moved: 0 }; return; }
+  scribble = { pts: [{ th: at.th, t: at.t }], start: at, x: e.clientX, y: e.clientY };
+  pencilOverlay();
+}
+function pencilMove(e) {
+  const hit = view.pickNear(e.clientX, e.clientY, 400);
+  if (!hit) return;
+  const last = scribble.pts[scribble.pts.length - 1];
+  const [x0, y0] = view.toClient(surf(last));
+  if (Math.hypot(e.clientX - x0, e.clientY - y0) < 3) return;
+  scribble.pts.push({ th: hit.th, t: hit.t });
+  pencilOverlay();
+}
+function pencilOverlay() {
+  const out = nodeOverlays();
+  if (scribble && scribble.pts.length > 1) {
+    out.push({ pts: scribble.pts.map(surf), open: true });
+    N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: scribble.pts.map((q) => surf(g.f(q))), open: true, dash: true }));
+  }
+  view.setOverlays(out);
+}
+function pencilUp(e) {
+  const sc = scribble;
+  scribble = null;
+  const end = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
+  const P = sc.pts.slice();
+  if (P.length < 3) { pencilOverlay(); return; }
+  // Ends on what they were let go over (a node or line), and closed when
+  // let go near where it started.
+  const [sx, sy] = view.toClient(surf(P[0]));
+  const closed = P.length > 8 && Math.hypot(e.clientX - sx, e.clientY - sy) < 14;
+  P[0] = { th: sc.start.th, t: sc.start.t };
+  if (closed) P[P.length - 1] = { ...P[0] };
+  else if (end) P[P.length - 1] = { th: end.th, t: end.t };
+  const tol = Math.max(0.4, settings.pencil.smooth * 0.35 * Math.min(4, 3 * mmPerPx(P[0])));
+  const pts = fitStroke(P, tol, closed);
+  pencilOverlay();
+  if (!pts) return;
+  const path = N.alongMirrors(pts, shape, settings.sym);
+  if (closed && path.length > 2) path.pop();
+  addDrawn(path, closed);
+}
+// A hand-drawn stroke (shape points) as points along a few cubics: evened
+// out to steps of about 2 mm, smoothed, then fitted (Schneider's way: each
+// cubic least squares through its points with its end tangents fixed, split
+// where it's furthest off). Points between nodes are marked cv.
+function fitStroke(P0, tol, closed) {
+  // Unwrapped, so a stroke round the back doesn't jump.
+  const U = [{ th: P0[0].th, t: P0[0].t }];
+  for (let k = 1; k < P0.length; k++) U.push({ th: U[k - 1].th + N.wpi(P0[k].th - P0[k - 1].th), t: P0[k].t });
+  const mm = (a, b) => { const R = Math.max(1, shape.radius(wrap(a.th), Math.min(1, Math.max(0, a.t)))); return Math.hypot((b.th - a.th) * R, (b.t - a.t) * shape.L); };
+  // Even steps.
+  let len = 0;
+  const L = [0];
+  for (let k = 1; k < U.length; k++) L.push((len += mm(U[k - 1], U[k])));
+  if (len < 3) return null;
+  const n = Math.max(4, Math.round(len / 2)), Q = [];
+  for (let i = 0, k = 0; i <= n; i++) {
+    const d = (i / n) * len;
+    while (k < U.length - 2 && L[k + 1] < d) k++;
+    const f = L[k + 1] > L[k] ? (d - L[k]) / (L[k + 1] - L[k]) : 0;
+    Q.push({ th: U[k].th + (U[k + 1].th - U[k].th) * f, t: U[k].t + (U[k + 1].t - U[k].t) * f });
+  }
+  // Smoothed, ends kept.
+  for (let r = 0; r < 3; r++) {
+    const S = Q.map((q) => ({ ...q }));
+    for (let i = 1; i < Q.length - 1; i++) {
+      S[i].th = (Q[i - 1].th + 2 * Q[i].th + Q[i + 1].th) / 4;
+      S[i].t = (Q[i - 1].t + 2 * Q[i].t + Q[i + 1].t) / 4;
+    }
+    Q.splice(0, Q.length, ...S);
+  }
+  // Tangents (shape coordinates), from neighbours; at the ends of a closed
+  // stroke, across the join.
+  const last = Q.length - 1;
+  const tan = (i) => {
+    const a = i > 0 ? Q[i - 1] : closed ? { th: Q[last - 1].th - (Q[last].th - Q[0].th), t: Q[last - 1].t } : Q[0];
+    const b = i < last ? Q[i + 1] : closed ? { th: Q[1].th + (Q[last].th - Q[0].th), t: Q[1].t } : Q[last];
+    return [b.th - a.th, b.t - a.t];
+  };
+  // In the tangent plane at a, in mm (as the pen's handles are).
+  const frameAt = (a) => {
+    const w = { th: wrap(a.th), t: Math.min(1 - 1e-4, Math.max(1e-4, a.t)) }, f = shape.frame(w.th, w.t);
+    const gth = dot(shape.dth(w.th, w.t), f.e1) || 1, gt = dot(shape.dt(w.th, w.t), f.e2) || 1;
+    return { w, to: (q) => [(q.th - a.th) * gth, (q.t - a.t) * gt], dir: ([dth, dt]) => { const v = [dth * gth, dt * gt], l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l]; } };
+  };
+  const bez = (c, u) => { const r = 1 - u; return [0, 1].map((d) => r * r * r * c[0][d] + 3 * r * r * u * c[1][d] + 3 * r * u * u * c[2][d] + u * u * u * c[3][d]); };
+  const out = [];
+  const fit = (i, j, depth) => {
+    const F = frameAt(Q[i]), X = Q.slice(i, j + 1).map(F.to), t1 = F.dir(tan(i)), t2 = F.dir(tan(j)).map((v) => -v);
+    const p0 = X[0], p3 = X[X.length - 1], chord = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]);
+    const D = [0];
+    for (let k = 1; k < X.length; k++) D.push(D[k - 1] + Math.hypot(X[k][0] - X[k - 1][0], X[k][1] - X[k - 1][1]));
+    const u = D.map((d) => d / (D[D.length - 1] || 1));
+    let c00 = 0, c01 = 0, c11 = 0, x0 = 0, x1 = 0;
+    u.forEach((s, k) => {
+      const r = 1 - s, b0 = r * r * r, b1 = 3 * r * r * s, b2 = 3 * r * s * s, b3 = s * s * s;
+      const A1 = [t1[0] * b1, t1[1] * b1], A2 = [t2[0] * b2, t2[1] * b2];
+      c00 += A1[0] * A1[0] + A1[1] * A1[1]; c01 += A1[0] * A2[0] + A1[1] * A2[1]; c11 += A2[0] * A2[0] + A2[1] * A2[1];
+      const tmp = [X[k][0] - p0[0] * (b0 + b1) - p3[0] * (b2 + b3), X[k][1] - p0[1] * (b0 + b1) - p3[1] * (b2 + b3)];
+      x0 += A1[0] * tmp[0] + A1[1] * tmp[1]; x1 += A2[0] * tmp[0] + A2[1] * tmp[1];
+    });
+    const det = c00 * c11 - c01 * c01;
+    let a1 = det ? (x0 * c11 - x1 * c01) / det : 0, a2 = det ? (c00 * x1 - c01 * x0) / det : 0;
+    if (!(a1 > chord * 0.05) || !(a2 > chord * 0.05) || a1 > chord * 2 || a2 > chord * 2) a1 = a2 = chord / 3;
+    const c = [p0, [p0[0] + t1[0] * a1, p0[1] + t1[1] * a1], [p3[0] + t2[0] * a2, p3[1] + t2[1] * a2], p3];
+    let worst = 0, at = -1;
+    u.forEach((s, k) => { const b = bez(c, s), e = Math.hypot(b[0] - X[k][0], b[1] - X[k][1]); if (e > worst) { worst = e; at = k; } });
+    if (worst > tol && j - i > 3 && depth < 12) {
+      const m = Math.min(j - 2, Math.max(i + 2, i + at));
+      fit(i, m, depth + 1);
+      fit(m, j, depth + 1);
+      return;
+    }
+    // Points along it, in steps of about the pen's.
+    const steps = Math.min(64, Math.max(2, Math.round(D[D.length - 1] / drawStep())));
+    if (!out.length) out.push({ th: wrap(Q[i].th), t: Q[i].t });
+    for (let k = 1; k <= steps; k++) {
+      if (k === steps) { out.push({ th: wrap(Q[j].th), t: Q[j].t }); break; }
+      const [x, y] = bez(c, k / steps), q = tangentToShape(F.w, x, y);
+      out.push({ th: q.th, t: Math.min(1, Math.max(0, q.t)), cv: 1 });
+    }
+  };
+  fit(0, last, 0);
+  return out;
 }
 function drawBackStep() {
   if (!drawPts.length) return;
@@ -2319,8 +2618,22 @@ function moveDragNow(e) {
     if (drag.bend) C = N.bendAt(fr.C, drag.bend.u, d);
     else { C = fr.C.map((p) => p.slice()); C[drag.handle.end] = [fr.C[drag.handle.end][0] + d[0], fr.C[drag.handle.end][1] + d[1]]; }
     const c = fr.handles(C);
-    r = N.setCurve(design.net, shape, k, c, settings.sym);
-    if (r.f < 1) r = fromBase(r, () => N.setCurve(base, shape, k, c, settings.sym));
+    // A smooth node's other handle turns with this one, keeping its length.
+    const pair = drag.handle?.pair, paired = (net) => {
+      if (!pair) return N.setCurve(net, shape, k, c, settings.sym);
+      const one = N.setCurve(net, shape, k, c, settings.sym);
+      if (one.f < 1) return one;
+      const q = one.net.nodes[pair.node], Rn = Math.max(1, shape.radius(q.th, q.t)), L = shape.L;
+      const h = N.nodeHandles(one.net, pair.node).find((g) => g.k === k), d = [h.v[0] * Rn, h.v[1] * L], l = Math.hypot(...d) || 1;
+      const v = [(-d[0] / l) * pair.len / Rn, (-d[1] / l) * pair.len / L];
+      const pe = one.net.edges[pair.k], P = N.controls(one.net, pe);
+      const pc = [[P[1][0] - P[0][0], P[1][1] - P[0][1]], [P[2][0] - P[3][0], P[2][1] - P[3][1]]];
+      pc[pair.end] = v;
+      const two = N.setCurve(one.net, shape, pair.k, pc, settings.sym);
+      return two.f < 1 ? { net, f: 0 } : two;
+    };
+    r = paired(design.net);
+    if (r.f < 1) r = fromBase(r, () => paired(base));
   } else {
     r = moveNodes(design.net, drag.ids, drag.start, dth, dt);
     if (r.f < 1) r = fromBase(r, () => moveNodes(base, drag.ids, drag.start, dth, dt));
@@ -2457,6 +2770,7 @@ canvas.addEventListener('pointerdown', (e) => {
   // The pen never turns the view on its own: right-drag, Shift-drag or two
   // fingers do.
   if (tool === 'draw') { penDown(e); return; }
+  if (tool === 'pencil') { pencilDown(e); return; }
   if (tool === 'cut') { cutAt(drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey)); return; }
   if (tool === 'fill') {
     orbit = { x: e.clientX, y: e.clientY, moved: 0, tap: hit };
@@ -2484,6 +2798,8 @@ canvas.addEventListener('pointermove', (e) => {
     view.setBand(band);
   } else if (pen) {
     penMove(e);
+  } else if (scribble) {
+    pencilMove(e);
   } else if (drag) {
     moveDrag(e);
   } else if (stroke) {
@@ -2504,6 +2820,7 @@ const pointerEnd = (e) => {
   pointers.delete(e.pointerId);
   if (stroke) endStroke();
   if (pen) penUp();
+  if (scribble) pencilUp(e);
   if (band) endBand();
   if (drag) {
     const moved = drag.moved;
@@ -2514,9 +2831,9 @@ const pointerEnd = (e) => {
   if (!pointers.size) orbit = null;
 };
 canvas.addEventListener('pointerup', pointerEnd);
-canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pen = null; band = null; view.setBand(null); pointerEnd(e); });
+canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pen = null; scribble = null; band = null; view.setBand(null); pointerEnd(e); });
 canvas.addEventListener('pointerleave', (e) => {
-  if (e.pointerType === 'touch' || stroke || drag || pen) return;
+  if (e.pointerType === 'touch' || stroke || drag || pen || scribble) return;
   if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else if (settings.tool === 'cut') { cutHover = null; view.setOverlays(cutOverlays()); } else view.setOverlays(restOverlays());
 });
 canvas.addEventListener('dblclick', () => { if (settings.tool === 'draw') finishDraw(); });
@@ -2596,7 +2913,10 @@ document.addEventListener('keydown', (e) => {
   } else if (onButton && (e.key === 'Enter' || e.key === ' ')) {
     return;
   } else if (TOOLS.some((n) => TOOL_KEYS[n] === k) && !e.shiftKey) {
-    setTool(TOOLS.find((n) => TOOL_KEYS[n] === k));
+    // A tool of another stage moves to that stage.
+    const tool = TOOLS.find((n) => TOOL_KEYS[n] === k);
+    if (!STAGE_TOOLS[settings.stage].includes(tool)) setStage(STAGES.find((st) => STAGE_TOOLS[st].includes(tool)));
+    setTool(tool);
     announce(T('toolNow', { tool: T(`tool.${settings.tool}`) }));
   } else if (k === 'h' && !e.shiftKey) {
     if (has('piece')) holeSel(); else setHole(!settings.hole);
@@ -2606,11 +2926,13 @@ document.addEventListener('keydown', (e) => {
     splitSel();
   } else if (k === 'u' && has('line')) {
     curveSel(e.shiftKey ? -1 : 1);
+  } else if ((k === 's' || k === 'c') && e.shiftKey && has('node')) {
+    nodeKindSel(k === 'c');
   } else if (k === 'r' && R.length) {
     relaxSel();
   } else if (/^[3-9]$/.test(k)) {
     settings.stamp.sides = +k;
-    if (settings.tool !== 'stamp') setTool('stamp');
+    if (settings.tool !== 'stamp' && settings.stage === 'draw') setTool('stamp');
     refreshFields();
     save();
     announce(T('sidesNow', { n: k }));
@@ -2690,6 +3012,7 @@ document.addEventListener('keydown', (e) => {
 // Start ------------------------------------------------------------------
 
 setTool(settings.tool);
+setStage(settings.stage);
 setShape();
 refreshFields();
 requestCompute();
