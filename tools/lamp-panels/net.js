@@ -21,7 +21,9 @@
 import { TAU, wrap, MIN_RADIUS } from './shape.js';
 
 export const MIN_ANGLE = 30; // degrees between two lines at a node
-export const MAX_CORNER = 200; // degrees, widest inside corner a move may make
+// Degrees, the widest inside corner a move may make: a little under the 200 the
+// pattern flags, since a piece laid flat opens its corners by a degree or two.
+export const MAX_CORNER = 195;
 export const MAX_BEND = 235; // the same, at a node between just two lines
 export const MIN_LEN = 3; // mm, shortest line
 export const MIN_GAP = 1.5; // mm, closest a node may come to a line it isn't on
