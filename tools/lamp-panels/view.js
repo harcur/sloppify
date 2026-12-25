@@ -119,7 +119,9 @@ export function createView(canvas) {
     }
     return near === -Infinity || q[2] <= near + m.tol;
   }
-  const seen = (p) => seenAt(project(p));
+  // (Or on the edge of an opening or fold: seen small, or at a slant, the
+  // shade next to the point comes nearer by more than the slack.)
+  const seen = (p) => { const q = project(p); return seenAt(q) || openAt(q, depthMap()); };
 
   // Display and picking mesh of the bare shape.
   function buildSurface() {
@@ -133,6 +135,14 @@ export function createView(canvas) {
     ghostCells = null;
   }
 
+  // Which way round the surface's triangles go, seen from outside: 1 or -1.
+  function outside() {
+    if (!surf.out) {
+      const [a, b, c] = surf.T[2 * surf.nu * (surf.nv >> 1)].map((k) => surf.P[k]);
+      surf.out = dot(cross(sub(b.p, a.p), sub(c.p, a.p)), [a.p[0], 0, a.p[2]]) > 0 ? 1 : -1;
+    }
+    return surf.out;
+  }
   function pick(sx, sy) {
     if (!surf) return null;
     B = basis();
@@ -149,10 +159,11 @@ export function createView(canvas) {
       const t = dot(e2, q) / det;
       if (t > 0 && (!best || t < best.dist)) {
         const w = 1 - u - v;
-        best = { dist: t, th: w * a.th + u * b.th + v * c.th, t: w * a.t + u * b.t + v * c.t };
+        best = { dist: t, det, th: w * a.th + u * b.th + v * c.th, t: w * a.t + u * b.t + v * c.t };
       }
     }
-    if (!best) return null;
+    // Through an opening, the far wall's inside isn't a place to work on.
+    if (!best || best.det * outside() < 0) return null;
     return { th: ((best.th % TAU) + TAU) % TAU, t: Math.min(1, Math.max(0, best.t)) };
   }
 
@@ -253,6 +264,7 @@ export function createView(canvas) {
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     W = w; H = h;
     readColors();
+    if (shape && !placed) { cam.dist = fit(); placed = true; }
     if (render && shape && mesh?.pieces && drawRender()) return;
     if (bare && shape && drawSmooth()) return;
     ctx.fillStyle = colors.bg;
@@ -282,6 +294,30 @@ export function createView(canvas) {
     if ((ghost || glassAt) && !bare && mesh) drawGhost(light);
     if (!bare && wires) drawWires();
     drawTop();
+  }
+
+  // The magnifier: what's round a point, twice the size, copied right after
+  // the view is drawn (the WebGL picture is gone once the browser shows it).
+  let loupe = null, after = null, placed = false;
+  function drawLoupe() {
+    if (!loupe) return;
+    const { el, x, y } = loupe, c = el.getContext('2d'), s = el.clientWidth, n = Math.round(s * dpr);
+    if (el.width !== n) { el.width = n; el.height = n; }
+    const r = n / 4;
+    c.fillStyle = colors.bg;
+    c.fillRect(0, 0, n, n);
+    c.imageSmoothingEnabled = true;
+    for (const from of [glCanvas && !glCanvas.hidden && glCanvas.isConnected ? glCanvas : null, canvas]) if (from) c.drawImage(from, x * dpr - r, y * dpr - r, 2 * r, 2 * r, 0, 0, n, n);
+  }
+
+  // How far off the whole lamp shows, in height and in width (a phone is
+  // narrower than the lamp is wide).
+  function fit() {
+    const { maxR, minY, maxY } = shape, r = canvas.getBoundingClientRect();
+    const high = (1.2 * Math.hypot(maxR, (maxY - minY) / 2)) / Math.sin((17.5 * Math.PI) / 180);
+    const w = r.width - inset[0] - inset[1];
+    if (w < 50 || r.height < 50) return high;
+    return Math.max(high, (1.08 * maxR) / Math.sin(Math.atan((w / r.height) * Math.tan((17.5 * Math.PI) / 180))));
   }
 
   function drawRender() {
@@ -582,18 +618,43 @@ export function createView(canvas) {
         continue;
       }
       if (ov.snap) {
-        // Where a click will land: a ring on a node, a diamond on a line, a
-        // cross on a guide or mirror line, a small ring anywhere else.
+        // Where a click will land: a ring on a node, a triangle on the middle
+        // of a line, a square on a point of an axis, a diamond on a line, a
+        // cross on an axis or guide, a small ring anywhere else; with what
+        // it snaps to in words.
         const [x, y] = project(ov.snap), r = (ov.kind === 'node' ? 9 : ov.kind === 'free' ? 4 : 7) * dpr;
         ctx.beginPath();
         if (ov.kind === 'line') { ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath(); }
-        else if (ov.kind === 'guide' || ov.kind === 'mirror') { ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); }
+        else if (ov.kind === 'mid') { ctx.moveTo(x, y - r); ctx.lineTo(x + r, y + r * 0.8); ctx.lineTo(x - r, y + r * 0.8); ctx.closePath(); }
+        else if (ov.kind === 'axisPoint') ctx.rect(x - r * 0.85, y - r * 0.85, r * 1.7, r * 1.7);
+        else if (ov.kind === 'guide' || ov.kind === 'axis') { ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); }
         else ctx.arc(x, y, r, 0, TAU);
         ctx.strokeStyle = colors.bg;
         ctx.lineWidth = 4 * dpr;
         ctx.stroke();
         ctx.strokeStyle = colors.sel;
         ctx.lineWidth = 2 * dpr;
+        ctx.stroke();
+        if (ov.text) {
+          ctx.font = `${12 * dpr}px system-ui, sans-serif`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const tw = ctx.measureText(ov.text).width, left = x + 16 * dpr + tw + 6 * dpr > W ? x - 16 * dpr - tw : x + 16 * dpr, ty = Math.max(12 * dpr, y - 16 * dpr);
+          ctx.fillStyle = colors.bg;
+          ctx.fillRect(left - 4 * dpr, ty - 9 * dpr, tw + 8 * dpr, 18 * dpr);
+          ctx.fillStyle = colors.sel;
+          ctx.fillText(ov.text, left, ty);
+        }
+        continue;
+      }
+      if (ov.tick) {
+        // The end of an axis: a small cross; hidden round the back.
+        if (dot(ov.n, sub(B.eye, ov.tick)) < 0 || !seen(ov.tick)) continue;
+        const [x, y] = project(ov.tick), r = 3.5 * dpr;
+        ctx.beginPath();
+        ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r);
+        ctx.strokeStyle = colors.sel;
+        ctx.lineWidth = 1.5 * dpr;
         ctx.stroke();
         continue;
       }
@@ -616,7 +677,9 @@ export function createView(canvas) {
       ctx.setLineDash(ov.dash ? [5 * dpr, 4 * dpr] : []);
       ctx.strokeStyle = colors.sel;
       ctx.lineWidth = (ov.thin ? 1.25 : 2.5) * dpr;
+      ctx.globalAlpha = ov.faint ? 0.55 : 1;
       ctx.stroke();
+      ctx.globalAlpha = 1;
       ctx.setLineDash([]);
     }
     if (band) {
@@ -639,7 +702,7 @@ export function createView(canvas) {
     }
   }
 
-  const redraw = () => { if (!frame) frame = requestAnimationFrame(draw); };
+  const redraw = () => { if (!frame) frame = requestAnimationFrame(() => { draw(); drawLoupe(); after?.(); }); };
   new ResizeObserver(redraw).observe(canvas);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
   new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -651,7 +714,7 @@ export function createView(canvas) {
       shape = s;
       buildSurface();
       cam.target = [0, (s.minY + s.maxY) / 2, 0];
-      if (first) cam.dist = (1.2 * Math.hypot(s.maxR, (s.maxY - s.minY) / 2)) / Math.sin((17.5 * Math.PI) / 180);
+      if (first) placed = false;
       redraw();
     },
     setMesh(m) { mesh = m; redraw(); },
@@ -705,6 +768,20 @@ export function createView(canvas) {
       cam.dist = Math.max(s * 1.2, Math.min(s * 12, cam.dist * f));
       redraw();
     },
+    // Zooms round a client position, which stays where it is.
+    zoomAt(clientX, clientY, f) {
+      const [cx, cy] = this.centreClient(), was = cam.dist;
+      this.zoom(f);
+      const k = was / cam.dist;
+      this.pan((clientX - cx) * (1 - k), (clientY - cy) * (1 - k));
+    },
+    // Moved or zoomed from where it starts; and back there.
+    moved() { if (!shape) return false; const d = fit(); return Math.hypot(...cam.pan) > d * 0.01 || Math.abs(cam.dist / d - 1) > 0.02; },
+    home() { cam.pan = [0, 0, 0]; placed = false; redraw(); },
+    // Called after each drawing.
+    onDraw(fn) { after = fn; },
+    // A canvas showing what's round x, y (CSS pixels in the view), or null.
+    setLoupe(l) { loupe = l; redraw(); },
     // Point on the shape under a client position (CSS pixels), or null.
     pickClient(clientX, clientY) {
       const r = canvas.getBoundingClientRect();

@@ -28,6 +28,10 @@ body {
 
 /* Editor first: the side panel with the tools, then the view filling the rest. */
 .lp-main [hidden] { display: none !important; }
+/* No zooming the page with a quick double tap on a button; and a pinch that
+   starts on the bars round the view doesn't zoom it either (the options do). */
+.lp-main { touch-action: manipulation; }
+.lp-canvas-wrap, .lp-stages, .lp-tools, .lp-pop { touch-action: pan-x pan-y; }
 .lp { display: grid; gap: 16px; }
 .lp-state { margin: 0 0 8px; font-family: var(--mono); font-size: 14px; min-height: 1.5em; }
 .lp-stage { min-width: 0; }
@@ -35,7 +39,7 @@ body {
 .lp-canvas {
   position: relative; display: block; width: 100%; height: 100%;
   border: 1px solid var(--lp-edge);
-  touch-action: none; cursor: crosshair;
+  touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .lp-canvas[data-tool="select"] { cursor: default; }
 /* The finished lamp, drawn with WebGL under the editing canvas. */
@@ -67,7 +71,7 @@ body {
 .lp-tool:focus-visible { outline-offset: -4px; }
 .lp-tool[aria-pressed="true"]:focus-visible { outline-color: var(--surface); }
 .lp-mob { display: none; }
-.lp-tool { -webkit-touch-callout: none; user-select: none; touch-action: manipulation; }
+.lp-tool { -webkit-touch-callout: none; user-select: none; }
 .lp-pop {
   position: fixed; z-index: 20;
   left: max(8px, env(safe-area-inset-left, 0px)); right: max(8px, env(safe-area-inset-right, 0px));
@@ -95,6 +99,11 @@ body {
 .lp-keys-list dt { font-family: var(--mono); }
 .lp-keys-list dd { margin: 0; color: var(--muted); }
 
+/* Touch: the magnifier over the finger, and the button that centres the view. */
+.lp-loupe { position: absolute; z-index: 5; width: 136px; border: 1px solid var(--text); background: var(--surface); pointer-events: none; }
+.lp-loupe-view { display: block; width: 134px; height: 134px; }
+.lp-loupe-text { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; background: var(--surface); font-size: 13px; text-align: center; }
+.lp-home { position: absolute; right: 8px; bottom: 8px; z-index: 2; width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 1px solid var(--text); background: var(--surface); color: var(--text); }
 /* The selected panel's toolbar, over the view. */
 .lp-ctx, .lp-pen {
   position: absolute; left: 8px; top: 8px; right: 8px; z-index: 2;
@@ -155,6 +164,9 @@ body {
   font: inherit;
 }
 .lp-field .lp-help { margin-top: 4px; }
+.lp-snaps { margin: 0 0 8px; padding: 0 0 0 30px; border: 0; min-width: 0; }
+.lp-snaps legend { padding: 0; font-size: 13px; color: var(--muted); }
+.lp-snaps .lp-check { min-height: 32px; }
 .lp-check { display: flex; align-items: center; gap: 10px; min-height: 40px; }
 .lp-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--text); flex: none; }
 .lp-check label { font-size: 15px; }
@@ -306,6 +318,8 @@ body {
   .lp-main > .lp-tools .lp-tool { min-height: 52px; border: 0; }
   .lp-main > .lp-tools .lp-mob { display: flex; }
   .lp-cap { font-size: 10px; }
+  .lp-snaps { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; padding-left: 0; }
+  .lp-snaps .lp-check label { font-size: 13px; }
   .lp-ctx, .lp-pen { left: 4px; top: 4px; max-width: calc(100% - 8px); padding: 1px; }
   .lp-ctx-info, .lp-pen-info { display: none; }
   .lp-ctx-btn { min-width: 36px; height: 44px; padding: 0 2px; }

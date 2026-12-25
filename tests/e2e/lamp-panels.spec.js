@@ -211,7 +211,7 @@ test('keyboard shortcuts pick tools and list themselves', async ({ page }) => {
   await page.keyboard.press('v');
   await expect(page.getByRole('button', { name: 'Select and move (V)' })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('d');
-  await expect(page.getByRole('button', { name: 'Draw lines (D)' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Pen (D)' })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('?');
   const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
   await expect(dialog).toBeVisible();
@@ -443,6 +443,56 @@ test('the magnet turns on and off with Q, and the setting follows', async ({ pag
   if (!isMobile) await expect(page.getByRole('region', { name: 'Tool settings' }).getByRole('checkbox', { name: 'Magnet (Q)' })).toBeChecked();
 });
 
+test('the pen snaps to a symmetry axis, top and bottom, which divides the lamp in 8', async ({ page }) => {
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await openPanel(page, 'Draw');
+  const n = page.getByLabel('Repeat around');
+  await n.fill('8');
+  await n.press('Tab');
+  await closeSheet(page);
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  const box = await lampBox(page), x = box.x + box.mid, middle = box.y + box.height / 2;
+  // What the magnet catches at a point, and the first place it does.
+  const caught = async (px, py) => { await page.mouse.move(px, py); return canvas(page).evaluate((c) => c.dataset.snap || ''); };
+  const find = async (want, from, dx, dy, steps) => {
+    for (let k = 0; k < steps; k++) {
+      const q = [from[0] + dx * k, from[1] + dy * k];
+      if (want.test(await caught(...q))) return q;
+    }
+    throw new Error(`nothing like ${want}`);
+  };
+  // The rims under the middle, then along them to the first axis on the left.
+  const rim = await find(/^(line|axisBottom)$/, [x, box.y + box.height - 12], 0, -5, 90);
+  const mouth = await find(/^(line|node|axisTop)$/, [x, middle], 0, -4, 90);
+  const bottom = await find(/^axisBottom$/, rim, -5, 0, 40), top = await find(/^axisTop$/, [mouth[0] - 8, mouth[1]], -2, 0, 40);
+  await page.mouse.click(...top);
+  await page.mouse.click(...bottom);
+  await page.keyboard.press('Enter');
+  await expect(status(page)).toHaveText(/^8 pieces, 1 different/);
+});
+
+test('each thing the magnet snaps to has its own switch, and they are kept', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'the tool panel is for wide screens; phones use the popup');
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await toStage(page, 'Draw');
+  await canvas(page).focus();
+  await page.keyboard.press('d');
+  const tools = page.getByRole('region', { name: 'Tool settings' });
+  const axes = tools.getByRole('checkbox', { name: 'Symmetry axes' }), button = page.getByRole('button', { name: /^Magnet/ });
+  await axes.uncheck();
+  await page.reload();
+  await ready(page);
+  await expect(axes).not.toBeChecked();
+  await expect(tools.getByRole('checkbox', { name: 'Nodes' })).toBeChecked();
+  await expectAccessible(page, 'lamp panels, magnet');
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await expect(axes).toBeHidden();
+});
+
 test('a curved line is one line: selected whole, bent, and straightened', async ({ page }) => {
   await openFilled(page);
   const first = await ready(page);
@@ -528,9 +578,15 @@ test('the cut tool splits pieces along a line between two clicks', async ({ page
   await page.keyboard.press('k');
   await expect(page.getByRole('button', { name: 'Cut pieces (K)' })).toHaveAttribute('aria-pressed', 'true');
   const box = await lampBox(page);
-  await canvas(page).click({ position: onLamp(box, 0.35, 0.78) });
-  await expect(page.getByRole('status').first()).toHaveText(/click where the cut ends/);
-  await canvas(page).click({ position: onLamp(box, 0.65, 0.78) });
+  // (Where a row lies depends on the screen, and a cut along its edge splits
+  // off nothing big enough to be a piece: then the next height.)
+  for (const y of [0.7, 0.66, 0.74]) {
+    await canvas(page).click({ position: onLamp(box, 0.35, y) });
+    await expect(page.getByRole('status').first()).toHaveText(/click where the cut ends/);
+    await canvas(page).click({ position: onLamp(box, 0.65, y) });
+    await expect(page.getByRole('status').first()).not.toHaveText(/click where the cut ends/);
+    if (!/^Nothing/.test(await page.getByRole('status').first().textContent())) break;
+  }
   await ready(page, first);
   expect(await pieces(page)).toBeGreaterThan(before);
 });
@@ -591,7 +647,7 @@ test('the eraser takes nodes, or whole lines, and undo brings them back', async 
   await expect.poll(() => savedNodes(page)).toBeGreaterThan(48);
   const nodes = await savedNodes(page);
   await page.keyboard.press('e');
-  await page.getByRole('region', { name: 'Tool settings' }).getByText('Nodes', { exact: true }).click();
+  await page.getByRole('region', { name: 'Tool settings' }).getByRole('radio', { name: 'Nodes' }).check({ force: true });
   for (let i = 0; i < 6; i++) await page.keyboard.press(']');
   const box = await lampBox(page);
   const a = onLamp(box, 0.5, 0.35), b = onLamp(box, 0.5, 0.75);
@@ -1007,3 +1063,105 @@ for (const scheme of ['light', 'dark']) {
     await expectAccessible(page, `lamp panels, ${scheme}, export`);
   });
 }
+
+// Real touches, through Chromium's own input (Playwright only has taps).
+async function fingers(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, ...pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+  const mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  return {
+    async down(...pts) { for (let i = 1; i <= pts.length; i++) await send('touchStart', ...pts.slice(0, i)); },
+    async move(from, to) { for (let k = 1; k <= 8; k++) await send('touchMove', ...from.map((a, i) => mix(a, to[i], k / 8))); },
+    // Lifts one finger (its place in the list), or all.
+    async up(i, at) {
+      if (i === undefined) await send('touchEnd');
+      else await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: at[0], y: at[1], id: i }] });
+    },
+    async drag(a, b) { await this.down(a); await this.move([a], [b]); await this.up(); },
+  };
+}
+const shot = async (page) => { await page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); })); return (await canvas(page).screenshot()).toString('base64'); };
+const savedLines = (page) => page.evaluate(() => {
+  const find = (v) => (v && typeof v === 'object' ? (Array.isArray(v.edges) ? v.edges.length : Object.values(v).map(find).find((q) => q != null)) : null);
+  return find(JSON.parse(localStorage.getItem('sloppify:lamp-panels:design')));
+});
+const tapTool = (page, k) => page.locator(`.lp-tool[data-tool="${k}"]`).tap();
+
+test('touch: the pen aims with a magnifier, and the point goes down on lifting', async ({ page, isMobile, browserName }) => {
+  test.skip(!isMobile || browserName !== 'chromium', 'real touches need Chromium on a phone');
+  await page.goto('./tools/lamp-panels/');
+  const r = await ready(page);
+  await toStage(page, 'Draw');
+  await tapTool(page, 'draw');
+  const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.55, f = await fingers(page), said = page.getByRole('status').first();
+  const loupe = page.locator('.lp-loupe');
+  await f.down([x + 35, y + 30]);
+  await expect(loupe).toBeVisible();
+  // Within a finger's reach of the axis in the middle, it snaps to it.
+  await f.move([[x + 35, y + 30]], [[x - 26, y]]);
+  await expect(canvas(page)).toHaveAttribute('data-snap', 'axis');
+  await expect(loupe).toContainText(/axis/i);
+  await expect(page.locator('.lp-pen').first()).toBeHidden();
+  await f.up();
+  await expect(loupe).toBeHidden();
+  await expect(said).toHaveText('1 points');
+  await f.drag([x + 60, y + 70], [x + 50, y + 40]);
+  await expect(said).toHaveText('2 points');
+  // From the last point, a drag bends; a tap on it finishes.
+  await f.drag([x + 50, y + 40], [x + 70, y + 10]);
+  await expect(said).toHaveText(/Smooth node/);
+  await f.down([x + 50, y + 40]);
+  await f.up();
+  await ready(page, r);
+  await expect.poll(() => savedLines(page)).toBeGreaterThan(48);
+});
+
+test('touch: a pinch moves only the view, and nothing once a finger lifts', async ({ page, isMobile, browserName }) => {
+  test.skip(!isMobile || browserName !== 'chromium', 'real touches need Chromium on a phone');
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.5, f = await fingers(page);
+  for (const [stage, tools] of [['Draw', ['draw', 'pencil', 'erase', 'select']], ['Panels', ['cut', 'stamp', 'fill', 'paint']]]) {
+    await toStage(page, stage);
+    for (const k of tools) {
+      await tapTool(page, k);
+      const lines = (await savedLines(page)) ?? 48, was = await shot(page);
+      const a = [x - 40, y], b = [x + 40, y], a2 = [x - 80, y], b2 = [x + 80, y];
+      await f.down(a, b);
+      await f.move([a, b], [a2, b2]);
+      const zoomed = await shot(page);
+      expect(zoomed, `${k} zooms`).not.toBe(was);
+      await f.up(1, b2);
+      await f.move([a2], [[x + 30, y + 60]]);
+      expect(await shot(page), `${k}: the finger left does nothing`).toBe(zoomed);
+      await f.up();
+      expect((await savedLines(page)) ?? 48, `${k} left nothing`).toBe(lines);
+      await expect(page.locator('.lp-pen').first()).toBeHidden();
+      await page.getByRole('button', { name: 'Centre the view' }).tap();
+      await expect(page.getByRole('button', { name: 'Centre the view' }), `${k} centred`).toBeHidden();
+    }
+  }
+});
+
+test('a pencil line that leaves the lamp stops at its edge', async ({ page, isMobile }) => {
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  await toStage(page, 'Draw');
+  await openPanel(page, 'Draw');
+  const repeat = page.getByRole('spinbutton', { name: 'Repeat around' });
+  await repeat.fill('1');
+  await repeat.press('Tab');
+  await page.getByRole('checkbox', { name: 'Mirror' }).uncheck();
+  if (isMobile) await closeSheet(page); else await page.keyboard.press('Escape');
+  await page.locator('.lp-tool[data-tool="pencil"]').click();
+  const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.5, out = Math.min(box.width / 2 - 4, box.height * 0.6);
+  // Out over the right edge, up, over the top to the left, and back on.
+  await page.mouse.move(x + 60, y);
+  await page.mouse.down();
+  for (const [a, b] of [[out, y], [out, box.y + 8], [-out, box.y + 8], [-out, y], [-60, y]]) await page.mouse.move(x + a, b, { steps: 12 });
+  await page.mouse.up();
+  r = await ready(page, r);
+  // Two short lines: what was off the lamp added nothing.
+  await expect.poll(() => savedLines(page)).toBeGreaterThan(48);
+  expect(await savedLines(page)).toBeLessThan(56);
+});

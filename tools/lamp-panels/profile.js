@@ -72,6 +72,13 @@ export function createProfileEditor({ label, pointLabel, hint, onChange }) {
     return [Math.round(Math.max(MIN_RADIUS, Math.min(1000, r))), Math.round(Math.max(lo, Math.min(hi, y)))];
   };
 
+  // A finger is wider than a point: a touch near one takes it.
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || e.target.closest('.lp-profile-dot')) return;
+    let best = -1, bd = 30;
+    [...dots.childNodes].forEach((c, i) => { const r = c.getBoundingClientRect(), d = Math.hypot(r.left + r.width / 2 - e.clientX, r.top + r.height / 2 - e.clientY); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) startDrag(e, best);
+  });
   function startDrag(e, i) {
     e.preventDefault();
     selected = i;
