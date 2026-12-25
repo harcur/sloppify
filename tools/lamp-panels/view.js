@@ -296,20 +296,7 @@ export function createView(canvas) {
     drawTop();
   }
 
-  // The magnifier: what's round a point, twice the size, copied right after
-  // the view is drawn (the WebGL picture is gone once the browser shows it).
-  let loupe = null, after = null, placed = false;
-  function drawLoupe() {
-    if (!loupe) return;
-    const { el, x, y } = loupe, c = el.getContext('2d'), s = el.clientWidth, n = Math.round(s * dpr);
-    if (el.width !== n) { el.width = n; el.height = n; }
-    const r = n / 4;
-    c.fillStyle = colors.bg;
-    c.fillRect(0, 0, n, n);
-    c.imageSmoothingEnabled = true;
-    for (const from of [glCanvas && !glCanvas.hidden && glCanvas.isConnected ? glCanvas : null, canvas]) if (from) c.drawImage(from, x * dpr - r, y * dpr - r, 2 * r, 2 * r, 0, 0, n, n);
-  }
-
+  let after = null, placed = false;
   // How far off the whole lamp shows, in height and in width (a phone is
   // narrower than the lamp is wide).
   function fit() {
@@ -321,21 +308,12 @@ export function createView(canvas) {
   }
 
   function drawRender() {
-    if (!gl) {
-      glCanvas = document.createElement('canvas');
-      glCanvas.className = 'lp-gl';
-      glCanvas.setAttribute('aria-hidden', 'true');
-      canvas.before(glCanvas);
-      gl = createRender(glCanvas);
-      if (!gl.ok) { glCanvas.remove(); return false; }
-    }
-    if (!gl.ok) { glCanvas.hidden = true; return false; }
-    glCanvas.hidden = false;
+    if (!glReady()) return false;
     B = basis();
     if (sceneOf !== mesh || sceneJig !== jig) { gl.setScene(buildScene(mesh, mesh.pieces, mesh.glass, jig)); sceneOf = mesh; sceneJig = jig; }
     const mid = [0, (shape.minY + shape.maxY) / 2, 0], [bx, by, bz] = project(mid), size = Math.max(shape.maxR, (shape.maxY - shape.minY) / 2);
-    gl.draw({ ...B, W, H, cx: CX() }, bz > 1 ? [(bx / W) * 2 - 1, 1 - (by / H) * 2, (2.2 * size * B.focal) / bz / H] : [0, 0, 0.0001]);
-    ctx.clearRect(0, 0, W, H);
+    gl.draw({ ...B, W, H, cx: CX(), ...depths() }, bz > 1 ? [(bx / W) * 2 - 1, 1 - (by / H) * 2, (2.2 * size * B.focal) / bz / H] : [0, 0, 0.0001]);
+    copyGl();
     // The selected piece's outline, over the render.
     const s = selected >= 0 && mesh.solids?.[selected];
     if (s) {
@@ -352,18 +330,26 @@ export function createView(canvas) {
 
   // The bare shape, smooth, with WebGL; the lines and the pieces (lightly
   // tinted) drawn over it. False where WebGL isn't there.
+  // WebGL draws off the page and its picture is copied into the view, under
+  // the lines and marks: as two canvases on the page, a phone may show them a
+  // frame apart, and they shook against each other as the lamp turned.
   function glReady() {
     if (!gl) {
       glCanvas = document.createElement('canvas');
-      glCanvas.className = 'lp-gl';
-      glCanvas.setAttribute('aria-hidden', 'true');
-      canvas.before(glCanvas);
       gl = createRender(glCanvas);
-      if (!gl.ok) { glCanvas.remove(); return false; }
     }
-    if (!gl.ok) { glCanvas.hidden = true; return false; }
-    glCanvas.hidden = false;
-    return true;
+    return gl.ok;
+  }
+  // (Right after it's drawn: the picture is gone by the next task.)
+  // The nearest and farthest the lamp (and holder) can be: tight, as some
+  // phones' depth is coarse, and lines flicker on the shade with a wide range.
+  function depths() {
+    const far = cam.dist + Math.hypot(...cam.pan), size = 1.5 * Math.hypot(shape.maxR, shape.maxY - shape.minY);
+    return { near: Math.max(10, cam.dist - Math.hypot(...cam.pan) - size), far: far + size };
+  }
+  function copyGl() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(glCanvas, 0, 0);
   }
   const rgbOf = (c) => {
     ctx.fillStyle = '#000';
@@ -381,10 +367,10 @@ export function createView(canvas) {
     const tintKey = colors.stamp;
     if (tintOf?.areas !== areas || tintOf.key !== tintKey) { gl.setTint(tintMap()); tintOf = { areas, key: tintKey }; }
     if (linesOf !== wires) { gl.setLines(wires || []); linesOf = wires; }
-    const cam3 = { ...B, W, H, cx: CX() };
+    const cam3 = { ...B, W, H, cx: CX(), ...depths() };
     gl.drawSurface(cam3, { bg: rgbOf(colors.bg), front: rgbOf(colors.glass), back: rgbOf(colors.back), light });
     gl.drawLines(cam3, rgbOf(colors.lead), 1.5 * dpr);
-    ctx.clearRect(0, 0, W, H);
+    copyGl();
     drawTop();
     return true;
   }
@@ -635,11 +621,21 @@ export function createView(canvas) {
         ctx.strokeStyle = colors.sel;
         ctx.lineWidth = 2 * dpr;
         ctx.stroke();
+        if (ov.touch) {
+          // A wide ring round it, to be seen past a finger.
+          ctx.beginPath();
+          ctx.arc(x, y, 32 * dpr, 0, TAU);
+          ctx.lineWidth = (ov.kind === 'free' ? 1 : 2.5) * dpr;
+          ctx.stroke();
+        }
         if (ov.text) {
           ctx.font = `${12 * dpr}px system-ui, sans-serif`;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          const tw = ctx.measureText(ov.text).width, left = x + 16 * dpr + tw + 6 * dpr > W ? x - 16 * dpr - tw : x + 16 * dpr, ty = Math.max(12 * dpr, y - 16 * dpr);
+          const tw = ctx.measureText(ov.text).width;
+          let left = x + 16 * dpr + tw + 6 * dpr > W ? x - 16 * dpr - tw : x + 16 * dpr, ty = Math.max(12 * dpr, y - 16 * dpr);
+          // (Clear of the finger: well above it, or below near the top.)
+          if (ov.touch) { left = Math.max(6 * dpr, Math.min(W - tw - 6 * dpr, x - tw / 2)); ty = y > 80 * dpr ? y - 58 * dpr : y + 58 * dpr; }
           ctx.fillStyle = colors.bg;
           ctx.fillRect(left - 4 * dpr, ty - 9 * dpr, tw + 8 * dpr, 18 * dpr);
           ctx.fillStyle = colors.sel;
@@ -702,7 +698,7 @@ export function createView(canvas) {
     }
   }
 
-  const redraw = () => { if (!frame) frame = requestAnimationFrame(() => { draw(); drawLoupe(); after?.(); }); };
+  const redraw = () => { if (!frame) frame = requestAnimationFrame(() => { draw(); after?.(); }); };
   new ResizeObserver(redraw).observe(canvas);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
   new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -719,7 +715,7 @@ export function createView(canvas) {
     },
     setMesh(m) { mesh = m; redraw(); },
     setBand(b) { band = b ? { ...b } : null; redraw(); },
-    setBare(on) { if (bare !== on) { bare = on; if (!on && !render && glCanvas) glCanvas.hidden = true; redraw(); } },
+    setBare(on) { if (bare !== on) { bare = on; redraw(); } },
     // Pieces shown as tints on the bare shape: [{pts, n, c, tint, hole, sel}].
     setAreas(list) { areas = list; redraw(); },
     setGhost(on) { if (ghost !== on) { ghost = on; redraw(); } },
@@ -729,7 +725,6 @@ export function createView(canvas) {
     // isn't there.
     setRender(on) {
       render = on;
-      if (!on && !bare && glCanvas) glCanvas.hidden = true;
       draw();
       return !on || !!gl?.ok;
     },
@@ -780,8 +775,6 @@ export function createView(canvas) {
     home() { cam.pan = [0, 0, 0]; placed = false; redraw(); },
     // Called after each drawing.
     onDraw(fn) { after = fn; },
-    // A canvas showing what's round x, y (CSS pixels in the view), or null.
-    setLoupe(l) { loupe = l; redraw(); },
     // Point on the shape under a client position (CSS pixels), or null.
     pickClient(clientX, clientY) {
       const r = canvas.getBoundingClientRect();
@@ -827,6 +820,12 @@ export function createView(canvas) {
         return best;
       }
       return null;
+    },
+    // As toClient, for many points at once.
+    projector() {
+      B = basis();
+      const r = canvas.getBoundingClientRect();
+      return (p) => { const [x, y] = project(p); return [r.left + x / dpr, r.top + y / dpr]; };
     },
     // A 3D point in client coordinates (CSS pixels).
     toClient(p) {

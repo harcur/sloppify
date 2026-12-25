@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pinchStart, pinchMove, loupeAt } from '../../tools/lamp-panels/touch.js';
+import { pinchStart, pinchMove } from '../../tools/lamp-panels/touch.js';
 
 const P = (x, y) => ({ x, y });
 
@@ -25,12 +25,4 @@ test('two fingers sliding together turn, and never zoom', () => {
   assert.equal(m.mode, 'turn');
   assert.equal(m.scale, 1);
   assert.equal(m.dx, 13);
-});
-
-test('the magnifier stays in the view and off the finger', () => {
-  for (const [x, y] of [[5, 5], [200, 20], [395, 300], [200, 590], [390, 10]]) {
-    const l = loupeAt(x, y, 400, 600, 136);
-    assert.ok(l.left >= 0 && l.left + 136 <= 400 && l.top >= 0 && l.top + 136 <= 600, `${x},${y}`);
-    assert.ok(!(x > l.left - 20 && x < l.left + 156 && y > l.top - 20 && y < l.top + 156), `${x},${y} covered`);
-  }
 });

@@ -299,7 +299,8 @@ export function createRender(canvas) {
     gl.uniform3fv(u.uF, cam.f);
     // Screen x = cx + (v·r) focal / z, y = H/2 − (v·u) focal / z, as clip space.
     gl.uniform4fv(u.uProj, [(2 * cam.focal) / cam.W, (2 * cam.cx) / cam.W - 1, (2 * cam.focal) / cam.H, 0]);
-    gl.uniform2fv(u.uDepth, [(FAR + NEAR) / (FAR - NEAR), (-2 * FAR * NEAR) / (FAR - NEAR)]);
+    const { near = NEAR, far = FAR } = cam;
+    gl.uniform2fv(u.uDepth, [(far + near) / (far - near), (-2 * far * near) / (far - near)]);
   };
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);

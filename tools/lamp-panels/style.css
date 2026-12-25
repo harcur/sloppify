@@ -42,9 +42,6 @@ body {
   touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .lp-canvas[data-tool="select"] { cursor: default; }
-/* The finished lamp, drawn with WebGL under the editing canvas. */
-.lp-gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
-.lp-gl[hidden] { display: none; }
 .lp-tool[hidden] { display: none; }
 /* The stages, on a phone a row under the state. */
 .lp-stages { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-bottom: 1px solid var(--line); }
@@ -99,10 +96,7 @@ body {
 .lp-keys-list dt { font-family: var(--mono); }
 .lp-keys-list dd { margin: 0; color: var(--muted); }
 
-/* Touch: the magnifier over the finger, and the button that centres the view. */
-.lp-loupe { position: absolute; z-index: 5; width: 136px; border: 1px solid var(--text); background: var(--surface); pointer-events: none; }
-.lp-loupe-view { display: block; width: 134px; height: 134px; }
-.lp-loupe-text { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; background: var(--surface); font-size: 13px; text-align: center; }
+/* Touch: the button that centres the view. */
 .lp-home { position: absolute; right: 8px; bottom: 8px; z-index: 2; width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 1px solid var(--text); background: var(--surface); color: var(--text); }
 /* The selected panel's toolbar, over the view. */
 .lp-ctx, .lp-pen {
