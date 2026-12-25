@@ -2975,7 +2975,8 @@ function cutAt(q) {
   const endSnap = Math.min(4, 5 * mmPerPx(a));
   const net = N.addLines(design.net, shape, [a, q].map((r) => ({ th: r.th, t: r.t })), { sym: settings.sym, snap: 1.5, endSnap, minArea: minArea() });
   view.setOverlays(cutOverlays());
-  if (N.faces(net, shape).length === N.faces(design.net, shape).length) { announce(T('cut.none')); return; }
+  // (Fewer: it ran along an edge, and the sliver took a piece with it.)
+  if (N.faces(net, shape).length <= N.faces(design.net, shape).length) { announce(T('cut.none')); return; }
   commit({ ...design, net });
   announce(T('cut.done'));
 }
