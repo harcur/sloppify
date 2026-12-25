@@ -1087,23 +1087,19 @@ const savedLines = (page) => page.evaluate(() => {
 });
 const tapTool = (page, k) => page.locator(`.lp-tool[data-tool="${k}"]`).tap();
 
-test('touch: the pen aims with a magnifier, and the point goes down on lifting', async ({ page, isMobile, browserName }) => {
+test('touch: the pen aims, and the point goes down on lifting', async ({ page, isMobile, browserName }) => {
   test.skip(!isMobile || browserName !== 'chromium', 'real touches need Chromium on a phone');
   await page.goto('./tools/lamp-panels/');
   const r = await ready(page);
   await toStage(page, 'Draw');
   await tapTool(page, 'draw');
   const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.55, f = await fingers(page), said = page.getByRole('status').first();
-  const loupe = page.locator('.lp-loupe');
   await f.down([x + 35, y + 30]);
-  await expect(loupe).toBeVisible();
   // Within a finger's reach of the axis in the middle, it snaps to it.
   await f.move([[x + 35, y + 30]], [[x - 26, y]]);
   await expect(canvas(page)).toHaveAttribute('data-snap', 'axis');
-  await expect(loupe).toContainText(/axis/i);
   await expect(page.locator('.lp-pen').first()).toBeHidden();
   await f.up();
-  await expect(loupe).toBeHidden();
   await expect(said).toHaveText('1 points');
   await f.drag([x + 60, y + 70], [x + 50, y + 40]);
   await expect(said).toHaveText('2 points');
@@ -1164,4 +1160,48 @@ test('a pencil line that leaves the lamp stops at its edge', async ({ page, isMo
   // Two short lines: what was off the lamp added nothing.
   await expect.poll(() => savedLines(page)).toBeGreaterThan(48);
   expect(await savedLines(page)).toBeLessThan(56);
+});
+
+test('touch: a node wins over the curve by it, and a line is picked anywhere along it', async ({ page, isMobile, browserName }) => {
+  test.skip(!isMobile || browserName !== 'chromium', 'real touches need Chromium on a phone');
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  await toStage(page, 'Draw');
+  await tapTool(page, 'draw');
+  const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.5, f = await fingers(page), info = page.locator('.lp-ctx-info');
+  const tap = async (a, b) => { await f.down([a, b]); await f.up(); };
+  await tap(x + 22, y + 90);
+  await tap(x + 60, y);
+  await tap(x + 60, y);
+  r = await ready(page, r);
+  await tapTool(page, 'select');
+  // Its middle, on the shade: selected, then bent.
+  await tap(x + 42, y + 45);
+  await expect(info).toHaveText(/^Line/);
+  await f.drag([x + 42, y + 45], [x + 62, y + 50]);
+  r = await ready(page, r);
+  await expect(info).toHaveText(/^Curve/);
+  // With the curve selected, a drag on its end moves the node.
+  await f.drag([x + 58, y + 3], [x + 70, y - 25]);
+  await ready(page, r);
+  await expect(info).toHaveText(/^Node/);
+});
+
+test('Export has no tools that change lines', async ({ page }) => {
+  await openFilled(page);
+  await toStage(page, 'Export');
+  await expect(page.locator('.lp-tool[data-tool]:visible')).toHaveCount(3);
+  await expect(canvas(page)).toHaveAttribute('data-tool', 'look');
+  await expect.poll(() => savedLines(page)).toBeGreaterThan(100);
+  const lines = await savedLines(page), box = await lampBox(page);
+  // A click highlights a piece; Delete and a drag leave the lines alone.
+  await page.mouse.click(box.x + box.mid, box.y + box.height / 2);
+  await expect(page.getByRole('status').first()).toHaveText(/^Piece/);
+  await page.keyboard.press('Delete');
+  await page.mouse.move(box.x + box.mid, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.mid + 60, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator('.lp-ctx')).toBeHidden();
+  expect(await savedLines(page)).toBe(lines);
 });

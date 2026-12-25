@@ -20,7 +20,7 @@ import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { netFromDesign } from './convert.js';
 import { buildJig, segmentsOf, partsOf, stl, JIG_DEFAULTS } from './jig.js';
-import { pinchStart, pinchMove, loupeAt } from './touch.js';
+import { pinchStart, pinchMove } from './touch.js';
 import { SNAPS, SNAP_DEFAULTS, cleanSnap, axesOf, axisCrossings, nearestOn } from './snap.js';
 import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints, tintFaces, HOLD, cleanHold } from './tint.js';
 import { toFile, fromFile, fileName } from './file.js';
@@ -41,7 +41,7 @@ const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
-const TOOLS = ['select', 'draw', 'pencil', 'svg', 'cut', 'stamp', 'fill', 'paint', 'hold', 'sculpt', 'erase'];
+const TOOLS = ['select', 'draw', 'pencil', 'svg', 'cut', 'stamp', 'fill', 'paint', 'hold', 'sculpt', 'erase', 'look'];
 // The stages of a design, left to right: shape the lamp, draw its lines on
 // it, make panels of them, then print. Each has only the tools for its job.
 const STAGES = ['sculpt', 'draw', 'panels', 'export'];
@@ -49,7 +49,8 @@ const STAGE_TOOLS = {
   sculpt: ['sculpt'],
   draw: ['select', 'draw', 'pencil', 'svg', 'erase'],
   panels: ['select', 'cut', 'stamp', 'fill', 'paint'],
-  export: ['select', 'paint', 'hold'],
+  // (Nothing that changes the lines: they're done by now.)
+  export: ['look', 'paint', 'hold'],
 };
 // Pieces painted for the holder.
 const HOLD_BLUE = '#2f6fe0';
@@ -325,6 +326,7 @@ const ICONS = {
   undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
   magnet: '<path d="M5 3h4v9a3 3 0 0 0 6 0V3h4v9a7 7 0 0 1-14 0z"/><path d="M5 7h4M15 7h4"/>',
   redo: '<path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/>',
+  look: '<path d="M4 12a8 3.5 0 1 0 8-3.5"/><path d="M15 5l-3 3.5 3 3.5"/>',
   home: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="2.5"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/>',
   out: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
@@ -366,7 +368,7 @@ const view = createView(canvas);
 view.setGhost(settings.ghost);
 const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
 const status = h('p', { class: 'lp-state', role: 'status' }, name);
-const TOOL_KEYS = { select: 'v', draw: 'd', pencil: 'w', svg: 'i', cut: 'k', stamp: 's', fill: 'f', paint: 'p', hold: 't', sculpt: 'b', erase: 'e' };
+const TOOL_KEYS = { select: 'v', draw: 'd', pencil: 'w', svg: 'i', cut: 'k', stamp: 's', fill: 'f', paint: 'p', hold: 't', sculpt: 'b', erase: 'e', look: 'v' };
 const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL_KEYS[k], {
   'data-tool': k, 'aria-pressed': String(settings.tool === k), onclick: () => toolClick(k),
 }));
@@ -465,6 +467,7 @@ const gapKindField = () => segField(T('gaps.kind'), GAP_KINDS.map((k) => [k, T(`
 const holdStartBtn = () => { const b = btn(T('hold.start'), holdStart); b.refresh = () => { b.hidden = !!design.hold?.length; }; return b; };
 const holdClearBtn = () => { const b = btn(T('hold.clear'), () => setHold([])); b.refresh = () => { b.hidden = !design.hold?.length; }; return b; };
 const toolOpts = {
+  look: h('div', {}, toolHelp('look')),
   select: h('div', {}, toolHelp('select')),
   cut: h('div', {}, toolHelp('cut'), magnetField()),
   pencil: h('div', {}, toolHelp('pencil'),
@@ -537,7 +540,7 @@ function setTool(k) {
   if (k !== 'draw') cancelDraw(true);
   if (k !== 'svg') { place = null; svgBar.hidden = true; }
   if (k !== 'cut') cutStart = null;
-  if (k !== 'select') select([], true);
+  if (k !== 'select') { sel = []; multiMode = false; ctxBar.hidden = true; }
   const marks = (settings.tool === 'hold') !== (k === 'hold');
   settings.tool = k;
   if (marks) showMesh();
@@ -976,14 +979,10 @@ const keysBtn = h('button', { type: 'button', class: 'btn lp-keys-btn', 'aria-ke
 const introEl = h('p', { class: 'lp-help lp-intro' }, T('intro'));
 const side = h('div', { class: 'lp-side' });
 const settingsEl = h('section', { class: 'lp-settings', 'aria-label': T('tabs') }, tablist, tabPanels);
-// Touch: a magnifier over the finger with what the point there snaps to, and
-// a button that puts the view back after pinching (Home, on a keyboard).
-const loupeCanvas = h('canvas', { class: 'lp-loupe-view' });
-const loupeText = h('span', { class: 'lp-loupe-text' });
-const loupeBox = h('div', { class: 'lp-loupe', 'aria-hidden': 'true', hidden: true }, loupeCanvas, loupeText);
+// Touch: a button that puts the view back after pinching (Home, on a keyboard).
 const homeBtn = h('button', { type: 'button', class: 'lp-home', 'aria-label': T('home'), title: T('home'), hidden: true, onclick: () => { view.home(); announce(T('viewCentred')); } }, ico('home'));
 view.onDraw(() => { homeBtn.hidden = !narrow.matches || !view.moved(); });
-const canvasWrap = h('div', { class: 'lp-canvas-wrap' }, canvas, ctxBar, penBar, svgBar, homeBtn, loupeBox);
+const canvasWrap = h('div', { class: 'lp-canvas-wrap' }, canvas, ctxBar, penBar, svgBar, homeBtn);
 const stage = h('section', { class: 'lp-stage', 'aria-label': T('view') }, canvasWrap, viewHelp);
 main.classList.add('lp-main');
 main.append(h('h1', { class: 'tool-title' }, name), status, h('div', { class: 'lp' }, side, stage), printArea);
@@ -1122,8 +1121,15 @@ const wireOf = (net, k) => {
   // (A straight line follows the shape too: a point every few mm of it.)
   const e = net.edges[k], n = e.c ? 0 : Math.max(6, Math.min(64, Math.ceil(dist(surf(net.nodes[e.a]), surf(net.nodes[e.b])) / 4)));
   const Q = N.curvePoints(net, shape, k, n);
-  return { pts: Q.map(surf), n: Q.map((q) => shape.frame(q.th, Math.min(1, Math.max(0, q.t))).n) };
+  return { pts: Q.map(surf), n: Q.map((q) => shape.frame(q.th, Math.min(1, Math.max(0, q.t))).n), q: Q, wire: true };
 };
+// (Kept with the lines: picking looks at every one of them.)
+const WIRES = new WeakMap();
+function wireAt(net, k) {
+  let c = WIRES.get(net);
+  if (c?.shape !== shape) WIRES.set(net, c = { shape, list: [] });
+  return (c.list[k] ??= wireOf(net, k));
+}
 function showBare() {
   const on = bareStage();
   view.setBare(on);
@@ -1135,7 +1141,7 @@ function showBare() {
     if (settings.stage !== 'panels') { view.setWires(null); view.setGlass(null); return; }
     if (gapsFor?.net !== net || gapsFor.shape !== shape) {
       const F = N.faces(net, shape), used = new Set(F.flatMap((f) => f.he.map((e) => e >> 1)));
-      gapsFor = { net, shape, list: net.edges.map((_, k) => k).filter((k) => !used.has(k)).map((k) => wireOf(net, k)), glass: (th, t) => N.faceAt(net, shape, { th: wrap(th), t }) >= 0 };
+      gapsFor = { net, shape, list: net.edges.map((_, k) => k).filter((k) => !used.has(k)).map((k) => wireAt(net, k)), used, glass: (th, t) => N.faceAt(net, shape, { th: wrap(th), t }) >= 0 };
     }
     view.setWires(gapsFor.list);
     view.setGlass(gapsFor.glass);
@@ -1143,7 +1149,7 @@ function showBare() {
   }
   view.setGlass(null);
   if (wiresFor?.net !== net || wiresFor.shape !== shape || wiresFor.tints !== design.tints) {
-    const list = net.edges.map((_, k) => wireOf(net, k));
+    const list = net.edges.map((_, k) => wireAt(net, k));
     const F = N.faces(net, shape), holes = new Set(N.holeFaces(net, shape)), tint = tintFaces(net, shape, design.tints);
     const areas = F.map((f, i) => ({ pts: f.pts, tint: tint.get(i) ?? null, hole: holes.has(i) }));
     wiresFor = { net, shape, tints: design.tints, list, areas };
@@ -1668,6 +1674,7 @@ function previewAt(hit) {
   if (!hit) return restOverlays();
   const tool = settings.tool, G = N.transforms(settings.sym);
   if (tool === 'svg') return svgOverlays();
+  if (tool === 'look') return restOverlays();
   if (tool === 'stamp') {
     const pts = stampOutline(snap(hit), null);
     return G.map((g, k) => ({ pts: pts.map((q) => surf(g.f(q))), dash: k > 0 }));
@@ -1731,7 +1738,18 @@ const circle = (th, t, r) => {
 let sel = [];
 let multiMode = false;
 const pos = (n) => ({ th: n.th, t: n.t });
-const edgeOf = (net, a, b) => net.edges.findIndex((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
+// The line between two nodes; of several (two curves with the same ends), the
+// one whose middle is nearest m.
+const midOf = (net, k) => N.curvePoints(net, shape, k, 2)[1];
+function edgeOf(net, a, b, m) {
+  let best = -1, bd = Infinity;
+  net.edges.forEach((e, k) => {
+    if (!((e.a === a && e.b === b) || (e.a === b && e.b === a))) return;
+    const q = m && midOf(net, k), d = q ? Math.hypot(N.wpi(q.th - m.th), q.t - m.t) : 0;
+    if (d < bd) { bd = d; best = k; }
+  });
+  return best;
+}
 const isCurve = (net, k) => !!net.edges[k]?.c;
 // The lines as worked out (curves as points, numbered after the nodes; see
 // N.flat), and where each of those points is on the shade.
@@ -1754,14 +1772,14 @@ function lineIdx(net, k) {
 const lineOfFlat = (net, fk) => { const F = flatOf(net); return F === net ? fk : F.src[fk]; };
 function refOf(net, kind, i) {
   if (kind === 'node') return { kind, q: pos(net.nodes[i]) };
-  if (kind === 'line') { const e = net.edges[i]; return { kind, a: pos(net.nodes[e.a]), b: pos(net.nodes[e.b]) }; }
+  if (kind === 'line') { const e = net.edges[i]; return { kind, a: pos(net.nodes[e.a]), b: pos(net.nodes[e.b]), m: midOf(net, i) }; }
   return { kind, q: N.insidePoint(net, shape, i) };
 }
 function find(net, r) {
   if (r.kind === 'node') return N.nodeAt(net, r.q, 1e-7);
   if (r.kind === 'line') {
     const a = N.nodeAt(net, r.a, 1e-7), b = N.nodeAt(net, r.b, 1e-7);
-    return a < 0 || b < 0 ? -1 : edgeOf(net, a, b);
+    return a < 0 || b < 0 ? -1 : edgeOf(net, a, b, r.m);
   }
   return N.faceAt(net, shape, r.q);
 }
@@ -1830,11 +1848,13 @@ const segDist2 = (x, y, a, b) => {
 // lines, then the piece (or hole) the point is in.
 function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: true }) {
   const net = design.net, Nn = normals();
+  const to = view.projector();
   let best = null, bd = touch ? 22 : 12;
   const S = net.nodes.map((_, i) => {
     if (bareRim(net, i)) return null;
     const p = nodePos(i);
-    return view.facing(p, Nn[i]) ? view.toClient(p) : null;
+    const s = to(p);
+    return Math.hypot(s[0] - x, s[1] - y) < bd && view.facing(p, Nn[i]) ? s : null;
   });
   if (want.nodes) S.forEach((s, i) => {
     if (!s) return;
@@ -1843,18 +1863,25 @@ function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: 
   });
   if (best) return best;
   bd = touch ? 14 : 7;
-  // Lines as worked out: a curve is picked anywhere along it. `seg` is the
-  // straight step of it under the pointer.
-  const F = flatOf(net), at = (i) => {
-    if (i < S.length && S[i]) return S[i];
-    const q = F.nodes[i], p = nodePos(i);
-    return view.facing(p, shape.frame(q.th, q.t).n) ? view.toClient(p) : null;
-  };
-  if (want.lines) F.edges.forEach((e, fk) => {
-    const A = at(e.a), B = at(e.b);
-    if (!A || !B) return;
-    const d = segDist2(x, y, A, B);
-    if (d < bd) { bd = d; best = { kind: 'line', i: lineOfFlat(net, fk), seg: [e.a, e.b] }; }
+  // A line anywhere along it, as it's seen; `path`, `j` and `f` say where.
+  // (Only the part under the pointer has to be in sight, not its ends.)
+  if (want.lines) net.edges.forEach((e, k) => {
+    if (want.rims === false && isRimLine(net, k)) return;
+    const P = pathOf(net, k);
+    let A = to(P.pts[0]);
+    for (let j = 0; j + 1 < P.pts.length; j++) {
+      const B = to(P.pts[j + 1]), d = segDist2(x, y, A, B);
+      if (d < bd) {
+        const ux = B[0] - A[0], uy = B[1] - A[1], f = Math.max(0, Math.min(1, ((x - A[0]) * ux + (y - A[1]) * uy) / (ux * ux + uy * uy || 1)));
+        const end = f < 0.5 ? j : j + 1, n = P.n;
+        if (view.facing(P.pts[end], n[end]) || view.facing(P.pts[2 * j + 1 - end], n[2 * j + 1 - end])) {
+          bd = d;
+          const C = lineIdx(net, k);
+          best = { kind: 'line', i: k, d, path: P, j, f, seg: C.length === P.pts.length ? [C[j], C[j + 1]] : [e.a, e.b] };
+        }
+      }
+      A = B;
+    }
   });
   if (best || !want.pieces) return best;
   const fi = pieceAt(x, y);
@@ -1863,17 +1890,21 @@ function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: 
 // What Select picks: in Draw only the drawing, nodes and lines, so a click
 // or a drag between lines never grabs a piece; the rims are the shape's.
 function pickSel(x, y, touch = false) {
-  const p = pickAt(x, y, touch);
-  if (!p || (p.kind === 'piece' && settings.stage === 'draw')) return null;
-  return p.kind === 'line' && settings.stage === 'draw' && isRimLine(design.net, p.i) ? null : p;
+  const draw = settings.stage === 'draw', want = { lines: true, pieces: !draw, rims: !draw };
+  const p = pickAt(x, y, touch, { ...want, nodes: true });
+  // A finger's reach round a node covers short lines: one well nearer wins.
+  if (touch && p?.kind === 'node' && p.d > 9) {
+    const l = pickAt(x, y, true, { ...want, pieces: false });
+    if (l && l.d < p.d - 5) return l;
+  }
+  return p;
 }
 // How far along line k (0 to 1, from its a end) a client position is.
 function alongAt(k, x, y) {
-  const idx = lineIdx(design.net, k), n = idx.length - 1;
+  const P = pathOf(design.net, k).pts.map(view.projector()), n = P.length - 1;
   let best = Infinity, u = 0.5;
   for (let j = 0; j < n; j++) {
-    const a = view.toClient(nodePos(idx[j])), b = view.toClient(nodePos(idx[j + 1]));
-    const ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy || 1;
+    const a = P[j], b = P[j + 1], ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy || 1;
     const f = Math.max(0, Math.min(1, ((x - a[0]) * ux + (y - a[1]) * uy) / l2));
     const d = Math.hypot(a[0] + ux * f - x, a[1] + uy * f - y);
     if (d < best) { best = d; u = (j + f) / n; }
@@ -1907,7 +1938,20 @@ function pieceCopies(net, fi) {
 }
 const pieceOutline = (net, fi) => N.faces(net, shape)[fi].v.map((v) => (net === design.net ? nodePos(v) : surf(flatNode(net, v))));
 // Line k as it shows, end to end.
-const linePts = (net, k) => lineIdx(net, k).map((i) => (net === design.net ? nodePos(i) : surf(flatNode(net, i))));
+const linePts = (net, k) => (net === design.net ? pathOf(net, k).pts : lineIdx(net, k).map((i) => surf(flatNode(net, i))));
+// Line k as it's seen: along the shade while drawing (and where it bounds no
+// glass), straight between its points where it's the edge of flat glass.
+// { pts, n (the shade's normals), q (where they are on it), wire }.
+function pathOf(net, k) {
+  if (bareStage() || (gapsFor?.net === net && !gapsFor.used.has(k))) return wireAt(net, k);
+  const Q = lineIdx(net, k).map((i) => flatNode(net, i));
+  return { pts: lineIdx(net, k).map(nodePos), q: Q, get n() { return Q.map((o) => shape.frame(o.th, o.t).n); } };
+}
+// The place a part f of the way along step j of a path (as seen on screen).
+function onPath(P, j, f) {
+  const a = P.q[j], b = P.q[j + 1], q = { th: wrap(a.th + N.wpi(b.th - a.th) * f), t: a.t + (b.t - a.t) * f };
+  return P.wire ? q : { ...q, p: add(mul(P.pts[j], 1 - f), mul(P.pts[j + 1], f)) };
+}
 
 // Every node as a small ring; selected ones filled.
 function nodeOverlays(active = new Set()) {
@@ -1923,6 +1967,7 @@ function holeOverlays() {
 // What the view shows for the tool with no pointer over the shade.
 function restOverlays() {
   if (settings.tool === 'select') return selectionOverlays();
+  if (settings.tool === 'look') return resolved().map((r) => ({ pts: pieceOutline(design.net, r.i) }));
   if (settings.tool === 'draw') return drawOverlays();
   if (settings.tool === 'cut') return cutOverlays();
   if (settings.tool === 'pencil') return axisOverlays();
@@ -1942,9 +1987,9 @@ function selectionOverlays() {
       // The handles of the curves that meet there.
       if (R.length === 1) out.push(...nodeHandleOverlays(net, r.i));
     } else if (r.kind === 'line') {
-      const e = net.edges[r.i], A = net.nodes[e.a], B = net.nodes[e.b];
+      const e = net.edges[r.i], A = net.nodes[e.a], B = net.nodes[e.b], mid = midOf(net, r.i);
       for (const g of G) {
-        const j = edgeOf(net, N.nodeAt(net, g.f(A)), N.nodeAt(net, g.f(B)));
+        const j = edgeOf(net, N.nodeAt(net, g.f(A)), N.nodeAt(net, g.f(B)), g.f(mid));
         if (j >= 0 && j !== r.i) out.push({ pts: linePts(net, j), open: true, dash: true });
       }
       out.push({ pts: linePts(net, r.i), open: true });
@@ -1983,8 +2028,8 @@ function handleAt(x, y, reach = 12) {
   if (R.length === 1 && R[0].kind === 'node') {
     const net = design.net, i = R[0].i, H = nodeHandleList(net, i);
     for (const h of H) {
-      const fr = N.curveFrame(net, shape, h.k), [hx, hy] = view.toClient(surf(fr.to(fr.C[h.end === 0 ? 1 : 2])));
-      if (Math.hypot(hx - x, hy - y) >= reach) continue;
+      const fr = N.curveFrame(net, shape, h.k), [hx, hy] = view.toClient(surf(fr.to(fr.C[h.end === 0 ? 1 : 2]))), d = Math.hypot(hx - x, hy - y);
+      if (d >= reach) continue;
       const all = N.nodeHandles(net, i);
       let pair = null;
       if (all.length === 2) {
@@ -1992,7 +2037,7 @@ function handleAt(x, y, reach = 12) {
         const a = [h.v[0] * Rn, h.v[1] * L], b = [o.v[0] * Rn, o.v[1] * L], la = Math.hypot(...a), lb = Math.hypot(...b);
         if (la > 1e-6 && lb > 1e-6 && (a[0] * b[0] + a[1] * b[1]) / (la * lb) < -0.996 && isCurve(net, o.k)) pair = { k: o.k, end: o.end, len: lb, node: i };
       }
-      return { k: h.k, end: h.end === 0 ? 1 : 2, pair };
+      return { k: h.k, end: h.end === 0 ? 1 : 2, pair, d };
     }
     return null;
   }
@@ -2002,7 +2047,8 @@ function handleAt(x, y, reach = 12) {
   const fr = N.curveFrame(net, shape, k);
   for (const end of [1, 2]) {
     const [hx, hy] = view.toClient(surf(fr.to(fr.C[end])));
-    if (Math.hypot(hx - x, hy - y) < 12) return { k, end };
+    const d = Math.hypot(hx - x, hy - y);
+    if (d < reach) return { k, end, d };
   }
   return null;
 }
@@ -2226,7 +2272,7 @@ function straightenSel() {
   if (!R.length) return;
   let next = net, f = 1;
   for (const r of R) {
-    const e = net.edges[r.i], k = edgeOf(next, N.nodeAt(next, net.nodes[e.a]), N.nodeAt(next, net.nodes[e.b]));
+    const e = net.edges[r.i], k = edgeOf(next, N.nodeAt(next, net.nodes[e.a]), N.nodeAt(next, net.nodes[e.b]), midOf(net, r.i));
     if (k < 0) continue;
     const res = N.setCurve(next, shape, k, null, settings.sym);
     next = res.net;
@@ -2415,15 +2461,16 @@ function snapPoint(x, y, on, axes, reach) {
   };
   const along = (ia, ib, f, more) => {
     const A = flatNode(net, ia), B = flatNode(net, ib), q = { th: wrap(A.th + N.wpi(B.th - A.th) * f), t: A.t + (B.t - A.t) * f };
-    const p = add(mul(nodePos(ia), 1 - f), mul(nodePos(ib), f));
+    const p = bareStage() ? surf(q) : add(mul(nodePos(ia), 1 - f), mul(nodePos(ib), f));
     offer(p, shape.frame(q.th, q.t).n, () => ({ ...q, p, seg: [ia, ib], ...more }));
   };
   if (on.mids) net.edges.forEach((e, k) => {
     if (isRimLine(net, k)) return;
-    const idx = e.c ? lineIdx(net, k) : [e.a, e.b], P = idx.map(nodePos), L = P.slice(1).map((p, i) => dist(P[i], p));
-    let left = L.reduce((a, b) => a + b, 0) / 2, i = 0;
+    const P = pathOf(net, k), L = P.pts.slice(1).map((p, i) => dist(P.pts[i], p)), C = lineIdx(net, k);
+    let left = L.reduce((s, l) => s + l, 0) / 2, i = 0;
     while (i < L.length - 1 && left > L[i]) left -= L[i++];
-    along(idx[i], idx[i + 1], L[i] > 0 ? left / L[i] : 0.5, { snap: 'mid', edge: k });
+    const q = onPath(P, i, L[i] > 0 ? left / L[i] : 0.5);
+    offer(q.p || surf(q), shape.frame(q.th, q.t).n, () => ({ ...q, seg: C.length === P.pts.length ? [C[i], C[i + 1]] : [e.a, e.b], snap: 'mid', edge: k }));
   });
   if (on.axisPoints) {
     for (const { th } of axes) for (const t of [0, 1]) offer(surf({ th, t }), shape.frame(th, t).n, () => ({ th, t, snap: 'axisPoint', what: t ? 'axisBottom' : 'axisTop', axis: true }));
@@ -2455,17 +2502,10 @@ function drawSnap(x, y, free = false, touch = false) {
   const refs = !on.align ? [] : (settings.tool === 'cut' ? [cutStart] : settings.tool === 'draw' ? [drawPts[drawPts.length - 1], drawPts[0]] : []).filter(Boolean);
   let axis = null;
   if (on.axes) for (const a of axes) { const q = nearestOn(a.line, x, y); if (q && q.d < (axis?.d ?? (touch ? 16 : 9))) axis = { ...q, th: a.th, pts: a.pts }; }
-  let line = null;
-  if (pick?.kind === 'line') {
-    // (On a curve, the straight step of it under the pointer.)
-    const [ia, ib] = pick.seg, pa = nodePos(ia), pb = nodePos(ib);
-    line = { ia, ib, pa, pb, ...nearestOn([view.toClient(pa), view.toClient(pb)], x, y) };
-  }
   // (Cut wants lines: a cut from the middle of a piece splits nothing.)
-  if (line && !(axis && axis.d < line.d && settings.tool !== 'cut')) {
-    const { ia, ib, pa, pb } = line, f = alongSeen(pa, pb, line.f);
-    const NA = flatNode(net, ia), NB = flatNode(net, ib);
-    return { th: wrap(NA.th + N.wpi(NB.th - NA.th) * f), t: NA.t + (NB.t - NA.t) * f, p: add(mul(pa, 1 - f), mul(pb, f)), snap: 'line', edge: pick.i, seg: pick.seg };
+  if (pick?.kind === 'line' && !(axis && axis.d < pick.d && settings.tool !== 'cut')) {
+    const { path: P, j, f } = pick;
+    return { ...onPath(P, j, alongSeen(P.pts[j], P.pts[j + 1], f)), snap: 'line', edge: pick.i, seg: pick.seg };
   }
   if (axis) {
     const { th, k, pts } = axis, t = (k + alongSeen(pts[k], pts[k + 1], axis.f)) / AXIS_STEPS;
@@ -2517,7 +2557,8 @@ function snapGuides(q) {
 function snapMark(q) {
   const what = q?.what || q?.snap || '';
   canvas.dataset.snap = what;
-  return q ? [{ snap: seen(q), kind: q.snap || 'free', text: what ? T(`snapped.${what}`) : '' }] : [];
+  const text = touch?.text || (what ? T(`snapped.${what}`) : '');
+  return q ? [{ snap: seen(q), kind: q.snap || 'free', text, touch: !!touch }] : [];
 }
 // Directions a pen node's handles can snap to, as handle vectors (see
 // tangentToShape): along the lines at the node or on the line it's on
@@ -3136,8 +3177,18 @@ function showPiece(p) {
 function pieceOfFace(fi) {
   const F = result?.faces[fi];
   if (!F || result.net !== design.net) return;
-  if (settings.tool !== 'select') setTool('select');
-  select([refOf(design.net, 'piece', F.nf)]);
+  // In Export it's only shown, not picked for editing.
+  if (settings.stage === 'export') lookAt(F.nf);
+  else {
+    if (settings.tool !== 'select') setTool('select');
+    select([refOf(design.net, 'piece', F.nf)]);
+  }
+}
+function lookAt(i) {
+  if (settings.tool !== 'look') setTool('look');
+  sel = i >= 0 ? [refOf(design.net, 'piece', i)] : [];
+  view.setOverlays(restOverlays());
+  announce(selText());
 }
 
 const pointers = new Map();
@@ -3171,28 +3222,11 @@ function endBand() {
 // Touch. One finger uses the tool, two only ever move the view, and nothing
 // is done until it's clear which: a tool acts when the finger lifts (a tap)
 // or has moved, so the first finger of a pinch leaves nothing behind. Where
-// the exact place matters (Pen, Cut), the finger aims: a magnifier over it
-// shows what the point snaps to, and it goes down on lifting.
-const TAP = 8; // how far a finger may stray and still be a tap (px)
-const LOUPE_TOOLS = new Set(['draw', 'pencil', 'cut', 'erase']);
+// the exact place matters (Pen, Cut), the finger aims: a ring round it and a
+// label above it show what the point snaps to, and it goes down on lifting.
+const TAP = 10; // how far a finger may stray and still be a tap (px)
 let touch = null, lastDown = 'mouse', lastTap = null;
-function showLoupe(x, y, text = '') {
-  const r = canvasWrap.getBoundingClientRect(), c = canvas.getBoundingClientRect();
-  loupeBox.hidden = false;
-  loupeText.textContent = text;
-  loupeText.hidden = !text;
-  const p = loupeAt(x - r.left, y - r.top, r.width, r.height, loupeBox.offsetWidth);
-  loupeBox.style.left = `${p.left}px`;
-  loupeBox.style.top = `${p.top}px`;
-  view.setLoupe({ el: loupeCanvas, x: x - c.left, y: y - c.top });
-}
-function hideLoupe() {
-  if (loupeBox.hidden) return;
-  loupeBox.hidden = true;
-  view.setLoupe(null);
-}
-// The selected thing under a finger, if any: only that is dragged, so a
-// finger anywhere else turns the lamp.
+// The selected thing under a finger, if any.
 function selectedAt(x, y) {
   const R = resolved(), net = design.net;
   const node = R.filter((r) => r.kind === 'node').map((r) => { const c = view.toClient(nodePos(r.i)); return { r, d: Math.hypot(c[0] - x, c[1] - y) }; }).sort((a, b) => a.d - b.d)[0];
@@ -3205,6 +3239,7 @@ function selectedAt(x, y) {
 }
 function touchDown(e) {
   const x = e.clientX, y = e.clientY, tool = settings.tool, turn = () => { orbit = { x, y, moved: 0 }; };
+  if (tool === 'look') { orbit = { x, y, moved: 0, look: true }; return; }
   if (tool === 'select') { touch = { kind: 'select', x, y }; return; }
   if (tool === 'draw') {
     // A drag from the last point pulls out its handles; a tap on it
@@ -3235,7 +3270,6 @@ function aim(x, y) {
   touch.at = at;
   touch.text = text;
   if (settings.tool === 'cut') { cutHover = at; view.setOverlays(cutOverlays()); } else { drawHover = at; drawOverlay(); }
-  showLoupe(x, y, text);
 }
 // The finger moved: true while it's still settling (or aiming).
 function touchMove(e) {
@@ -3244,7 +3278,13 @@ function touchMove(e) {
   const { kind, hit, x, y } = touch, from = { clientX: x, clientY: y };
   touch = null;
   if (kind === 'stroke') { startStroke(hit); return false; }
-  const hd = handleAt(x, y, 24), R = selectedAt(x, y);
+  // A node first, selected or not (in Panels, with nodes everywhere, once
+  // something is selected): the handles and curves by it only when the finger
+  // is clearly on them. They show once a node or curve is selected, so a
+  // first touch never takes them.
+  const node = !multiMode && (settings.stage === 'draw' || sel.length) ? pickAt(x, y, true, { nodes: true }) : null;
+  const hd = multiMode ? null : handleAt(x, y, 24), R = selectedAt(x, y);
+  if (node && !(hd && hd.d < node.d - 12) && startDrag(from, node)) return false;
   if (hd && startHandleDrag(from, hd)) return false;
   // Adding to the selection: a drag draws a box round nodes.
   if (multiMode) band = { x0: x, y0: y, x1: x, y1: y, add: true };
@@ -3268,7 +3308,7 @@ function touchUp() {
   // Select: a second tap on the same spot adds a node to a line.
   const again = lastTap && performance.now() - lastTap.at < 350 && Math.hypot(x - lastTap.x, y - lastTap.y) < 24;
   lastTap = again ? null : { x, y, at: performance.now() };
-  if (again && settings.stage !== 'export' && !multiMode) { addNodeAt(x, y); return; }
+  if (again && !multiMode) { addNodeAt(x, y); return; }
   const pick = pickSel(x, y, true);
   if (pick && multiMode) toggle(pick);
   else if (pick) select([refOf(design.net, pick.kind, pick.i)]);
@@ -3278,7 +3318,6 @@ function touchUp() {
 // browser took the touch).
 function dropTouch() {
   touch = null;
-  hideLoupe();
   cancelStroke();
   cancelDrag();
   if (svgDrag && place) { Object.assign(place, svgDrag.start); svgDrag = null; svgChanged(); refreshFields(); }
@@ -3321,8 +3360,9 @@ canvas.addEventListener('pointerdown', (e) => {
   const tool = settings.tool;
   if (tool === 'select') {
     // A handle of the selected curve first: it sits off the lines.
-    const hd = handleAt(e.clientX, e.clientY);
-    if (hd && startHandleDrag(e, hd)) return;
+    // (Unless a node is nearer.)
+    const hd = handleAt(e.clientX, e.clientY), nd = hd && pickAt(e.clientX, e.clientY, false, { nodes: true });
+    if (hd && !(nd && nd.d <= hd.d) && startHandleDrag(e, hd)) return;
     const pick = pickSel(e.clientX, e.clientY);
     const add = e.ctrlKey || e.metaKey || e.shiftKey || multiMode;
     // Off everything with a mouse, or with Shift: a box selects the nodes
@@ -3343,6 +3383,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (tool === 'pencil') { pencilDown(e); return; }
   if (tool === 'svg') { if (!svgDown(e)) orbit = { x: e.clientX, y: e.clientY, moved: 0 }; return; }
   if (tool === 'cut') { cutAt(drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey)); return; }
+  if (tool === 'look') { orbit = { x: e.clientX, y: e.clientY, moved: 0, look: true }; return; }
   if (tool === 'fill') {
     orbit = { x: e.clientX, y: e.clientY, moved: 0, tap: hit };
     return;
@@ -3364,7 +3405,6 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
   if (touch && touchMove(e)) return;
-  if (e.pointerType === 'touch' && (pen || drag || scribble || (stroke && LOUPE_TOOLS.has(settings.tool)))) showLoupe(e.clientX, e.clientY, scribble ? endText(e) : '');
   if (orbit) {
     if (orbit.pan) view.pan(e.clientX - orbit.x, e.clientY - orbit.y);
     else view.orbit((e.clientX - orbit.x) * 0.008, (e.clientY - orbit.y) * 0.008);
@@ -3393,14 +3433,9 @@ canvas.addEventListener('pointermove', (e) => {
     } else if (settings.tool === 'draw') {
       drawHover = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
       drawOverlay();
-    } else if (settings.tool !== 'select') view.setOverlays(previewAt(hit));
+    } else if (settings.tool !== 'select' && settings.tool !== 'look') view.setOverlays(previewAt(hit));
   }
 });
-// What a pencil line let go here would end on.
-function endText(e) {
-  const at = drawSnap(e.clientX, e.clientY, false, true);
-  return at?.snap ? T(`snapped.${at.what || at.snap}`) : '';
-}
 const pointerEnd = (e) => {
   if (!pointers.delete(e.pointerId)) return;
   if (orbit?.pinch || orbit?.done) {
@@ -3411,7 +3446,6 @@ const pointerEnd = (e) => {
     else { const [a, b] = [...pointers.values()]; orbit = { pinch: { ...pinchStart(a, b), mode: orbit.pinch.mode } }; }
     return;
   }
-  hideLoupe();
   if (touch) touchUp();
   if (stroke) endStroke();
   if (pen) penUp();
@@ -3424,6 +3458,7 @@ const pointerEnd = (e) => {
     if (!moved) announce(selText());
   }
   if (orbit && !orbit.pinch && orbit.moved < 4 && orbit.tap && settings.tool === 'fill') fillAt(orbit.tap);
+  if (orbit?.look && !orbit.pinch && orbit.moved < TAP) lookAt(pieceAt(orbit.x, orbit.y));
   if (!pointers.size) orbit = null;
 };
 canvas.addEventListener('pointerup', pointerEnd);
@@ -3436,7 +3471,7 @@ canvas.addEventListener('dblclick', (e) => {
   // (Two quick taps some way apart count as one of these: touch has its own.)
   if (lastDown === 'touch') return;
   if (settings.tool === 'draw') finishDraw();
-  else if (settings.tool === 'select' && settings.stage !== 'export') addNodeAt(e.clientX, e.clientY);
+  else if (settings.tool === 'select') addNodeAt(e.clientX, e.clientY);
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 // The browser makes no gesture of its own out of a touch here: after a quick
@@ -3465,6 +3500,7 @@ function useAtCentre(key, add = false) {
     else select(pick ? [refOf(design.net, pick.kind, pick.i)] : []);
     return;
   }
+  if (settings.tool === 'look') { lookAt(pieceAt(cx, cy)); return; }
   if (settings.tool === 'cut') { cutAt(drawSnap(cx, cy)); return; }
   if (settings.tool === 'draw') {
     if (key === 'Enter' && drawPts.length >= 2) finishDraw();
@@ -3484,7 +3520,8 @@ const sizeKey = (k, v, lo, hi, step) => Math.min(hi, Math.max(lo, v + (k === ']'
 
 // A tool's key picks it, moving to its stage if this one doesn't have it.
 function keyTool(e, k) {
-  const tool = TOOLS.find((n) => TOOL_KEYS[n] === k);
+  // (V is Select, or Turn in Export.)
+  const keys = TOOLS.filter((n) => TOOL_KEYS[n] === k), tool = keys.find((n) => STAGE_TOOLS[settings.stage].includes(n)) || keys[0];
   if (!tool || e.shiftKey) return false;
   e.preventDefault();
   if (!STAGE_TOOLS[settings.stage].includes(tool)) setStage(STAGES.find((st) => STAGE_TOOLS[st].includes(tool)));

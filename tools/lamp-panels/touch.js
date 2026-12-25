@@ -36,10 +36,3 @@ export function pinchMove(p, a, b) {
   Object.assign(p, m);
   return out;
 }
-
-/** Where a magnifier of a size goes for a finger at x, y in a view w by h: above it, or beside it near the top. */
-export function loupeAt(x, y, w, h, size, gap = 44) {
-  const clamp = (v, hi) => Math.max(4, Math.min(hi - size - 4, v));
-  if (y - gap - size >= 4) return { left: clamp(x - size / 2, w), top: y - gap - size };
-  return { left: clamp(x > w / 2 ? x - gap - size : x + gap, w), top: clamp(y - size / 2, h) };
-}
