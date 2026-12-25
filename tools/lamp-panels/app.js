@@ -20,6 +20,7 @@ import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { netFromDesign } from './convert.js';
 import { buildJig, segmentsOf, partsOf, stl, JIG_DEFAULTS } from './jig.js';
+import { pinchStart, pinchMove, loupeAt } from './touch.js';
 import { SNAPS, SNAP_DEFAULTS, cleanSnap, axesOf, axisCrossings, nearestOn } from './snap.js';
 import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints, tintFaces, HOLD, cleanHold } from './tint.js';
 import { toFile, fromFile, fileName } from './file.js';
@@ -324,6 +325,7 @@ const ICONS = {
   undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
   magnet: '<path d="M5 3h4v9a3 3 0 0 0 6 0V3h4v9a7 7 0 0 1-14 0z"/><path d="M5 7h4M15 7h4"/>',
   redo: '<path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/>',
+  home: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="2.5"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/>',
   out: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
   in: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
@@ -974,7 +976,14 @@ const keysBtn = h('button', { type: 'button', class: 'btn lp-keys-btn', 'aria-ke
 const introEl = h('p', { class: 'lp-help lp-intro' }, T('intro'));
 const side = h('div', { class: 'lp-side' });
 const settingsEl = h('section', { class: 'lp-settings', 'aria-label': T('tabs') }, tablist, tabPanels);
-const canvasWrap = h('div', { class: 'lp-canvas-wrap' }, canvas, ctxBar, penBar, svgBar);
+// Touch: a magnifier over the finger with what the point there snaps to, and
+// a button that puts the view back after pinching (Home, on a keyboard).
+const loupeCanvas = h('canvas', { class: 'lp-loupe-view' });
+const loupeText = h('span', { class: 'lp-loupe-text' });
+const loupeBox = h('div', { class: 'lp-loupe', 'aria-hidden': 'true', hidden: true }, loupeCanvas, loupeText);
+const homeBtn = h('button', { type: 'button', class: 'lp-home', 'aria-label': T('home'), title: T('home'), hidden: true, onclick: () => { view.home(); announce(T('viewCentred')); } }, ico('home'));
+view.onDraw(() => { homeBtn.hidden = !narrow.matches || !view.moved(); });
+const canvasWrap = h('div', { class: 'lp-canvas-wrap' }, canvas, ctxBar, penBar, svgBar, homeBtn, loupeBox);
 const stage = h('section', { class: 'lp-stage', 'aria-label': T('view') }, canvasWrap, viewHelp);
 main.classList.add('lp-main');
 main.append(h('h1', { class: 'tool-title' }, name), status, h('div', { class: 'lp' }, side, stage), printArea);
@@ -1599,7 +1608,8 @@ function extendStroke(hit) {
   const P = shape.point(last.th, last.t), Q = shape.point(hit.th, hit.t), d = dist(P, Q);
   const spacing = settings.tool === 'stamp' ? stampSpacing() : settings.tool === 'sculpt' ? settings.sculpt.radius * DAB : settings.tool === 'paint' || settings.tool === 'hold' ? 5 : eraseRadius() * 0.5;
   if (d < spacing) return;
-  const f = spacing / d;
+  // (Off the shade and back on elsewhere: it goes on from there, not across.)
+  const f = jumps(last, hit) ? 1 : spacing / d;
   let next = { th: wrap(last.th + N.wpi(hit.th - last.th) * f), t: last.t + (hit.t - last.t) * f };
   if (settings.tool === 'stamp') next = snap(next);
   stroke.pts.push(next);
@@ -1615,7 +1625,7 @@ function extendStroke(hit) {
   if (settings.tool === 'sculpt') setShape();
   else if (settings.tool === 'hold') showMesh();
   else requestCompute();
-  if (d - spacing >= spacing) extendStroke(hit);
+  if (f < 1 && d - spacing >= spacing) extendStroke(hit);
 }
 function endStroke() {
   const { base, pts } = stroke;
@@ -1829,7 +1839,7 @@ function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: 
   if (want.nodes) S.forEach((s, i) => {
     if (!s) return;
     const d = Math.hypot(s[0] - x, s[1] - y);
-    if (d < bd) { bd = d; best = { kind: 'node', i }; }
+    if (d < bd) { bd = d; best = { kind: 'node', i, d }; }
   });
   if (best) return best;
   bd = touch ? 14 : 7;
@@ -1968,13 +1978,13 @@ function nodeHandleOverlays(net, i) {
 // The handle of the selected curve (or of a curve at the selected node)
 // under a client position, if any. At a smooth node, its other handle
 // (in line with this one) comes along to stay in line.
-function handleAt(x, y) {
+function handleAt(x, y, reach = 12) {
   const R = resolved();
   if (R.length === 1 && R[0].kind === 'node') {
     const net = design.net, i = R[0].i, H = nodeHandleList(net, i);
     for (const h of H) {
       const fr = N.curveFrame(net, shape, h.k), [hx, hy] = view.toClient(surf(fr.to(fr.C[h.end === 0 ? 1 : 2])));
-      if (Math.hypot(hx - x, hy - y) >= 12) continue;
+      if (Math.hypot(hx - x, hy - y) >= reach) continue;
       const all = N.nodeHandles(net, i);
       let pair = null;
       if (all.length === 2) {
@@ -2396,12 +2406,12 @@ const stepped = (path) => path.flatMap((q, k) => {
 // The points to snap to besides nodes, nearest first on screen: the middles
 // of lines, and on the axes their top, their bottom and where they cross a
 // line.
-function snapPoint(x, y, on, axes) {
+function snapPoint(x, y, on, axes, reach) {
   const net = design.net, F = flatOf(net);
-  let best = null, bd = 10;
+  let best = null, bd = reach;
   const offer = (p, n, make) => {
     const c = view.toClient(p), d = Math.hypot(c[0] - x, c[1] - y);
-    if (d < bd && view.facing(p, n)) { bd = d; best = make(); }
+    if (d < bd && view.facing(p, n)) { bd = d; best = { ...make(), d }; }
   };
   const along = (ia, ib, f, more) => {
     const A = flatNode(net, ia), B = flatNode(net, ib), q = { th: wrap(A.th + N.wpi(B.th - A.th) * f), t: A.t + (B.t - A.t) * f };
@@ -2431,18 +2441,20 @@ function snapPoint(x, y, on, axes) {
 // last point. With the magnet off, or Ctrl held, just where the pointer is.
 // Either way a point just off the lamp lands on its edge or rim.
 // The point keeps where it shows (`p`) and what it snapped to (`snap`).
-function drawSnap(x, y, free = false) {
+// A finger reaches further than a mouse pointer.
+function drawSnap(x, y, free = false, touch = false) {
   const net = design.net, magnet = settings.magnet && !free;
   if (!magnet) return view.pickNear(x, y);
-  const on = settings.snap, pick = pickAt(x, y, false, on);
-  if (pick?.kind === 'node') return { ...pos(net.nodes[pick.i]), p: nodePos(pick.i), snap: 'node', node: pick.i };
+  const on = settings.snap, pick = pickAt(x, y, touch, on);
   const axes = on.axes || on.axisPoints ? axisLines() : [];
-  const point = snapPoint(x, y, on, axes);
+  const point = snapPoint(x, y, on, axes, touch ? 20 : 10);
+  // (A node wins, unless another point is clearly nearer.)
+  if (pick?.kind === 'node' && !(point && point.d < pick.d - 3)) return { ...pos(net.nodes[pick.i]), p: nodePos(pick.i), snap: 'node', node: pick.i };
   if (point) return point;
   // In line with the last point (or the first, to close a shape square).
   const refs = !on.align ? [] : (settings.tool === 'cut' ? [cutStart] : settings.tool === 'draw' ? [drawPts[drawPts.length - 1], drawPts[0]] : []).filter(Boolean);
   let axis = null;
-  if (on.axes) for (const a of axes) { const q = nearestOn(a.line, x, y); if (q && q.d < (axis?.d ?? 9)) axis = { ...q, th: a.th, pts: a.pts }; }
+  if (on.axes) for (const a of axes) { const q = nearestOn(a.line, x, y); if (q && q.d < (axis?.d ?? (touch ? 16 : 9))) axis = { ...q, th: a.th, pts: a.pts }; }
   let line = null;
   if (pick?.kind === 'line') {
     // (On a curve, the straight step of it under the pointer.)
@@ -2541,10 +2553,10 @@ function snapHandle(h, dirs) {
 }
 // A mirror line (when a point snapped to one), faint, so the snap shows.
 const mirrorOverlay = (q) => ({ pts: Array.from({ length: 25 }, (_, k) => surf({ th: q.th, t: k / 24 })), open: true, dash: true });
-const nearFirst = (q) => {
+const nearFirst = (q, reach = 14) => {
   if (drawPts.length < 2) return false;
   const [x0, y0] = view.toClient(surf(drawPts[0])), [x1, y1] = view.toClient(surf(q));
-  return Math.hypot(x1 - x0, y1 - y0) < 14;
+  return Math.hypot(x1 - x0, y1 - y0) < reach;
 };
 // Closing needs a piece with some area: three nodes, or two with a bend.
 const canClose = () => drawPts.length >= 3 || (drawPts.length === 2 && drawPts.some((q) => q.h));
@@ -2577,7 +2589,7 @@ function penDown(e) {
   pen = { x: e.clientX, y: e.clientY, moved: false };
 }
 function penMove(e) {
-  if (Math.hypot(e.clientX - pen.x, e.clientY - pen.y) < 4 && !pen.moved) return;
+  if (Math.hypot(e.clientX - pen.x, e.clientY - pen.y) < (pen.touch ? 8 : 4) && !pen.moved) return;
   pen.moved = true;
   const q = pen.closing ? drawPts[0] : drawPts[drawPts.length - 1];
   const to = view.pickNear(e.clientX, e.clientY, 400);
@@ -2601,6 +2613,7 @@ function penUp() {
   const p = pen;
   pen = null;
   if (p.closing) { if (canClose()) finishDraw(true); return; }
+  if (p.touch && !p.moved) { if (drawPts.length >= 2) finishDraw(); return; }
   if (p.moved) announce(T('draw.smooth'));
   drawOverlay();
 }
@@ -2621,19 +2634,11 @@ function finishDraw(closed = false) {
   drawHover = null;
   pen = null;
   drawOverlay();
-  addDrawn(pts, closed);
+  addDrawn([pts], closed);
 }
-// A drawn line (points, those along curves marked cv) into the design.
-function addDrawn(pts, closed) {
-  const sym = settings.sym;
-  const endSnap = Math.min(4, 5 * mmPerPx(pts[0]));
-  // Drawing adds lines and leaves the ones there alone. Only an outline
-  // across a mirror line is cut to its share, to meet its own mirror image.
-  const step = Math.PI / Math.max(1, sym.n), sides = new Set(pts.map((q) => { const f = q.th / step; return Math.abs(f - Math.round(f)) < 1e-4 ? null : Math.floor(f); }));
-  sides.delete(null);
-  const over = closed && sym.mirror && sides.size > 1;
-  const net = N.mendMirrorSlivers(over ? N.stampOutline(design.net, shape, ccw(pts), { sym, snap: 1.5 })
-    : N.addLines(design.net, shape, pts, { sym, snap: 1.5, endSnap, closed }), shape, sym);
+// Drawn lines (points, those along curves marked cv) into the design.
+function addDrawn(lines, closed) {
+  const net = lines.reduce((n, pts) => withDrawn(n, pts, closed), design.net);
   if (net.edges.length === design.net.edges.length && N.faces(net, shape).length === N.faces(design.net, shape).length) {
     announce(T('draw.loose'));
     return false;
@@ -2642,54 +2647,94 @@ function addDrawn(pts, closed) {
   announce(T(closed ? 'draw.closed' : 'draw.done'));
   return true;
 }
+function withDrawn(net, pts, closed) {
+  const sym = settings.sym;
+  const endSnap = Math.min(4, 5 * mmPerPx(pts[0]));
+  // Drawing adds lines and leaves the ones there alone. Only an outline
+  // across a mirror line is cut to its share, to meet its own mirror image.
+  const step = Math.PI / Math.max(1, sym.n), sides = new Set(pts.map((q) => { const f = q.th / step; return Math.abs(f - Math.round(f)) < 1e-4 ? null : Math.floor(f); }));
+  sides.delete(null);
+  const over = closed && sym.mirror && sides.size > 1;
+  return N.mendMirrorSlivers(over ? N.stampOutline(net, shape, ccw(pts), { sym, snap: 1.5 })
+    : N.addLines(net, shape, pts, { sym, snap: 1.5, endSnap, closed }), shape, sym);
+}
 
 // Pencil: a line drawn by hand, as it's dragged; let go, it's smoothed and
 // fitted with as few curves as follow it (within about a millimetre, more
 // with Smoothing up), joined smoothly at nodes, as a pen line would be.
 let scribble = null;
 function pencilDown(e) {
-  const at = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
+  const at = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey, e.pointerType === 'touch');
   if (!at) { orbit = { x: e.clientX, y: e.clientY, moved: 0 }; return; }
-  scribble = { pts: [{ th: at.th, t: at.t }], start: at, x: e.clientX, y: e.clientY };
+  scribble = { runs: [[{ th: at.th, t: at.t }]], off: false, start: at, x: e.clientX, y: e.clientY };
   pencilOverlay();
 }
 function pencilMove(e) {
-  const hit = view.pickNear(e.clientX, e.clientY, 400);
-  if (!hit) return;
-  const last = scribble.pts[scribble.pts.length - 1];
-  const [x0, y0] = view.toClient(surf(last));
-  if (Math.hypot(e.clientX - x0, e.clientY - y0) < 3) return;
-  scribble.pts.push({ th: hit.th, t: hit.t });
+  const sc = scribble, near = view.pickNear(e.clientX, e.clientY, 5);
+  // (Just past a rim is on the rim.)
+  const on = near && (near.t === 0 || near.t === 1) ? near : view.pickClient(e.clientX, e.clientY);
+  // Off the shade the line stops at the edge, and coming back on starts
+  // another: following the edge round would put lines all over the lamp.
+  if (!on) {
+    if (!sc.off) { const edge = view.pickNear(e.clientX, e.clientY, 60), P = sc.runs[sc.runs.length - 1]; if (edge && P.length && !jumps(P[P.length - 1], edge)) P.push(edge); }
+    sc.off = true;
+    pencilOverlay();
+    return;
+  }
+  let P = sc.runs[sc.runs.length - 1];
+  const last = P[P.length - 1], [x0, y0] = view.toClient(surf(last));
+  if (jumps(last, on) || (sc.off && Math.hypot(e.clientX - x0, e.clientY - y0) > 8)) sc.runs.push(P = []);
+  else if (Math.hypot(e.clientX - x0, e.clientY - y0) < 3) return;
+  sc.off = false;
+  P.push({ th: on.th, t: on.t });
   pencilOverlay();
+}
+// Whether the way over the shade from a to b isn't the way between them on
+// screen: b is on another part of the lamp than a (round the edge, or past
+// an opening), not further along.
+function jumps(a, b) {
+  const A = view.toClient(surf(a)), C = view.toClient(surf(b)), l = Math.hypot(C[0] - A[0], C[1] - A[1]), dth = N.wpi(b.th - a.th);
+  if (Math.abs(dth) > 2) return true;
+  return [0.25, 0.5, 0.75].some((f) => {
+    const q = surf({ th: a.th + dth * f, t: a.t + (b.t - a.t) * f }), [x, y] = view.toClient(q);
+    return Math.hypot(x - A[0] - (C[0] - A[0]) * f, y - A[1] - (C[1] - A[1]) * f) > 12 + 0.35 * l;
+  });
 }
 function pencilOverlay() {
   const out = [...axisOverlays(), ...nodeOverlays()];
-  if (scribble && scribble.pts.length > 1) {
-    out.push({ pts: scribble.pts.map(surf), open: true });
-    N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: scribble.pts.map((q) => surf(g.f(q))), open: true, dash: true }));
+  for (const P of scribble?.runs || []) {
+    if (P.length < 2) continue;
+    out.push({ pts: P.map(surf), open: true });
+    N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: P.map((q) => surf(g.f(q))), open: true, dash: true }));
   }
   view.setOverlays(out);
 }
 function pencilUp(e) {
-  const sc = scribble;
+  const sc = scribble, { runs } = sc, last = runs[runs.length - 1];
   scribble = null;
-  const end = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
-  const P = sc.pts.slice();
-  if (P.length < 3) { pencilOverlay(); return; }
-  // Ends on what they were let go over (a node or line), and closed when
-  // let go near where it started.
-  const [sx, sy] = view.toClient(surf(P[0]));
-  const closed = P.length > 8 && Math.hypot(e.clientX - sx, e.clientY - sy) < 14;
-  P[0] = { th: sc.start.th, t: sc.start.t };
-  if (closed) P[P.length - 1] = { ...P[0] };
-  else if (end) P[P.length - 1] = { th: end.th, t: end.t };
-  const tol = Math.max(0.4, settings.pencil.smooth * 0.35 * Math.min(4, 3 * mmPerPx(P[0])));
-  const pts = fitStroke(P, tol, closed);
   pencilOverlay();
-  if (!pts) return;
-  const path = N.alongMirrors(pts, shape, settings.sym);
-  if (closed && path.length > 2) path.pop();
-  addDrawn(path, closed);
+  const end = sc.off ? null : drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey, e.pointerType === 'touch');
+  const lines = [];
+  let anyClosed = false;
+  for (const run of runs) {
+    const P = run.slice();
+    if (P.length < 3) continue;
+    // Ends on what they were let go over (a node or line), and closed when
+    // let go near where it started.
+    const [sx, sy] = view.toClient(surf(P[0]));
+    const closed = runs.length === 1 && !sc.off && P.length > 8 && Math.hypot(e.clientX - sx, e.clientY - sy) < 14;
+    if (run === runs[0]) P[0] = { th: sc.start.th, t: sc.start.t };
+    if (closed) P[P.length - 1] = { ...P[0] };
+    else if (run === last && end && !jumps(P[P.length - 1], end)) P[P.length - 1] = { th: end.th, t: end.t };
+    const tol = Math.max(0.4, settings.pencil.smooth * 0.35 * Math.min(4, 3 * mmPerPx(P[0])));
+    const pts = fitStroke(P, tol, closed);
+    if (!pts) continue;
+    const path = N.alongMirrors(pts, shape, settings.sym);
+    if (closed && path.length > 2) path.pop();
+    lines.push(path);
+    anyClosed ||= closed;
+  }
+  if (lines.length) addDrawn(lines, anyClosed);
 }
 // A hand-drawn stroke (shape points) as points along a few cubics: evened
 // out to steps of about 2 mm, smoothed, then fitted (Schneider's way: each
@@ -3122,22 +3167,145 @@ function endBand() {
   showSelection();
   announce(selText());
 }
-canvas.addEventListener('pointerdown', (e) => {
-  canvas.focus({ preventScroll: true });
-  canvas.setPointerCapture(e.pointerId);
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pointers.size >= 2) {
-    cancelStroke();
-    cancelDrag();
-    svgDrag = null;
-    // A second finger turns the view instead: the pen's last node stays, as
-    // a corner.
-    if (pen) { if (drawPts.length && !pen.closing) drawPts[drawPts.length - 1].h = null; pen = null; drawOverlay(); }
-    const [a, b] = [...pointers.values()];
-    orbit = { pinch: true, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+// Touch. One finger uses the tool, two only ever move the view, and nothing
+// is done until it's clear which: a tool acts when the finger lifts (a tap)
+// or has moved, so the first finger of a pinch leaves nothing behind. Where
+// the exact place matters (Pen, Cut), the finger aims: a magnifier over it
+// shows what the point snaps to, and it goes down on lifting.
+const TAP = 8; // how far a finger may stray and still be a tap (px)
+const LOUPE_TOOLS = new Set(['draw', 'pencil', 'cut', 'erase']);
+let touch = null, lastDown = 'mouse', lastTap = null;
+function showLoupe(x, y, text = '') {
+  const r = canvasWrap.getBoundingClientRect(), c = canvas.getBoundingClientRect();
+  loupeBox.hidden = false;
+  loupeText.textContent = text;
+  loupeText.hidden = !text;
+  const p = loupeAt(x - r.left, y - r.top, r.width, r.height, loupeBox.offsetWidth);
+  loupeBox.style.left = `${p.left}px`;
+  loupeBox.style.top = `${p.top}px`;
+  view.setLoupe({ el: loupeCanvas, x: x - c.left, y: y - c.top });
+}
+function hideLoupe() {
+  if (loupeBox.hidden) return;
+  loupeBox.hidden = true;
+  view.setLoupe(null);
+}
+// The selected thing under a finger, if any: only that is dragged, so a
+// finger anywhere else turns the lamp.
+function selectedAt(x, y) {
+  const R = resolved(), net = design.net;
+  const node = R.filter((r) => r.kind === 'node').map((r) => { const c = view.toClient(nodePos(r.i)); return { r, d: Math.hypot(c[0] - x, c[1] - y) }; }).sort((a, b) => a.d - b.d)[0];
+  if (node && node.d < 28) return node.r;
+  for (const want of [{ lines: true }, { pieces: true }]) {
+    const p = pickAt(x, y, true, want);
+    if (p && R.some((r) => r.kind === p.kind && r.i === p.i) && net) return p;
+  }
+  return null;
+}
+function touchDown(e) {
+  const x = e.clientX, y = e.clientY, tool = settings.tool, turn = () => { orbit = { x, y, moved: 0 }; };
+  if (tool === 'select') { touch = { kind: 'select', x, y }; return; }
+  if (tool === 'draw') {
+    // A drag from the last point pulls out its handles; a tap on it
+    // finishes the line.
+    const last = drawPts[drawPts.length - 1], c = last && view.toClient(seen(last));
+    if (last && Math.hypot(c[0] - x, c[1] - y) < 26 && !nearFirst(last, 1)) {
+      pen = { x, y, moved: false, touch: true, before: last.h };
+      return;
+    }
+  }
+  if (tool === 'draw' || tool === 'cut') {
+    if (!view.pickNear(x, y, 40)) { turn(); return; }
+    touch = { kind: 'aim', x, y };
+    aim(x, y);
     return;
   }
-  const selecting = settings.tool === 'select' && e.pointerType !== 'touch';
+  if (tool === 'pencil') { pencilDown(e); return; }
+  if (tool === 'svg') { if (!svgDown(e)) turn(); return; }
+  const hit = view.pickClient(x, y);
+  if (tool === 'fill') { orbit = { x, y, moved: 0, tap: hit }; return; }
+  if (hit) touch = { kind: 'stroke', x, y, hit }; else turn();
+}
+function aim(x, y) {
+  let at = drawSnap(x, y, false, true), text = at?.snap ? T(`snapped.${at.what || at.snap}`) : '';
+  touch.close = settings.tool === 'draw' && at && canClose() && nearFirst(at, 22);
+  if (touch.close) { at = drawPts[0]; text = T('snapped.close'); }
+  if (at && text && text !== touch.text) navigator.vibrate?.(5);
+  touch.at = at;
+  touch.text = text;
+  if (settings.tool === 'cut') { cutHover = at; view.setOverlays(cutOverlays()); } else { drawHover = at; drawOverlay(); }
+  showLoupe(x, y, text);
+}
+// The finger moved: true while it's still settling (or aiming).
+function touchMove(e) {
+  if (touch.kind === 'aim') { aim(e.clientX, e.clientY); return true; }
+  if (Math.hypot(e.clientX - touch.x, e.clientY - touch.y) < TAP) return true;
+  const { kind, hit, x, y } = touch, from = { clientX: x, clientY: y };
+  touch = null;
+  if (kind === 'stroke') { startStroke(hit); return false; }
+  const hd = handleAt(x, y, 24), R = selectedAt(x, y);
+  if (hd && startHandleDrag(from, hd)) return false;
+  // Adding to the selection: a drag draws a box round nodes.
+  if (multiMode) band = { x0: x, y0: y, x1: x, y1: y, add: true };
+  else if (!(R && startDrag(from, R))) orbit = { x, y, moved: 0 };
+  return false;
+}
+function touchUp() {
+  const { kind, x, y, hit, at, close } = touch;
+  touch = null;
+  if (kind === 'stroke') { startStroke(hit); return; } // ended with the rest
+  if (kind === 'aim') {
+    drawHover = cutHover = null;
+    if (settings.tool === 'cut') {
+      const c = cutStart && view.toClient(seen(cutStart));
+      if (c && at && Math.hypot(...view.toClient(seen(at)).map((v, k) => v - c[k])) < 14) { cutStart = null; view.setOverlays(cutOverlays()); announce(T('cut.cancelled')); } else cutAt(at);
+    } else if (close) finishDraw(true);
+    else if (at) addDrawPoint(at);
+    drawOverlay();
+    return;
+  }
+  // Select: a second tap on the same spot adds a node to a line.
+  const again = lastTap && performance.now() - lastTap.at < 350 && Math.hypot(x - lastTap.x, y - lastTap.y) < 24;
+  lastTap = again ? null : { x, y, at: performance.now() };
+  if (again && settings.stage !== 'export' && !multiMode) { addNodeAt(x, y); return; }
+  const pick = pickSel(x, y, true);
+  if (pick && multiMode) toggle(pick);
+  else if (pick) select([refOf(design.net, pick.kind, pick.i)]);
+  else if (!multiMode) { select([], true); announce(T('sel.none')); }
+}
+// Whatever one finger had begun is taken back (a second came down, or the
+// browser took the touch).
+function dropTouch() {
+  touch = null;
+  hideLoupe();
+  cancelStroke();
+  cancelDrag();
+  if (svgDrag && place) { Object.assign(place, svgDrag.start); svgDrag = null; svgChanged(); refreshFields(); }
+  if (band) { band = null; view.setBand(null); }
+  if (scribble) { scribble = null; pencilOverlay(); }
+  if (pen) {
+    // The pen's last node stays, as it was.
+    if (drawPts.length && !pen.closing) drawPts[drawPts.length - 1].h = pen.before ?? null;
+    pen = null;
+  }
+  drawHover = cutHover = null;
+  view.setOverlays(restOverlays());
+}
+canvas.addEventListener('pointerdown', (e) => {
+  // A hand resting on the screen while a stylus draws does nothing.
+  if (e.pointerType === 'touch' && [...pointers.values()].some((p) => p.type === 'pen')) return;
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+  canvas.focus({ preventScroll: true });
+  lastDown = e.pointerType;
+  if (pointers.size >= 2) {
+    dropTouch();
+    const [a, b] = [...pointers.values()];
+    orbit = { pinch: pinchStart(a, b) };
+    return;
+  }
+  if (e.pointerType === 'touch') { touchDown(e); return; }
+  const selecting = settings.tool === 'select';
   // Middle-drag pans, as in a CAD program; right-drag turns.
   if (e.button === 1) {
     orbit = { x: e.clientX, y: e.clientY, moved: 0, pan: true };
@@ -3154,11 +3322,11 @@ canvas.addEventListener('pointerdown', (e) => {
     // A handle of the selected curve first: it sits off the lines.
     const hd = handleAt(e.clientX, e.clientY);
     if (hd && startHandleDrag(e, hd)) return;
-    const pick = pickSel(e.clientX, e.clientY, e.pointerType === 'touch');
+    const pick = pickSel(e.clientX, e.clientY);
     const add = e.ctrlKey || e.metaKey || e.shiftKey || multiMode;
     // Off everything with a mouse, or with Shift: a box selects the nodes
-    // in it, as in a vector drawing app. A touch off the lamp turns it.
-    if ((!pick || (e.shiftKey && pick.kind === 'piece')) && e.pointerType !== 'touch') {
+    // in it, as in a vector drawing app.
+    if (!pick || (e.shiftKey && pick.kind === 'piece')) {
       band = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add };
       return;
     }
@@ -3182,14 +3350,21 @@ canvas.addEventListener('pointerdown', (e) => {
   else orbit = { x: e.clientX, y: e.clientY, moved: 0 };
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (orbit?.pinch && pointers.size >= 2) {
-    const [a, b] = [...pointers.values()];
-    const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, d = Math.hypot(a.x - b.x, a.y - b.y);
-    view.orbit((x - orbit.x) * 0.008, (y - orbit.y) * 0.008);
-    if (orbit.d > 10 && d > 10) view.zoom(orbit.d / d);
-    Object.assign(orbit, { x, y, d });
-  } else if (orbit) {
+  const p = pointers.get(e.pointerId);
+  if (!p && e.pointerType === 'touch') return;
+  if (p) { p.x = e.clientX; p.y = e.clientY; }
+  if (orbit?.done) return;
+  if (orbit?.pinch) {
+    const [a, b] = [...pointers.values()], m = pinchMove(orbit.pinch, a, b);
+    if (!m) return;
+    if (m.mode === 'turn') view.orbit(m.dx * 0.008, m.dy * 0.008);
+    else { view.pan(m.dx, m.dy); view.zoomAt(orbit.pinch.x, orbit.pinch.y, 1 / m.scale); }
+    view.setOverlays(restOverlays());
+    return;
+  }
+  if (touch && touchMove(e)) return;
+  if (e.pointerType === 'touch' && (pen || drag || scribble || (stroke && LOUPE_TOOLS.has(settings.tool)))) showLoupe(e.clientX, e.clientY, scribble ? endText(e) : '');
+  if (orbit) {
     if (orbit.pan) view.pan(e.clientX - orbit.x, e.clientY - orbit.y);
     else view.orbit((e.clientX - orbit.x) * 0.008, (e.clientY - orbit.y) * 0.008);
     orbit.moved += Math.abs(e.clientX - orbit.x) + Math.abs(e.clientY - orbit.y);
@@ -3220,8 +3395,23 @@ canvas.addEventListener('pointermove', (e) => {
     } else if (settings.tool !== 'select') view.setOverlays(previewAt(hit));
   }
 });
+// What a pencil line let go here would end on.
+function endText(e) {
+  const at = drawSnap(e.clientX, e.clientY, false, true);
+  return at?.snap ? T(`snapped.${at.what || at.snap}`) : '';
+}
 const pointerEnd = (e) => {
-  pointers.delete(e.pointerId);
+  if (!pointers.delete(e.pointerId)) return;
+  if (orbit?.pinch || orbit?.done) {
+    // Fingers don't lift together: the one left does nothing until it's up,
+    // and two left of three go on from where they are.
+    if (!pointers.size) orbit = null;
+    else if (pointers.size === 1) orbit = { done: true };
+    else { const [a, b] = [...pointers.values()]; orbit = { pinch: { ...pinchStart(a, b), mode: orbit.pinch.mode } }; }
+    return;
+  }
+  hideLoupe();
+  if (touch) touchUp();
   if (stroke) endStroke();
   if (pen) penUp();
   if (scribble) pencilUp(e);
@@ -3236,16 +3426,21 @@ const pointerEnd = (e) => {
   if (!pointers.size) orbit = null;
 };
 canvas.addEventListener('pointerup', pointerEnd);
-canvas.addEventListener('pointercancel', (e) => { cancelStroke(); cancelDrag(); pen = null; scribble = null; band = null; view.setBand(null); pointerEnd(e); });
+canvas.addEventListener('pointercancel', (e) => { if (pointers.has(e.pointerId) && !orbit?.pinch && !orbit?.done) { dropTouch(); orbit = null; } pointerEnd(e); });
 canvas.addEventListener('pointerleave', (e) => {
   if (e.pointerType === 'touch' || stroke || drag || pen || scribble) return;
   if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else if (settings.tool === 'cut') { cutHover = null; view.setOverlays(cutOverlays()); } else view.setOverlays(restOverlays());
 });
 canvas.addEventListener('dblclick', (e) => {
+  // (Two quick taps some way apart count as one of these: touch has its own.)
+  if (lastDown === 'touch') return;
   if (settings.tool === 'draw') finishDraw();
   else if (settings.tool === 'select' && settings.stage !== 'export') addNodeAt(e.clientX, e.clientY);
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// The browser makes no gesture of its own out of a touch here: after a quick
+// slide it took the next tap, on any button, as stopping a scroll.
+canvas.addEventListener('touchmove', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
 // No autoscroll or paste on a middle click: it pans.
 canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
 canvas.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });

@@ -57,6 +57,18 @@ The page is an editor, laid out like a drawing app, in four stages, left to righ
 
 The view turns with right-drag, Alt-drag or two fingers, moves with a middle-button drag, and zooms with the scroll wheel, as in CAD apps. Home centres it again.
 
+### By touch
+
+One finger uses the tool and two only ever move the view (`touch.js`): sliding both turns the lamp, pinching zooms and moves it. Which of the two is settled from how the fingers first move and kept until they lift, and once one lifts, the other does nothing. A tool starts only when the finger has lifted or moved, and a second finger takes back whatever the first began, so a pinch leaves nothing behind. A button over the view centres it again after pinching.
+
+- **Pen, Cut**: slide to aim. A magnifier over the finger shows what's under it and names what the point snaps to (the magnet reaches about twice as far as for a mouse); it goes down on lifting. Drag from the pen's last point to pull out its handles, tap it to finish; tap a cut's first point to let go of it. The magnifier shows for the pencil, the eraser and nodes and handles being dragged too.
+- **Select**: tap to select, then drag what's selected. A drag anywhere else turns the lamp, so it's never moved by accident. Double-tap a line to add a node. With "Add" on, taps add and a drag draws a box round nodes.
+- Off the lamp, one finger turns it.
+
+### Off the edge
+
+Tools work only on the outside you can see: the far wall through an opening doesn't count. A pencil line stops at the lamp's edge and starts anew where it comes back on; a brush (Erase, Stamp, Paint, Sculpt) goes on from there without crossing what's between.
+
 ## Designs and files
 
 The Designs panel names the design, saves it as a file (`name.lamp.json`) and opens one, and keeps designs in this browser. A file is JSON: `format` (`sloppify-lamp-panels`), `version` (the file format's version), `name`, `savedAt`, the design (shape, lead lines, colours) and the settings that belong to it (piece size, symmetry, glass, holder, lead line width), not the editor's (tool, brushes, what the view shows). `version` goes up only when a change means older code would read a new file wrongly; older files keep opening, as the design loader upgrades old designs, and a file from a newer version is refused with a message to reload for the latest version rather than half read. Version 2 stores a curve as one line with handles; a version 1 file has its runs of short lines turned back into curves. Opening a design replaces the lamp's lines, which Undo brings back.
