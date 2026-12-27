@@ -355,3 +355,27 @@ test('a worker that numbers the points another way is noticed', () => {
   assert.ok(!N.sameNumbering(undefined, sum));
   assert.ok(!N.sameNumbering(N.numbering(N.splitLines(net, shape, [60], {}).net || N.splitLines(net, shape, [60], {}), shape), sum));
 });
+
+test('the gap at a seam is the one on the inside, whichever way it folds', () => {
+  // Two 60 mm squares that meet along a line at a fold of 40 degrees.
+  const fold = (dir) => {
+    const a = (40 * Math.PI) / 180, x = 60 * Math.cos(a), y = -dir * 60 * Math.sin(a);
+    const verts = new Float64Array([-60, 0, 0, 0, 0, 0, 0, 0, 60, -60, 0, 60, x, y, 0, x, y, 60]);
+    const face = (v, nf) => {
+      const P = v.map((i) => [...verts.slice(i * 3, i * 3 + 3)]), d = (p, q) => p.map((k, i) => k - q[i]), u = d(P[1], P[0]), w = d(P[3], P[0]);
+      const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]], l = Math.hypot(...n);
+      return { v, n: n.map((k) => k / l), c: [0, 1, 2].map((k) => P.reduce((s, p) => s + p[k] / 4, 0)), dev: 0, nf, kind: 0 };
+    };
+    const mesh = { verts, faces: [face([0, 3, 2, 1], 0), face([1, 2, 5, 4], 1)] };
+    assert.ok(mesh.faces.every((f) => f.n[1] > 0), 'outside is up');
+    const [s, ...rest] = seamFit(mesh, buildPattern(mesh, GLASS), GLASS);
+    assert.equal(rest.length, 0);
+    return s;
+  };
+  // Outward: as asked inside, though the outside opens by 2.2 mm more.
+  const out = fold(1);
+  assert.ok(Math.abs(out.gap - GLASS.gap) < 0.01 && out.over < 0.01, `${out.gap}`);
+  // Inward: cut back for the thickness, so the inside opens.
+  const into = fold(-1), wide = GLASS.gap + 2 * GLASS.thickness * Math.tan((20 * Math.PI) / 180) * Math.cos((20 * Math.PI) / 180);
+  assert.ok(Math.abs(into.gap - wide) < 0.01, `${into.gap} ${wide}`);
+});
