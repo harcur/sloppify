@@ -883,6 +883,50 @@ export function alignCopies(net, shape, sym = {}, reach = 2) {
   out = { ...out, edges };
   return out;
 }
+/**
+ * A node between two lines whose copy is missing, though the copy's line runs
+ * right through the place: added there, so the copies' curves are made of the
+ * same parts and their pieces come out alike.
+ */
+export function matchNodes(net, shape, sym = {}, reach = 0.5) {
+  const G = transforms(sym).filter((g) => !near(g.f({ th: 1, t: 0.5 }), { th: 1, t: 0.5 }, 1e-9)), A = adjacency(net);
+  const want = [];
+  if (G.length) net.nodes.forEach((n, i) => {
+    if (n.rim >= 0 || A[i].length !== 2) return;
+    for (const g of G) {
+      const q = g.f(n), m = metric(shape, q);
+      if (!net.nodes.some((o) => Math.hypot(...m(o)) < 2)) want.push([q, i, g]);
+    }
+  });
+  const src = net;
+  for (const [q, i, g] of want) {
+    const m = metric(shape, q);
+    if (net.nodes.some((o) => Math.hypot(...m(o)) < 1)) continue;
+    let best = null, bd = reach;
+    net.edges.forEach((e, k) => {
+      if (net.nodes[e.a].rim >= 0 && net.nodes[e.a].rim === net.nodes[e.b].rim) return;
+      const C = curvePoints(net, shape, k, 48), P = C.map(m);
+      for (let j = 0; j + 1 < P.length; j++) {
+        // (Not round the back, where the angle starts over.)
+        if (Math.abs(wpi(C[j].th - q.th)) > 1.5) continue;
+        const s = segDist([0, 0], P[j], P[j + 1]);
+        if (s.d < bd) { bd = s.d; best = [k, (j + s.s) / (P.length - 1)]; }
+      }
+    });
+    if (!best || best[1] < 0.02 || best[1] > 0.98 || !net.edges[best[0]].c) continue;
+    // Right where the copy is, as far out, its curves bent as the copy's are.
+    const cut = splitLines(net, shape, [best[0]], {}, best[1]), nodes = cut.nodes.slice(), edges = cut.edges.slice(), v = nodes.length - 1;
+    nodes[v] = { ...src.nodes[i], th: wrap(q.th), t: q.t };
+    for (const k of A[i]) {
+      const e = src.edges[k], o = nodeAt({ nodes }, g.f(src.nodes[other(e, i)]), 1e-4), j = edges.findIndex((x) => (x.a === v && x.b === o) || (x.b === v && x.a === o));
+      if (!e.c || j < 0) continue;
+      const turn = (h) => (g.mirror ? [-h[0], h[1]] : h.slice()), c = (e.a === i ? e.c : [e.c[1], e.c[0]]).map(turn);
+      edges[j] = { ...edges[j], c: edges[j].a === v ? c : [c[1], c[0]] };
+    }
+    net = { ...cut, nodes, edges };
+  }
+  return net;
+}
 // Which way line k leaves node i, in millimetres.
 function leaving(net, shape, i, k) {
   const e = net.edges[k], C = controls(net, e), n = net.nodes[i], R = Math.max(MIN_RADIUS, shape.radius(n.th, n.t));
@@ -1375,6 +1419,12 @@ export function flat(net, shape) {
   FLAT.set(net, { shape, out });
   return out;
 }
+/** How a net's points are numbered once worked out, summed up; and whether two are the same. */
+export function numbering(net, shape) {
+  const F = flat(net, shape);
+  return [F.nodes.length, F.edges.length, F.nodes.reduce((a, n, i) => a + n.t * ((i % 97) + 1), 0), F.edges.reduce((a, e, i) => a + e.a * ((i % 89) + 1), 0)];
+}
+export const sameNumbering = (a, b) => Array.isArray(a) && a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-3);
 // Lines already worked out; and whether an edit on such lines is under way
 // (what it makes on the way is taken as it is).
 const PLANAR = new WeakSet();
@@ -1610,6 +1660,10 @@ export function collapse(net, shape) {
   }
   const out = [], pairs = new Set();
   const pairKey = (a, b) => (a < b ? `${a},${b}` : `${b},${a}`);
+  // Curves that join the same two nodes (the two halves of an eye) all split,
+  // so they stay alike; halfway, counted from the lower end.
+  const ends = new Map();
+  for (const { ns } of chains) { const a = ns[0], b = ns[ns.length - 1], key = pairKey(a, b); if (ns.length > 2 && a !== b) ends.set(key, (ends.get(key) || 0) + 1); }
   const emit = (all, k = -1) => {
     // Where others cross it is no part of its shape.
     const ns = all.filter((i, j) => !j || j === all.length - 1 || !nodes[i].x || real[i]), p = ns[0], q = ns[ns.length - 1];
@@ -1626,7 +1680,7 @@ export function collapse(net, shape) {
       for (const j of [...js, ns.length - 1]) { emit(ns.slice(s, j + 1)); s = j; }
     };
     if (p === q) { if (ns.length >= 4) cut(Math.floor((ns.length - 1) / 3), Math.floor((2 * (ns.length - 1)) / 3)); return; }
-    if (pairs.has(pairKey(p, q))) { cut(Math.floor((ns.length - 1) / 2)); return; }
+    if (pairs.has(pairKey(p, q)) || ends.get(pairKey(p, q)) > 1) { const h = (ns.length - 1) / 2; cut(nodes[p].t < nodes[q].t ? Math.ceil(h) : Math.floor(h)); return; }
     const fit = fitChain(net, shape, ns);
     if (fit.err > FIT_TOL && ns.length > 3) { cut(fit.worst); return; }
     pairs.add(pairKey(p, q));

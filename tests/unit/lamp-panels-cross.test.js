@@ -8,6 +8,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { PRESETS, buildShape, cleanProfile } from '../../tools/lamp-panels/shape.js';
 import { solveNet } from '../../tools/lamp-panels/solve.js';
+import { compute } from '../../tools/lamp-panels/compute.js';
 import * as N from '../../tools/lamp-panels/net.js';
 
 const shape = buildShape(cleanProfile(PRESETS.dome));
@@ -225,4 +226,33 @@ test('a line deleted from a rim leaves no node there, and the rim keeps its own'
   const back = N.deleteLines(net, shape, [k], { n: 4 });
   assert.equal(back.nodes.length, 48);
   assert.equal(back.edges.length, 48);
+});
+
+// The turn of each piece away from the shade, across and down.
+const tilt = (net, r, th, t) => { const f = shape.frame(th, t), p = r.faces.find((x) => x.nf === N.faceAt(net, shape, { th, t })); return [f.e1, f.e2].map((e) => e.reduce((a, x, k) => a + x * p.n[k], 0)); };
+const PROFILE = shape.profile;
+
+test('mirrored pieces lean alike, and one across a mirror line not to either side, even with a node on one side only', () => {
+  N.setFree(true);
+  const sym = { n: 8, mirror: true }, mid = Math.PI / 8;
+  // An eye across the mirror line: both halves come out as the same two curves.
+  let net = draw(blank(), bent({ th: mid, t: 0.5 }, { th: mid, t: 0.7 }, 0).map((p, k) => ({ ...p, th: mid + 0.4 * (k / 24) * (1 - k / 24) })), { sym });
+  const alike = (n) => n.nodes.every((q) => N.transforms(sym).every((g) => N.nodeAt(n, g.f(q), 1e-3) >= 0));
+  assert.equal(net.nodes.length, 48 + 8 * 4);
+  assert.ok(alike(net));
+  net = draw(net, [{ th: mid, t: 0 }, { th: mid, t: 0.5 }], { sym });
+  net = draw(net, [{ th: mid, t: 0.7 }, { th: mid, t: 1 }], { sym });
+  // A node one copy alone has goes to the rest.
+  const lone = N.splitLines(net, shape, [net.edges.findIndex((x) => x.c)], {}, 0.45);
+  assert.ok(!alike(lone));
+  const even = N.matchNodes(lone, shape, sym);
+  assert.ok(alike(even));
+  assert.equal(even.nodes.length, net.nodes.length + 16);
+  for (const n of [net, even]) {
+    const r = compute({ shape: PROFILE, net: n, tints: [] }, { glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 } });
+    for (let k = 0; k < 8; k++) assert.ok(Math.abs(tilt(n, r, mid + (k * Math.PI) / 4, 0.6)[0]) < 0.002, 'the pupil sits straight');
+    const a = tilt(n, r, 0.1, 0.4), b = tilt(n, r, -0.1 + 2 * Math.PI, 0.4);
+    assert.ok(Math.abs(a[0] + b[0]) < 0.002 && Math.abs(a[1] - b[1]) < 0.002);
+  }
+  assert.equal(N.matchNodes(even, shape, sym), even);
 });

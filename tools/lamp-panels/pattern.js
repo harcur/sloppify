@@ -22,11 +22,26 @@
 //
 // No DOM access, so it runs under Node.
 
-import { cross, dot, sub, norm, len } from './shape.js';
+import { cross, dot, add, sub, mul, norm, len } from './shape.js';
 import { faceNeighbours } from './mesh.js';
 import { colourRank, hexOf } from './tint.js';
 
 export const WARN = { corner: 'corner', small: 'small', flat: 'flat' };
+
+// Each vertex's way down onto the pieces round it: the middle of the ways
+// they face. The shade curves off the flat glass, so a vertex isn't in the
+// planes of the pieces; dropped straight onto each, their edges came apart
+// (or ran into each other). Going the same way, they stay together, and only
+// a step in height is left.
+export function dropDirections(mesh) {
+  const out = [];
+  for (const f of mesh.faces) for (const v of f.v) out[v] = add(out[v] || [0, 0, 0], f.n);
+  return out.map((m) => norm(m));
+}
+export function dropTo(p, m, f) {
+  const a = dot(m, f.n), d = Math.abs(a) > 0.3 ? m : f.n;
+  return sub(p, mul(d, dot(sub(p, f.c), f.n) / dot(d, f.n)));
+}
 
 export function insetFor(angle, convex, glass) {
   const { thickness: t, gap: g, ref } = glass;
@@ -147,6 +162,7 @@ export function buildPattern(mesh, glass) {
   const V = mesh.verts;
   const vx = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
   const nb = faceNeighbours(mesh);
+  const to = dropDirections(mesh);
   const pieces = mesh.faces.map((f, fi) => {
     const n = f.n, c = f.c;
     const pts = f.v.map(vx);
@@ -157,21 +173,33 @@ export function buildPattern(mesh, glass) {
     });
     e1 = norm(sub(e1, n.map((x) => x * dot(e1, n))));
     const e2 = cross(n, e1);
-    const ref = pts.map((p) => { const d = sub(p, c); return [dot(d, e1), dot(d, e2)]; });
+    // Down onto the glass's plane, the way the neighbours' edges go too.
+    const flat = pts.map((p, i) => dropTo(p, to[f.v[i]], f));
+    const ref = flat.map((p) => { const d = sub(p, c); return [dot(d, e1), dot(d, e2)]; });
+    // How each edge meets its neighbour: the gap at its widest (thick glass
+    // opens up over a fold), and the step where the two flat pieces stand at
+    // different heights.
+    const seams = [];
     const insets = f.v.map((a, i) => {
       const g = nb[fi][i];
-      if (g < 0) return 0;
+      if (g < 0) { seams.push(null); return 0; }
       const o = mesh.faces[g];
-      const ang = Math.acos(Math.max(-1, Math.min(1, dot(n, o.n))));
-      const mid = pts[i].map((x, k) => (x + pts[(i + 1) % pts.length][k]) / 2);
-      const convex = dot(n, sub(o.c, mid)) < 0;
+      // The fold across this edge: what the pieces do along it (a curve
+      // running over the fold) takes no glass away, it makes a step.
+      const u = norm(sub(flat[(i + 1) % pts.length], flat[i]));
+      const across = (m) => norm(sub(m, mul(u, dot(m, u))));
+      const A = across(n), Z = across(o.n);
+      const ang = Math.acos(Math.max(-1, Math.min(1, dot(A, Z))));
+      const convex = dot(Z, cross(u, n)) > 0;
+      const step = Math.max(...[i, (i + 1) % pts.length].map((k) => len(sub(flat[k], dropTo(pts[k], to[f.v[k]], o)))));
+      seams.push({ to: g, gap: glass.gap + 2 * glass.thickness * Math.tan(ang / 2), step });
       return insetFor(ang, convex, glass);
     });
     const cut = offsetPolygon(ref, insets);
     let lead = 0;
     pts.forEach((p, i) => { if (nb[fi][i] >= 0) lead += len(sub(pts[(i + 1) % pts.length], p)); });
     const cy = c[1], th = Math.atan2(c[2], c[0]);
-    return { face: fi, ref, insets, cut, warn: [], lead: lead / 2, drawn: f.kind >= 0, tint: f.tint ?? null, y: cy, th, frame: { c, e1, e2, n } };
+    return { face: fi, ref, insets, seams, dev: f.dev, cut, warn: [], lead: lead / 2, drawn: f.kind >= 0, tint: f.tint ?? null, y: cy, th, frame: { c, e1, e2, n } };
   });
   const tight = roundInsideCorners(mesh, pieces, glass);
   pieces.forEach((p, fi) => {
@@ -307,6 +335,25 @@ export function roundInsideCorners(mesh, pieces, glass) {
     P.cut = P.cut.flatMap((q, i) => repl[fi].get(i) || [q]);
   });
   return tight;
+}
+
+/**
+ * How well the pieces meet: every seam between two pieces once, with its
+ * edges as [vertex, vertex] pairs, its widest gap and biggest step (mm), and
+ * how much of the two is more than the gap that was asked for.
+ */
+export function seamFit(mesh, pattern, glass) {
+  const out = new Map();
+  pattern.pieces.forEach((p, a) => (p.seams || []).forEach((s, i) => {
+    if (!s || s.to <= a) return;
+    const v = mesh.faces[p.face].v, key = `${a},${s.to}`;
+    let S = out.get(key);
+    if (!S) out.set(key, S = { a, b: s.to, edges: [], gap: 0, step: 0 });
+    S.edges.push([v[i], v[(i + 1) % v.length]]);
+    S.gap = Math.max(S.gap, s.gap);
+    S.step = Math.max(S.step, s.step);
+  }));
+  return [...out.values()].map((S) => ({ ...S, over: S.gap - glass.gap + S.step }));
 }
 
 // Packs one template per group into rows on sheets `width` mm wide and at
