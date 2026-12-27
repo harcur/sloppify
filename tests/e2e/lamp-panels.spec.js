@@ -1239,6 +1239,8 @@ test('Export has no tools that change lines', async ({ page }) => {
 const drawn = (page) => page.evaluate(() => {
   const find = (v) => (v && typeof v === 'object' ? (Array.isArray(v.edges) ? v : Object.values(v).map(find).find((q) => q)) : null);
   const n = find(JSON.parse(localStorage.getItem('sloppify:lamp-panels:design'))), rim = (i) => n.nodes[i][2];
+  // (Saved a moment after the first line: not there yet, so ask again.)
+  if (!n) return 'nothing saved yet';
   return `${n.edges.filter(([a, b]) => rim(a) < 0 || rim(a) !== rim(b)).length} lines, ${n.nodes.filter((q) => q[2] < 0).length} nodes`;
 });
 
