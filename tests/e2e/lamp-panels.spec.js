@@ -396,7 +396,7 @@ test('Panels: a piece says how it fits and offers nothing to do; seams are marke
   await openFilled(page);
   await refill(page, 150, await ready(page));
   const seam = page.locator('[data-section="fit"] .lp-checks button').first();
-  await expect(seam).toHaveText(/^\w+ and \w+: [\d.]+ mm gap, [\d.]+ mm step$/);
+  await expect(seam).toHaveText(/^\w+ and \w+: [\d.]+ mm gap inside, [\d.]+ mm step$/);
   const text = await seam.textContent();
   await expectAccessible(page, 'lamp panels, how the pieces fit');
   await seam.click();

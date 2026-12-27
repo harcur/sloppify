@@ -153,6 +153,41 @@ export function groupLabel(i) {
   return s;
 }
 
+// The gap at each seam on the inside of the lamp, where it's soldered first:
+// from one piece's cut edge to the other's, across the seam (below 0 they
+// overlap). Over a fold the outside always opens wider, by the glass's
+// thickness, which is no fault, so that isn't counted.
+function innerGaps(mesh, pieces, nb, glass) {
+  const back = glass.ref === 'outer' ? glass.thickness : glass.ref === 'middle' ? glass.thickness / 2 : 0;
+  // The cut edge nearest q (in the piece's plane), on the inside face.
+  const at = (p, q) => {
+    const C = p.cut;
+    let bd = Infinity, best = null;
+    C.forEach((a, i) => {
+      const b = C[(i + 1) % C.length], x = b[0] - a[0], y = b[1] - a[1], l = x * x + y * y;
+      const s = l ? Math.max(0, Math.min(1, ((q[0] - a[0]) * x + (q[1] - a[1]) * y) / l)) : 0;
+      const r = [a[0] + x * s, a[1] + y * s], d = Math.hypot(r[0] - q[0], r[1] - q[1]);
+      if (d < bd) { bd = d; best = r; }
+    });
+    const { c, e1, e2, n } = p.frame;
+    return add(c, add(add(mul(e1, best[0]), mul(e2, best[1])), mul(n, -back)));
+  };
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  pieces.forEach((p, fi) => p.seams.forEach((s, i) => {
+    if (!s || s.to < fi) return;
+    const o = pieces[s.to], v = mesh.faces[fi].v, w = mesh.faces[s.to].v;
+    const j = nb[s.to].findIndex((g, k) => g === fi && w[k] === v[(i + 1) % v.length] && w[(k + 1) % w.length] === v[i]);
+    if (j < 0 || !p.cut || !o.cut) return;
+    const A = p.ref[i], B = p.ref[(i + 1) % v.length];
+    const u = norm(add(mul(p.frame.e1, B[0] - A[0]), mul(p.frame.e2, B[1] - A[1])));
+    // Out of piece p and into the other, in between the two planes.
+    const out = norm(cross(u, norm(add(p.frame.n, o.frame.n))));
+    const gap = dot(sub(at(o, mid(o.ref[j], o.ref[(j + 1) % w.length])), at(p, mid(A, B))), out);
+    s.gap = gap;
+    o.seams[j].gap = gap;
+  }));
+}
+
 /**
  * mesh: from buildMesh (mesh.js). glass: { thickness, gap, ref: 'inner' | 'outer' | 'middle', round }.
  * Returns pieces (one per panel, same order as mesh.faces), groups of identical
@@ -176,9 +211,8 @@ export function buildPattern(mesh, glass) {
     // Down onto the glass's plane, the way the neighbours' edges go too.
     const flat = pts.map((p, i) => dropTo(p, to[f.v[i]], f));
     const ref = flat.map((p) => { const d = sub(p, c); return [dot(d, e1), dot(d, e2)]; });
-    // How each edge meets its neighbour: the gap at its widest (thick glass
-    // opens up over a fold), and the step where the two flat pieces stand at
-    // different heights.
+    // How each edge meets its neighbour: the step where the two flat pieces
+    // stand at different heights, and (once they're cut) the gap inside.
     const seams = [];
     const insets = f.v.map((a, i) => {
       const g = nb[fi][i];
@@ -192,7 +226,7 @@ export function buildPattern(mesh, glass) {
       const ang = Math.acos(Math.max(-1, Math.min(1, dot(A, Z))));
       const convex = dot(Z, cross(u, n)) > 0;
       const step = Math.max(...[i, (i + 1) % pts.length].map((k) => len(sub(flat[k], dropTo(pts[k], to[f.v[k]], o)))));
-      seams.push({ to: g, gap: glass.gap + 2 * glass.thickness * Math.tan(ang / 2), step });
+      seams.push({ to: g, gap: glass.gap, step });
       return insetFor(ang, convex, glass);
     });
     const cut = offsetPolygon(ref, insets);
@@ -202,6 +236,7 @@ export function buildPattern(mesh, glass) {
     return { face: fi, ref, insets, seams, dev: f.dev, cut, warn: [], lead: lead / 2, drawn: f.kind >= 0, tint: f.tint ?? null, y: cy, th, frame: { c, e1, e2, n } };
   });
   const tight = roundInsideCorners(mesh, pieces, glass);
+  innerGaps(mesh, pieces, nb, glass);
   pieces.forEach((p, fi) => {
     p.cut = dedupe(p.cut);
     const poly = p.cut || p.ref;
@@ -339,7 +374,7 @@ export function roundInsideCorners(mesh, pieces, glass) {
 
 /**
  * How well the pieces meet: every seam between two pieces once, with its
- * edges as [vertex, vertex] pairs, its widest gap and biggest step (mm), and
+ * edges as [vertex, vertex] pairs, its inside gap (the furthest from the one asked for) and biggest step (mm), and
  * how much of the two is more than the gap that was asked for.
  */
 export function seamFit(mesh, pattern, glass) {
@@ -350,10 +385,10 @@ export function seamFit(mesh, pattern, glass) {
     let S = out.get(key);
     if (!S) out.set(key, S = { a, b: s.to, edges: [], gap: 0, step: 0 });
     S.edges.push([v[i], v[(i + 1) % v.length]]);
-    S.gap = Math.max(S.gap, s.gap);
+    if (S.edges.length === 1 || Math.abs(s.gap - glass.gap) > Math.abs(S.gap - glass.gap)) S.gap = s.gap;
     S.step = Math.max(S.step, s.step);
   }));
-  return [...out.values()].map((S) => ({ ...S, over: S.gap - glass.gap + S.step }));
+  return [...out.values()].map((S) => ({ ...S, over: Math.abs(S.gap - glass.gap) + S.step }));
 }
 
 // Packs one template per group into rows on sheets `width` mm wide and at
