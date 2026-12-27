@@ -178,10 +178,11 @@ function loadDesign(src) {
   // Curves saved as runs of short lines (before curves were lines of their
   // own) become curves, and lines cut off from the rest (left by those
   // older versions) are joined up; since, lines drawn apart are kept apart.
-  // Slivers along mirror lines (a line and its copy just apart) close up.
+  // Slivers along mirror lines (a line and its copy just apart) close up, a
+  // copy that strayed from the rest goes back, and spare rim nodes go.
   if (net) {
     const sh = buildShape(shapeDef), sym = editOpts().sym, base = net.curves === 1 ? net : N.mend(N.legacyCurves(net, sh), sh, sym);
-    return { shape: shapeDef, net: N.mendMirrorSlivers(base, sh, sym), tints: cleanTints(src.tints), hold: cleanHold(src.hold) };
+    return { shape: shapeDef, net: N.tidyRims(N.alignCopies(N.mendMirrorSlivers(base, sh, sym), sh, sym)), tints: cleanTints(src.tints), hold: cleanHold(src.hold) };
   }
   if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
   try {
@@ -1128,8 +1129,15 @@ const WIRES = new WeakMap();
 function wireAt(net, k) {
   let c = WIRES.get(net);
   if (c?.shape !== shape) WIRES.set(net, c = { shape, list: [] });
-  return (c.list[k] ??= wireOf(net, k));
+  if (c.list[k]) return c.list[k];
+  // A line an edit left alone (as a drag leaves most) is as it was.
+  const e = net.edges[k], A = net.nodes[e.a], B = net.nodes[e.b], was = WIRED.get(e);
+  if (was?.shape === shape && was.A === A && was.B === B) return (c.list[k] = was.wire);
+  const wire = wireOf(net, k);
+  WIRED.set(e, { shape, A, B, wire });
+  return (c.list[k] = wire);
 }
+const WIRED = new WeakMap();
 function showBare() {
   const on = bareStage();
   view.setBare(on);
@@ -1140,7 +1148,10 @@ function showBare() {
     view.setAreas(null);
     if (settings.stage !== 'panels') { view.setWires(null); view.setGlass(null); return; }
     if (gapsFor?.net !== net || gapsFor.shape !== shape) {
-      const F = N.faces(net, shape), used = new Set(F.flatMap((f) => f.he.map((e) => e >> 1)));
+      const F = N.faces(net, shape), parts = new Set(F.flatMap((f) => f.he.map((e) => e >> 1))), used = new Set(net.edges.keys());
+      // (A line that sticks out past the pieces, where it crosses others, is
+      // drawn too.)
+      flatOf(net).edges.forEach((_, fk) => { if (!parts.has(fk)) used.delete(lineOfFlat(net, fk)); });
       gapsFor = { net, shape, list: net.edges.map((_, k) => k).filter((k) => !used.has(k)).map((k) => wireAt(net, k)), used, glass: (th, t) => N.faceAt(net, shape, { th: wrap(th), t }) >= 0 };
     }
     view.setWires(gapsFor.list);
@@ -1169,7 +1180,7 @@ function trimLoose() {
   const n = N.looseEnds(design.net).length;
   if (!n) return;
   select([], true);
-  commit({ ...design, net: N.finishLines(design.net) });
+  commit({ ...design, net: N.finishLines(design.net, shape) });
   announce(T('loose.trimmed', { n }));
 }
 function showLoose() {
@@ -1641,7 +1652,7 @@ function endStroke() {
     view.setOverlays(restOverlays());
     if (!ids.length) return;
     const nodes = settings.erase.by === 'nodes';
-    const next = nodes ? N.dissolveNodes(base.net, shape, ids, settings.sym) : N.removeLines(base.net, shape, ids, {});
+    const next = nodes ? N.dissolveNodes(base.net, shape, ids, settings.sym) : N.deleteLines(base.net, shape, ids, {});
     if (next === base.net) { announce(T('deleteNo')); return; }
     commit({ ...base, net: next });
     announce(T(nodes ? 'erased' : 'erasedLines', { n: ids.length }));
@@ -1846,12 +1857,13 @@ const segDist2 = (x, y, a, b) => {
 };
 // The node, line or piece under a client position: nodes first, then
 // lines, then the piece (or hole) the point is in.
+// (`skip`: nodes left out, and with them their lines.)
 function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: true }) {
   const net = design.net, Nn = normals();
   const to = view.projector();
   let best = null, bd = touch ? 22 : 12;
   const S = net.nodes.map((_, i) => {
-    if (bareRim(net, i)) return null;
+    if (bareRim(net, i) || want.skip?.includes(i)) return null;
     const p = nodePos(i);
     const s = to(p);
     return Math.hypot(s[0] - x, s[1] - y) < bd && view.facing(p, Nn[i]) ? s : null;
@@ -1867,6 +1879,7 @@ function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: 
   // (Only the part under the pointer has to be in sight, not its ends.)
   if (want.lines) net.edges.forEach((e, k) => {
     if (want.rims === false && isRimLine(net, k)) return;
+    if (want.skip && (want.skip.includes(e.a) || want.skip.includes(e.b))) return;
     const P = pathOf(net, k);
     let A = to(P.pts[0]);
     for (let j = 0; j + 1 < P.pts.length; j++) {
@@ -1876,8 +1889,7 @@ function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: 
         const end = f < 0.5 ? j : j + 1, n = P.n;
         if (view.facing(P.pts[end], n[end]) || view.facing(P.pts[2 * j + 1 - end], n[2 * j + 1 - end])) {
           bd = d;
-          const C = lineIdx(net, k);
-          best = { kind: 'line', i: k, d, path: P, j, f, seg: C.length === P.pts.length ? [C[j], C[j + 1]] : [e.a, e.b] };
+          best = { kind: 'line', i: k, d, path: P, j, f, seg: [P.q[j], P.q[j + 1]] };
         }
       }
       A = B;
@@ -1911,9 +1923,28 @@ function alongAt(k, x, y) {
   }
   return u;
 }
-// A double-click on a line adds a node there, as in a vector drawing app.
-function addNodeAt(x, y) {
-  const p = pickSel(x, y);
+// Where lines cross with no node, near a client position: { th, t, p, d }.
+function crossingAt(x, y, reach) {
+  const F = flatOf(design.net), to = view.projector();
+  let best = null;
+  if (F !== design.net) for (let i = design.net.nodes.length; i < F.nodes.length; i++) {
+    const q = F.nodes[i];
+    if (!q.x) continue;
+    const p = nodePos(i), c = to(p), d = Math.hypot(c[0] - x, c[1] - y);
+    if (d < (best?.d ?? reach) && view.facing(p, shape.frame(q.th, q.t).n)) best = { ...pos(q), p, d };
+  }
+  return best;
+}
+// A double-click on a line adds a node there, as in a vector drawing app;
+// where lines cross, one that joins them.
+function addNodeAt(x, y, touch = false) {
+  const p = pickSel(x, y), c = crossingAt(x, y, touch ? 22 : 12);
+  if (c && !(p?.kind === 'node' && p.d < c.d)) {
+    commit({ ...design, net: N.joinCrossing(design.net, shape, c, settings.sym) });
+    select([{ kind: 'node', q: pos(c) }], true);
+    announce(T('crossJoined'));
+    return;
+  }
   if (p?.kind !== 'line' || isRimLine(design.net, p.i)) return;
   const net = design.net, u = Math.min(0.95, Math.max(0.05, alongAt(p.i, x, y)));
   const next = N.splitLines(net, shape, [p.i], settings.sym, u);
@@ -1977,7 +2008,7 @@ function restOverlays() {
   return [];
 }
 function selectionOverlays() {
-  const net = design.net, R = resolved(), out = holeOverlays(), active = new Set();
+  const net = design.net, R = resolved(), out = [...holeOverlays(), ...(drag?.loose ? snapMark(drag.drop) : [])], active = new Set();
   const G = N.transforms(settings.sym);
   for (const r of R) {
     if (r.kind === 'node') {
@@ -2132,7 +2163,9 @@ function mergeSel() {
 // drawing app.
 function mergeNodesSel(R) {
   if (R.length < 2) { announce(T('mergeTwoNodes')); return; }
-  const net = design.net, next = N.mergeNodes(net, shape, R.map((r) => r.i), settings.sym);
+  // Loose ends go to the one node among them that isn't loose, if there's one.
+  const net = design.net, firm = R.filter((r) => !isLoose(net, r.i));
+  const next = N.mergeNodes(net, shape, R.map((r) => r.i), settings.sym, firm.length === 1 ? firm[0].i : -1);
   if (next === net) { announce(T('mergeNodesNo')); return; }
   commit({ ...design, net: next });
   // The merged node stays selected.
@@ -2321,7 +2354,7 @@ function deleteSel() {
     if (r.kind === 'piece') F[r.i].he.forEach((h2) => lines.add(lineOfFlat(net, h2 >> 1)));
   }
   const nodes = R.filter((r) => r.kind === 'node').map((r) => net.nodes[r.i]);
-  let next = lines.size ? N.removeLines(net, shape, [...lines], settings.sym) : net;
+  let next = lines.size ? N.deleteLines(net, shape, [...lines], settings.sym) : net;
   // A node goes and the pieces round it stay: its lines join up, or it
   // joins its nearest neighbour.
   const ids = nodes.map((q) => N.nodeAt(next, q, 1e-7)).filter((i) => i >= 0);
@@ -2462,15 +2495,16 @@ function snapPoint(x, y, on, axes, reach) {
   const along = (ia, ib, f, more) => {
     const A = flatNode(net, ia), B = flatNode(net, ib), q = { th: wrap(A.th + N.wpi(B.th - A.th) * f), t: A.t + (B.t - A.t) * f };
     const p = bareStage() ? surf(q) : add(mul(nodePos(ia), 1 - f), mul(nodePos(ib), f));
-    offer(p, shape.frame(q.th, q.t).n, () => ({ ...q, p, seg: [ia, ib], ...more }));
+    offer(p, shape.frame(q.th, q.t).n, () => ({ ...q, p, seg: [A, B], ...more }));
   };
+  if (on.crossings) { const c = crossingAt(x, y, bd); if (c) { bd = c.d; best = { ...c, snap: 'crossing' }; } }
   if (on.mids) net.edges.forEach((e, k) => {
     if (isRimLine(net, k)) return;
-    const P = pathOf(net, k), L = P.pts.slice(1).map((p, i) => dist(P.pts[i], p)), C = lineIdx(net, k);
+    const P = pathOf(net, k), L = P.pts.slice(1).map((p, i) => dist(P.pts[i], p));
     let left = L.reduce((s, l) => s + l, 0) / 2, i = 0;
     while (i < L.length - 1 && left > L[i]) left -= L[i++];
     const q = onPath(P, i, L[i] > 0 ? left / L[i] : 0.5);
-    offer(q.p || surf(q), shape.frame(q.th, q.t).n, () => ({ ...q, seg: C.length === P.pts.length ? [C[i], C[i + 1]] : [e.a, e.b], snap: 'mid', edge: k }));
+    offer(q.p || surf(q), shape.frame(q.th, q.t).n, () => ({ ...q, seg: [P.q[i], P.q[i + 1]], snap: 'mid', edge: k }));
   });
   if (on.axisPoints) {
     for (const { th } of axes) for (const t of [0, 1]) offer(surf({ th, t }), shape.frame(th, t).n, () => ({ th, t, snap: 'axisPoint', what: t ? 'axisBottom' : 'axisTop', axis: true }));
@@ -2576,7 +2610,7 @@ function handleDirs(q) {
     // Through a curve: the tangent of the curve, between its two lines.
     if (vs.length === 2) { const d = [vs[0][0] - vs[1][0], vs[0][1] - vs[1][1]], l = Math.hypot(d[0], d[1]); if (l > 1e-9) out.push([d[0] / l, d[1] / l]); }
   } else if (q.seg) {
-    const v = vec(flatNode(net, q.seg[1])) || vec(flatNode(net, q.seg[0]));
+    const v = vec(q.seg[1]) || vec(q.seg[0]);
     if (v) out.push(v);
   }
   return out;
@@ -3026,6 +3060,18 @@ function cutAt(q) {
 // part of the selection): its nodes follow the pointer as far as they can
 // without lines crossing or pieces getting too thin, and stop there.
 let drag = null;
+// The end of a line that touches nothing.
+const isLoose = (net, i) => net.nodes[i].rim < 0 && N.adjacency(net)[i].length === 1;
+// What a loose end dragged to a client position would join: a node, a
+// crossing or a line, not its own.
+function dropSpot(x, y) {
+  const reach = drag.touch ? 20 : 10, pick = pickAt(x, y, drag.touch, { nodes: true, lines: true, skip: drag.loose }), c = crossingAt(x, y, reach);
+  if (pick?.kind === 'node' && !(c && c.d < pick.d)) return { ...pos(design.net.nodes[pick.i]), p: nodePos(pick.i), snap: 'node' };
+  if (c) return { ...c, snap: 'crossing' };
+  if (pick?.kind !== 'line') return null;
+  const { path: P, j, f } = pick;
+  return { ...onPath(P, j, alongSeen(P.pts[j], P.pts[j + 1], f)), snap: 'line' };
+}
 function startDrag(e, pick) {
   // A node on the lamp's edge, or pushed out off the shade, may have no
   // shade right under the pointer: the nearest point of it then.
@@ -3037,6 +3083,11 @@ function startDrag(e, pick) {
   if (!inSel || R.length <= 1) keepSel(net, list);
   const ids = nodesOf(net, list);
   drag = { base: design, ids, start: ids.map((i) => net.nodes[i]), from: hit, list, x: e.clientX, y: e.clientY, moved: false, blocked: false };
+  // A loose end joins what it's dropped on, copies and all.
+  if (ids.length === 1 && list[0].kind === 'node' && isLoose(net, ids[0])) {
+    drag.loose = N.orbit(net, ids[0], settings.sym).map(([j]) => j);
+    drag.touch = !!e.touch;
+  }
   // A line on its own bends where it's grabbed, its ends held, as in a
   // vector drawing app (in Panels only a curve does: a straight one moves).
   if (list.length === 1 && list[0].kind === 'line') {
@@ -3074,7 +3125,7 @@ function startHandleDrag(e, h) {
 // only the latest is taken, once a frame.
 let dragFrame = 0;
 function moveDrag(e) {
-  drag.next = { clientX: e.clientX, clientY: e.clientY };
+  drag.next = { clientX: e.clientX, clientY: e.clientY, free: e.ctrlKey || e.metaKey };
   if (!dragFrame) dragFrame = requestAnimationFrame(() => {
     dragFrame = 0;
     if (drag?.next) { const n = drag.next; drag.next = null; moveDragNow(n); }
@@ -3097,6 +3148,10 @@ function moveDragNow(e) {
     dth = N.wpi(th - th0);
     dt = 0;
   }
+  drag.drop = drag.loose && !e.free ? dropSpot(e.clientX, e.clientY) : null;
+  if (drag.drop) { dth = N.wpi(drag.drop.th - drag.start[0].th); dt = drag.drop.t - drag.start[0].t; }
+  // Drawing, nothing is in the way: always straight from where it started.
+  const now = settings.stage === 'draw' || drag.loose ? base : design.net;
   let r;
   if (drag.bend || drag.handle) {
     // The curve's handles from where the drag started, with its copies.
@@ -3119,14 +3174,16 @@ function moveDragNow(e) {
       const two = N.setCurve(one.net, shape, pair.k, pc, settings.sym);
       return two.f < 1 ? { net, f: 0 } : two;
     };
-    r = paired(design.net);
+    r = paired(now);
     if (r.f < 1) r = fromBase(r, () => paired(base));
   } else {
-    r = moveNodes(design.net, drag.ids, drag.start, dth, dt);
+    r = moveNodes(now, drag.ids, drag.start, dth, dt);
     if (r.f < 1) r = fromBase(r, () => moveNodes(base, drag.ids, drag.start, dth, dt));
   }
   if (r.f > 0) design = { ...design, net: r.net };
   const blocked = r.f < 1;
+  if (blocked) drag.drop = null;
+  if (bareStage()) showBare();
   if (blocked !== drag.blocked) { drag.blocked = blocked; if (blocked) announce(T('blocked')); }
   keepSel(design.net, drag.list);
   showSelection();
@@ -3151,7 +3208,15 @@ function endDrag() {
   if (!d.moved || design === d.base) return;
   const next = design;
   design = d.base;
+  const joined = d.drop ? N.attach(next.net, shape, d.loose) : null;
+  if (joined && joined.net !== next.net) {
+    commit({ ...next, net: joined.net }, d.base);
+    select([{ kind: 'node', q: joined.at }], true);
+    announce(T('attached', { to: T(`snapped.${d.drop.snap}`) }));
+    return;
+  }
   commit(next, d.base);
+  showSelection();
   announce(selText());
 }
 function cancelDrag() {
@@ -3161,6 +3226,7 @@ function cancelDrag() {
   design = drag.base;
   keepSel(design.net, drag.list);
   drag = null;
+  if (bareStage()) showBare();
   showSelection();
   if (computeTimer) { clearTimeout(computeTimer); computeTimer = 0; }
   requestCompute();
@@ -3275,7 +3341,7 @@ function aim(x, y) {
 function touchMove(e) {
   if (touch.kind === 'aim') { aim(e.clientX, e.clientY); return true; }
   if (Math.hypot(e.clientX - touch.x, e.clientY - touch.y) < TAP) return true;
-  const { kind, hit, x, y } = touch, from = { clientX: x, clientY: y };
+  const { kind, hit, x, y } = touch, from = { clientX: x, clientY: y, touch: true };
   touch = null;
   if (kind === 'stroke') { startStroke(hit); return false; }
   // A node first, selected or not (in Panels, with nodes everywhere, once
@@ -3308,7 +3374,7 @@ function touchUp() {
   // Select: a second tap on the same spot adds a node to a line.
   const again = lastTap && performance.now() - lastTap.at < 350 && Math.hypot(x - lastTap.x, y - lastTap.y) < 24;
   lastTap = again ? null : { x, y, at: performance.now() };
-  if (again && !multiMode) { addNodeAt(x, y); return; }
+  if (again && !multiMode) { addNodeAt(x, y, true); return; }
   const pick = pickSel(x, y, true);
   if (pick && multiMode) toggle(pick);
   else if (pick) select([refOf(design.net, pick.kind, pick.i)]);

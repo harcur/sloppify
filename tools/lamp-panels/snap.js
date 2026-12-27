@@ -13,7 +13,7 @@ const TAU = 2 * Math.PI;
 
 // The switches, in the order shown: points first, then lines, then
 // directions.
-export const SNAPS = ['nodes', 'mids', 'axisPoints', 'lines', 'axes', 'align', 'handles'];
+export const SNAPS = ['nodes', 'crossings', 'mids', 'axisPoints', 'lines', 'axes', 'align', 'handles'];
 export const SNAP_DEFAULTS = Object.fromEntries(SNAPS.map((k) => [k, true]));
 export const cleanSnap = (o) => Object.fromEntries(SNAPS.map((k) => [k, typeof o?.[k] === 'boolean' ? o[k] : SNAP_DEFAULTS[k]]));
 
