@@ -127,7 +127,7 @@ test('drawing freely, taking a line away leaves the rest of an open sketch', () 
   // In Panels too: lines drawn loose aren't swept up by another edit.
   const cut = N.addLines(net, shape, [{ th: 2, t: 0 }, { th: 2, t: 1 }], { sym: {}, snap: 1 });
   assert.equal(N.looseEnds(cut).length, 2);
-  assert.equal(N.looseEnds(N.finishLines(cut)).length, 0);
+  assert.equal(N.looseEnds(N.finishLines(cut, shape)).length, 0);
 });
 
 test('shapes drawn apart stay apart, and one inside another leaves its ring open', () => {

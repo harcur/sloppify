@@ -1028,10 +1028,12 @@ test('from scratch: the pencil draws on a bare lamp, loose ends and all, and Pan
   r = await ready(page, r);
   expect(await pieces(page)).toBeGreaterThan(0);
   const n = await pieces(page);
-  // A wavy line ending in nothing: kept while drawing.
-  await page.mouse.move(lx - w, cy + 3 * w);
+  // A wavy line ending in nothing: kept while drawing. (Between two mirror
+  // lines: across one, it and its copy would close off pieces of their own.)
+  const wx = cx + box.width * 0.02;
+  await page.mouse.move(wx, cy + 3 * w);
   await page.mouse.down();
-  for (let k = 1; k <= 20; k++) await page.mouse.move(lx - w + (k * w) / 10, cy + 3 * w + 6 * Math.sin(k / 3));
+  for (let k = 1; k <= 20; k++) await page.mouse.move(wx + (k * w) / 20, cy + 3 * w + 6 * Math.sin(k / 3));
   await page.mouse.up();
   r = await ready(page, r);
   expect(await pieces(page)).toBe(n);
@@ -1204,4 +1206,79 @@ test('Export has no tools that change lines', async ({ page }) => {
   await page.mouse.up();
   await expect(page.locator('.lp-ctx')).toBeHidden();
   expect(await savedLines(page)).toBe(lines);
+});
+
+// What's drawn, as saved: its lines and nodes, without the rims'.
+const drawn = (page) => page.evaluate(() => {
+  const find = (v) => (v && typeof v === 'object' ? (Array.isArray(v.edges) ? v : Object.values(v).map(find).find((q) => q)) : null);
+  const n = find(JSON.parse(localStorage.getItem('sloppify:lamp-panels:design'))), rim = (i) => n.nodes[i][2];
+  return `${n.edges.filter(([a, b]) => rim(a) < 0 || rim(a) !== rim(b)).length} lines, ${n.nodes.filter((q) => q[2] < 0).length} nodes`;
+});
+
+test('Draw: lines cross without a node; loose ends join, and deleting tidies up', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'a mouse; touch has its own test');
+  await page.addInitScript(() => { if (!localStorage.getItem('sloppify:lamp-panels:settings')) localStorage.setItem('sloppify:lamp-panels:settings', JSON.stringify({ sym: { n: 1, mirror: false } })); });
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await toStage(page, 'Draw');
+  const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height / 2;
+  const line = async (...pts) => {
+    await page.keyboard.press('d');
+    for (const [a, b] of pts) await page.mouse.click(x + a, y + b);
+    await page.keyboard.press('Enter');
+  };
+  const drag = async ([a, b], [c, d]) => {
+    await page.mouse.move(x + a, y + b);
+    await page.mouse.down();
+    await page.mouse.move(x + c, y + d, { steps: 6 });
+  };
+  await canvas(page).focus();
+  await line([30, -90], [30, 110]);
+  await line([-40, 0], [100, 0]);
+  await expect.poll(() => drawn(page)).toBe('2 lines, 4 nodes');
+  await page.keyboard.press('v');
+  // A double-click where they cross joins them; deleting that node parts them.
+  await page.mouse.dblclick(x + 33, y + 4);
+  await expect.poll(() => drawn(page)).toBe('4 lines, 5 nodes');
+  await page.keyboard.press('Delete');
+  await expect.poll(() => drawn(page)).toBe('2 lines, 4 nodes');
+  // An end dropped on another node joins it.
+  await drag([100, 0], [30, 110]);
+  await expect(canvas(page)).toHaveAttribute('data-snap', 'node');
+  await page.mouse.up();
+  await expect.poll(() => drawn(page)).toBe('2 lines, 3 nodes');
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Escape');
+  await expect.poll(() => drawn(page)).toBe('2 lines, 4 nodes');
+  // Dropped on the line it cuts it in two; deleting its line heals that.
+  await drag([100, 0], [34, 60]);
+  await expect(canvas(page)).toHaveAttribute('data-snap', 'line');
+  await page.mouse.up();
+  await expect.poll(() => drawn(page)).toBe('3 lines, 4 nodes');
+  await page.keyboard.press('Escape');
+  await page.mouse.click(x - 20, y + 12);
+  await page.keyboard.press('Delete');
+  await expect.poll(() => drawn(page)).toBe('1 lines, 2 nodes');
+});
+
+test('touch: a loose end dropped on a node joins it', async ({ page, isMobile, browserName }) => {
+  test.skip(!isMobile || browserName !== 'chromium', 'real touches need Chromium on a phone');
+  await page.addInitScript(() => localStorage.setItem('sloppify:lamp-panels:settings', JSON.stringify({ sym: { n: 1, mirror: false } })));
+  await page.goto('./tools/lamp-panels/');
+  await ready(page);
+  await toStage(page, 'Draw');
+  const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.5, f = await fingers(page);
+  const tap = async (a, b) => { await f.down([a, b]); await f.up(); };
+  await tapTool(page, 'draw');
+  for (const [p, q] of [[[20, -20], [20, 80]], [[-60, 30], [90, 30]]]) {
+    await tap(x + p[0], y + p[1]);
+    await tap(x + q[0], y + q[1]);
+    await tap(x + q[0], y + q[1]);
+  }
+  await expect.poll(() => drawn(page)).toBe('2 lines, 4 nodes');
+  await tapTool(page, 'select');
+  await f.down([x + 90, y + 30]);
+  await f.move([[x + 90, y + 30]], [[x + 22, y + 76]]);
+  await f.up();
+  await expect.poll(() => drawn(page)).toBe('2 lines, 3 nodes');
 });

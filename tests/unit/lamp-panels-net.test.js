@@ -631,7 +631,7 @@ test('drawing freely keeps loose lines out of the pieces, and finishing takes th
   assert.equal(pieces(drawn, shape), pieces(net, shape), 'the pieces stay as they were');
   // No piece outline runs out along a loose line and back.
   for (const g of N.faces(drawn, shape)) for (let k = 0; k < g.he.length; k++) assert.notEqual(g.he[k] >> 1, g.he[(k + 1) % g.he.length] >> 1);
-  const done = N.finishLines(drawn);
+  const done = N.finishLines(drawn, shape);
   assert.equal(N.looseEnds(done).length, 0);
   assert.equal(pieces(done, shape), pieces(net, shape));
 });

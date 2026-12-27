@@ -106,6 +106,6 @@ export function fillGaps(net, shape, profile, kind, opts, from = null) {
   }
   // Shapes drawn apart, inside a new piece, are joined to what's round them:
   // a piece can't have a hole in it.
-  const out = N.addPaths(net, shape, paths, { maps: [(q) => q], snap: 1.5, minArea: 0.12 * opts.size * opts.size, removeNew: true, join: G.near });
+  const out = N.addPaths(net, shape, paths, { maps: [(q) => q], snap: 1.5, minArea: 0.12 * opts.size * opts.size, removeNew: true, join: G.near, over: false });
   return out.edges.length === net.edges.length ? net : out;
 }
