@@ -23,6 +23,8 @@ export function createView(canvas) {
   let ghost = true, ghostCells = null;
   // Which of it is glass (a test of th, t); the rest is a gap, only hinted at.
   let glassAt = null;
+  // How the pieces fit (Panels): seams to mark; the glass is plain then.
+  let fitted = null;
   // Render: the finished lamp drawn with WebGL on a canvas behind this one
   // (made when first wanted), this one then showing only what's drawn over it.
   let render = null, gl = null, glCanvas = null, sceneOf = null, sceneJig = null;
@@ -40,7 +42,7 @@ export function createView(canvas) {
     const v = (n) => cs.getPropertyValue(n).trim();
     colors = {
       glass: v('--lp-glass'), back: v('--lp-back'), stamp: v('--lp-stamp'), lead: v('--lp-lead'),
-      warn: v('--danger'), sel: v('--tool'), line: v('--lp-wire'), text: v('--text'), bg: v('--lp-bg'), gap: v('--lp-gap'), ghost: v('--lp-ghost'),
+      warn: v('--danger'), sel: v('--tool'), line: v('--lp-wire'), wire: v('--lp-edge'), text: v('--text'), bg: v('--lp-bg'), gap: v('--lp-gap'), ghost: v('--lp-ghost'),
     };
   };
 
@@ -212,12 +214,12 @@ export function createView(canvas) {
       o.sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.closePath();
       if (o.part === 'gap') {
-        ctx.fillStyle = colors.gap;
+        ctx.fillStyle = fitted ? colors.lead : colors.gap;
         ctx.fill();
         continue;
       }
       const outside = dot(o.n, o.face.n) > 0.5, inside = dot(o.n, o.face.n) < -0.5;
-      ctx.fillStyle = inside ? colors.back : o.face.tint ? hexOf(o.face.tint) : o.face.kind >= 0 ? colors.stamp : colors.glass;
+      ctx.fillStyle = inside ? colors.back : fitted ? colors.glass : o.face.tint ? hexOf(o.face.tint) : o.face.kind >= 0 ? colors.stamp : colors.glass;
       ctx.fill();
       ctx.fillStyle = '#000';
       ctx.globalAlpha = o.part === 'side' ? 0.35 : 0.28 * (1 - o.lit);
@@ -293,6 +295,7 @@ export function createView(canvas) {
     if (bare && wires) drawWires();
     if ((ghost || glassAt) && !bare && mesh) drawGhost(light);
     if (!bare && wires) drawWires();
+    if (fitted && !bare && mesh) drawFit();
     drawTop();
   }
 
@@ -489,6 +492,20 @@ export function createView(canvas) {
     ctx.beginPath();
     for (const w of wires) trace(w.pts, w.n, false, true);
     ctx.stroke();
+    ctx.lineCap = 'butt';
+  }
+
+  // Every seam, thin where the pieces meet as asked, then wider in amber and
+  // wider still in red the more gap or step there is.
+  function drawFit() {
+    ctx.lineCap = 'round';
+    [[colors.wire, 1], [colors.gap, 3.5], [colors.warn, 6]].forEach(([colour, w], level) => {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = w * dpr;
+      ctx.beginPath();
+      for (const s of fitted.seams) if (s.level === level) for (const e of s.edges) trace(e, [s.n, s.n], false, false);
+      ctx.stroke();
+    });
     ctx.lineCap = 'butt';
   }
 
@@ -730,6 +747,7 @@ export function createView(canvas) {
     },
     // Lines drawn on the bare surface: [{pts, n}] (points and their normals).
     setGlass(fn) { if (glassAt !== fn) { glassAt = fn; redraw(); } },
+    setFit(f) { if (fitted !== f) { fitted = f; redraw(); } },
     setWires(list) { wires = list; redraw(); },
     setOverlays(list) { overlays = list; redraw(); },
     setLabels(l) { labels = l; redraw(); },

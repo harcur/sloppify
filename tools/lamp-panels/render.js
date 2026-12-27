@@ -4,8 +4,8 @@
 /**
  * The finished lamp, drawn with WebGL: every piece as glass of its real
  * thickness, one even colour, with the lead lines as a black
- * band round every piece, on both faces, as wide as the gap and the foil
- * over its edge. Kept simple on purpose: no lighting to speak of, just
+ * band along every seam, on both faces, as wide as the gap and the foil
+ * over the edges beside it. Kept simple on purpose: no lighting to speak of, just
  * glow and a hint of shading so the shape reads. Optionally the piece
  * holder (jig, see jig.js) shows on the glass. Draws only
  * when asked, with the editor's camera.
@@ -204,6 +204,90 @@ export function glassFaces(glass) {
 }
 
 /**
+ * The lead lines as triangles [a, b, c, normal], `o` mm out from the pieces'
+ * planes. Each piece has a band over its own edge, `foil` mm in from where
+ * the glass is cut; a strip joins it to its neighbour's band, and where
+ * lines meet a patch joins them all. Every part shares its corners with the
+ * next, so there are no spikes or steps where pieces fold apart. Where the
+ * cut gets wider from one neighbour to the next, the line widens gradually
+ * along the edge (never narrower than the cut).
+ */
+export function leadSeams(mesh, pieces, gap, foil, o) {
+  const V = mesh.verts, out = [], at = new Map();
+  const vx = (i) => [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]];
+  const edge = new Map();
+  pieces.forEach((p, pi) => { const v = mesh.faces[p.face ?? pi].v; v.forEach((a, i) => edge.set(`${a},${v[(i + 1) % v.length]}`, [pi, i])); });
+  const parts = pieces.map((p, pi) => {
+    const v = mesh.faces[p.face ?? pi].v, n = v.length;
+    if (!p.ref || p.ref.length !== n || n < 3) return null;
+    // Long edges in steps, alike on both sides, for the width to change over.
+    const poly = [], cut = [], first = [], count = [], shared = [];
+    v.forEach((a, i) => {
+      const b = v[(i + 1) % n], A = p.ref[i], B = p.ref[(i + 1) % n], two = edge.has(`${b},${a}`);
+      const l = Math.hypot(...sub(vx(a), vx(b))), m = Math.max(1, Math.min(16, Math.ceil(l / 5)));
+      first.push(poly.length); count.push(m);
+      for (let k = 0; k < m; k++) {
+        poly.push([A[0] + ((B[0] - A[0]) * k) / m, A[1] + ((B[1] - A[1]) * k) / m]);
+        cut.push(p.insets[i]); shared.push(two);
+      }
+    });
+    const N = poly.length, wide = cut.slice(), len = [], dir = [];
+    poly.forEach((q, i) => { const r = poly[(i + 1) % N], l = Math.hypot(r[0] - q[0], r[1] - q[1]) || 1e-9; len.push(l); dir.push([(r[0] - q[0]) / l, (r[1] - q[1]) / l]); });
+    const run = (i, j) => shared[i] && shared[j] && dir[i][0] * dir[j][0] + dir[i][1] * dir[j][1] > 0.8;
+    const ease = (i, j) => { if (run(i, j)) wide[j] = Math.max(wide[j], wide[i] - 0.05 * (len[i] + len[j])); };
+    for (let r = 0; r < 2; r++) {
+      for (let i = 0; i < N; i++) ease(i, (i + 1) % N);
+      for (let i = N - 1; i >= 0; i--) ease((i + 1) % N, i);
+    }
+    const mid = poly.reduce((a, q) => [a[0] + q[0] / N, a[1] + q[1] / N], [0, 0]);
+    const lip = offsetPolygon(poly, cut.map((d) => Math.max(0, d - 0.45 * gap))) || poly;
+    const inner = offsetPolygon(poly, wide.map((d) => d + foil)) || poly.map(() => mid);
+    const { c, e1, e2, n: nn } = p.frame;
+    const to3 = (q) => [0, 1, 2].map((k) => c[k] + e1[k] * q[0] + e2[k] * q[1] + nn[k] * o);
+    return { v, first, count, n: nn, L: lip.map(to3), I: inner.map(to3) };
+  });
+  const quad = (a, b, c, d, n) => { out.push([a, b, c, n], [a, c, d, n]); };
+  parts.forEach((P, pi) => {
+    if (!P) return;
+    const N = P.L.length;
+    for (let i = 0; i < N; i++) { const j = (i + 1) % N; quad(P.L[i], P.L[j], P.I[j], P.I[i], P.n); }
+    P.v.forEach((a, i) => {
+      if (!at.has(a)) at.set(a, []);
+      at.get(a).push([pi, i]);
+      const t = edge.get(`${P.v[(i + 1) % P.v.length]},${a}`), Q = t && parts[t[0]];
+      if (!Q || t[0] <= pi) return;
+      const n = norm(add(P.n, Q.n)), m = P.count[i], M = Q.L.length;
+      for (let k = 0; k < m; k++) {
+        const s = P.first[i] + k, r = Q.first[t[1]] + m - 1 - k;
+        quad(P.L[s], P.L[(s + 1) % N], Q.L[r], Q.L[(r + 1) % M], n);
+      }
+    });
+  });
+  // Where three or more pieces meet, the space between their corners.
+  for (const [a, ring] of at) {
+    if (ring.length < 3) continue;
+    const before = ([pi, i]) => { const v = parts[pi].v; return edge.get(`${a},${v[(i + v.length - 1) % v.length]}`); };
+    const start = ring.find((r) => !before(r)) || ring[0], pts = [];
+    let cur = start, n = [0, 0, 0];
+    for (let g = 0; g < ring.length && cur; g++) {
+      const P = parts[cur[0]];
+      pts.push(P.L[P.first[cur[1]]]);
+      n = add(n, P.n);
+      // (Round the node the same way each time: over the line that comes in
+      // to it here, or the one that leaves.)
+      const next = edge.get(`${P.v[(cur[1] + 1) % P.v.length]},${a}`);
+      if (!next) break;
+      const Q = parts[next[0]];
+      cur = Q ? [next[0], (next[1] + 1) % Q.v.length] : null;
+      if (cur && cur[0] === start[0] && cur[1] === start[1]) break;
+    }
+    n = norm(n);
+    for (let k = 1; k + 1 < pts.length; k++) out.push([pts[0], pts[k], pts[k + 1], n]);
+  }
+  return out;
+}
+
+/**
  * The scene as one list of triangles: position, normal, colour (linear) and
  * kind (0 glass, 1 lead, 3 jig) per vertex.
  * mesh: { verts, faces }; pieces: the pattern's pieces (cut, frame, tint);
@@ -215,28 +299,22 @@ export function buildScene(mesh, pieces, glass, jig = null) {
   const tri = (a, b, c, na, nb, nc, col, k) => { push(a, na, col, k); push(b, nb, col, k); push(c, nc, col, k); };
   const [lo, hi] = glassFaces(glass);
   
-  // Lead lines: on both faces of every piece, a black band round its edge,
-  // from 1 mm past the line between it and its neighbours (so the two
-  // bands overlap where the pieces fold apart) to `foil` mm in from its cut edge, where the foil wraps over
-  // the glass; and the glass's own edges black, so the gap between pieces
-  // is filled whichever way it's seen. (With the jig showing, there are no
-  // lead lines yet: it's what holds the pieces before they're soldered.)
+  // Lead lines: seams joined up over the whole lamp (leadSeams), on both
+  // faces; and the glass's own edges black, so the gap between pieces is
+  // filled whichever way it's seen. (With the jig showing, there are no lead
+  // lines yet: it's what holds the pieces before they're soldered.)
   const foil = glass.foil ?? 1.6, lift = 0.15, black = [0, 0, 0];
-  if (!jig) pieces.forEach((p) => {
-    if (!p.ref || p.ref.length < 3) return;
-    const { c, e1, e2, n } = p.frame, m = mul(n, -1);
-    const at = (q, o) => [0, 1, 2].map((k) => c[k] + e1[k] * q[0] + e2[k] * q[1] + n[k] * o);
-    const outer = offsetPolygon(p.ref, p.insets.map((d) => (d > 0 ? -1 : 0))) || p.ref;
-    const inner = offsetPolygon(p.ref, p.insets.map((d) => d + foil));
-    for (const [o, nn] of [[hi + lift, n], [lo - lift, m]]) {
-      if (!inner) { for (const [a, b, d] of triangulate(outer)) tri(at(outer[a], o), at(outer[b], o), at(outer[d], o), nn, nn, nn, black, 1); continue; }
-      const k = outer.length;
-      for (let i = 0; i < k; i++) {
-        const j = (i + 1) % k, A = at(outer[i], o), B = at(outer[j], o), C = at(inner[j], o), D = at(inner[i], o);
-        tri(A, B, C, nn, nn, nn, black, 1);
-        tri(A, C, D, nn, nn, nn, black, 1);
+  if (!jig) {
+    for (const [o, side] of [[hi + lift, 1], [lo - lift, -1]]) {
+      for (const [a, b, c, n] of leadSeams(mesh, pieces, glass.gap ?? 1, foil, o)) {
+        const m = side > 0 ? n : mul(n, -1);
+        tri(a, b, c, m, m, m, black, 1);
       }
     }
+  }
+  if (!jig) pieces.forEach((p) => {
+    const { c, e1, e2, n } = p.frame;
+    const at = (q, o) => [0, 1, 2].map((k) => c[k] + e1[k] * q[0] + e2[k] * q[1] + n[k] * o);
     if (p.cut && p.cut.length >= 3) {
       const top = p.cut.map((q) => at(q, hi)), bot = p.cut.map((q) => at(q, lo)), k = p.cut.length;
       for (let i = 0; i < k; i++) {

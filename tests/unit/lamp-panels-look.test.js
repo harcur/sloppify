@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import { PRESETS, buildShape, cleanProfile } from '../../tools/lamp-panels/shape.js';
 import * as N from '../../tools/lamp-panels/net.js';
 import { layoutNet } from '../../tools/lamp-panels/convert.js';
-import { computeMesh } from '../../tools/lamp-panels/compute.js';
-import { buildPattern, piecesSVG } from '../../tools/lamp-panels/pattern.js';
+import { computeMesh, compute } from '../../tools/lamp-panels/compute.js';
+import { buildPattern, piecesSVG, seamFit } from '../../tools/lamp-panels/pattern.js';
 import { PALETTE, setTint, tintFaces, carryTints, cleanTints, compactTints, hexOf } from '../../tools/lamp-panels/tint.js';
-import { triangulate, buildScene } from '../../tools/lamp-panels/render.js';
+import { triangulate, buildScene, leadSeams } from '../../tools/lamp-panels/render.js';
 import { buildJig, segmentsOf, partsOf, stl } from '../../tools/lamp-panels/jig.js';
 import { encodeHandoff, decodeHandoff } from '../../shared/handoff.js';
 
@@ -302,4 +302,56 @@ test('a holder for two segments, turned one segment, is the holder for the next 
     worst = Math.max(worst, best);
   }
   assert.ok(worst < 0.1, `turned holder ${worst.toFixed(3)} mm off the next`);
+});
+
+// How far apart, across the seam, the two pieces' edges are at each vertex.
+function apart(r) {
+  const P = r.pattern.pieces, at = (i, v) => { const p = P[i], [x, y] = p.ref[r.faces[i].v.indexOf(v)], { c, e1, e2 } = p.frame; return [0, 1, 2].map((d) => c[d] + e1[d] * x + e2[d] * y); };
+  let worst = 0;
+  for (const s of seamFit(r, r.pattern, GLASS)) {
+    const m = P[s.a].frame.n.map((x, d) => x + P[s.b].frame.n[d]), l = Math.hypot(...m);
+    for (const [v] of s.edges) {
+      const d = at(s.a, v).map((x, k) => x - at(s.b, v)[k]), h = d.reduce((a, x, k) => a + (x * m[k]) / l, 0);
+      worst = Math.max(worst, Math.hypot(...d.map((x, k) => x - (h * m[k]) / l)));
+    }
+  }
+  return worst;
+}
+
+test('a line with a node along it, or a curve, leaves no empty space between flat pieces', () => {
+  const big = layoutNet(shape, profile, 'rows', { sym: SYM, size: 120 });
+  const k = big.edges.findIndex((e) => { const a = big.nodes[e.a], b = big.nodes[e.b]; return a.rim < 0 && b.rim < 0 && Math.abs(a.t - b.t) < 0.02; });
+  assert.ok(k >= 0);
+  const plain = compute({ shape: profile, net: big, tints: [] }, { glass: GLASS });
+  const split = compute({ shape: profile, net: N.splitLines(big, shape, [k], SYM).net || N.splitLines(big, shape, [k], SYM), tints: [] }, { glass: GLASS });
+  const curved = compute({ shape: profile, net: N.curveLines(big, shape, [k], SYM), tints: [] }, { glass: GLASS });
+  for (const [name, r] of [['straight', plain], ['with a node', split], ['curved', curved]]) assert.ok(apart(r) < 0.6, `${name}: ${apart(r).toFixed(2)} mm`);
+  // The node changes next to nothing.
+  const gap = (r) => Math.max(...seamFit(r, r.pattern, GLASS).map((s) => s.gap));
+  assert.ok(Math.abs(gap(plain) - gap(split)) < 0.3);
+});
+
+test('lead lines join up: no edge left loose inside, and no spikes', () => {
+  const mesh = computeMesh({ shape: profile, net, tints: [] }, {}), pattern = buildPattern(mesh, GLASS);
+  const T = leadSeams(mesh, pattern.pieces, GLASS.gap, 1.6, 3), count = new Map();
+  const key = (p) => p.map((x) => Math.round(x * 100)).join();
+  for (const t of T) {
+    assert.ok(t.flat().every(Number.isFinite));
+    const K = [key(t[0]), key(t[1]), key(t[2])];
+    if (new Set(K).size < 3) continue;
+    K.forEach((a, i) => { const b = K[(i + 1) % 3], e = a < b ? `${a}|${b}` : `${b}|${a}`; count.set(e, (count.get(e) || 0) + 1); });
+  }
+  // Loose edges are only those along the glass and the two rims: from any
+  // point of them, two go on.
+  const ends = new Map();
+  for (const [e, c] of count) if (c === 1) for (const p of e.split('|')) ends.set(p, (ends.get(p) || 0) + 1);
+  const odd = [...ends.values()].filter((x) => x % 2).length;
+  assert.equal(odd, 0);
+});
+
+test('a worker that numbers the points another way is noticed', () => {
+  const sum = N.numbering(net, shape);
+  assert.ok(N.sameNumbering(structuredClone(sum), N.numbering(structuredClone(net), shape)));
+  assert.ok(!N.sameNumbering(undefined, sum));
+  assert.ok(!N.sameNumbering(N.numbering(N.splitLines(net, shape, [60], {}).net || N.splitLines(net, shape, [60], {}), shape), sum));
 });

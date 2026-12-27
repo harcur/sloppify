@@ -10,12 +10,12 @@ import { optionsSheet } from '../../shared/sheet.js';
 import { icon } from '../../shared/icons.js';
 import { sourceUrl } from '../../shared/config.js';
 import { strings } from './strings.js';
-import { PRESETS, buildShape, cleanProfile, regularPolygon, TAU, wrap, dot, sub, add, mul, dist } from './shape.js';
+import { PRESETS, buildShape, cleanProfile, regularPolygon, TAU, wrap, dot, sub, add, mul, norm, dist } from './shape.js';
 import * as E from './edit.js';
 import * as N from './net.js';
 import { createView } from './view.js';
 import { createProfileEditor } from './profile.js';
-import { sheetSVG, piecesSVG, buildPattern } from './pattern.js';
+import { sheetSVG, piecesSVG, buildPattern, seamFit } from './pattern.js';
 import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { netFromDesign } from './convert.js';
@@ -41,14 +41,15 @@ const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
-const TOOLS = ['select', 'draw', 'pencil', 'svg', 'cut', 'stamp', 'fill', 'paint', 'hold', 'sculpt', 'erase', 'look'];
+const TOOLS = ['select', 'draw', 'pencil', 'svg', 'stamp', 'fill', 'open', 'paint', 'hold', 'sculpt', 'erase', 'look'];
 // The stages of a design, left to right: shape the lamp, draw its lines on
 // it, make panels of them, then print. Each has only the tools for its job.
 const STAGES = ['sculpt', 'draw', 'panels', 'export'];
 const STAGE_TOOLS = {
   sculpt: ['sculpt'],
-  draw: ['select', 'draw', 'pencil', 'svg', 'erase'],
-  panels: ['select', 'cut', 'stamp', 'fill', 'paint'],
+  draw: ['select', 'draw', 'pencil', 'svg', 'stamp', 'fill', 'open', 'erase'],
+  // (Looking over how the pieces fit, and nudging them: no more.)
+  panels: ['select'],
   // (Nothing that changes the lines: they're done by now.)
   export: ['look', 'paint', 'hold'],
 };
@@ -60,7 +61,7 @@ const COPIES = ['one', 'pair', 'all'];
 const GAP_KINDS = ['rows', 'columns', 'organic'];
 const SCULPT_MODES = ['raise', 'lower', 'smooth'];
 const DEFAULTS = {
-  tool: 'sculpt', stage: 'sculpt', size: 45, labels: false, solid: true, ghost: true, magnet: true, snap: { ...SNAP_DEFAULTS },
+  tool: 'sculpt', stage: 'sculpt', size: 45, labels: false, fit: true, solid: true, ghost: true, magnet: true, snap: { ...SNAP_DEFAULTS },
   sym: { n: 6, mirror: true },
   stamp: { sides: 6, width: 60, turn: 0, follow: true },
   hole: false,
@@ -100,6 +101,7 @@ function cleanSettings(s) {
     stage: STAGES.includes(o.stage) ? o.stage : DEFAULTS.stage,
     size: num(o.size, 10, 300, DEFAULTS.size),
     labels: o.labels === true,
+    fit: typeof o.fit === 'boolean' ? o.fit : DEFAULTS.fit,
     solid: typeof o.solid === 'boolean' ? o.solid : DEFAULTS.solid,
     ghost: typeof o.ghost === 'boolean' ? o.ghost : DEFAULTS.ghost,
     magnet: typeof o.magnet === 'boolean' ? o.magnet : DEFAULTS.magnet,
@@ -179,10 +181,11 @@ function loadDesign(src) {
   // own) become curves, and lines cut off from the rest (left by those
   // older versions) are joined up; since, lines drawn apart are kept apart.
   // Slivers along mirror lines (a line and its copy just apart) close up, a
-  // copy that strayed from the rest goes back, and spare rim nodes go.
+  // copy that strayed from the rest goes back, spare
+  // rim nodes go, and a node only some copies have is added to the rest.
   if (net) {
     const sh = buildShape(shapeDef), sym = editOpts().sym, base = net.curves === 1 ? net : N.mend(N.legacyCurves(net, sh), sh, sym);
-    return { shape: shapeDef, net: N.tidyRims(N.alignCopies(N.mendMirrorSlivers(base, sh, sym), sh, sym)), tints: cleanTints(src.tints), hold: cleanHold(src.hold) };
+    return { shape: shapeDef, net: N.matchNodes(N.tidyRims(N.alignCopies(N.mendMirrorSlivers(base, sh, sym), sh, sym)), sh, sym), tints: cleanTints(src.tints), hold: cleanHold(src.hold) };
   }
   if (!Array.isArray(src.panels) && !Array.isArray(src.seeds)) return null;
   try {
@@ -340,7 +343,7 @@ const ICONS = {
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   done: '<path d="M5 12l5 5 9-10"/>',
   multi: '<path d="M3 3h8v8H3zM13 13h8v8h-8z"/><path d="M17 3v6M14 6h6"/>',
-  cut: '<path d="M4 20L20 4"/><path d="M14 4l6 0 0 6" stroke-dasharray="2 2"/><path d="M3 9l6-6M15 21l6-6"/>',
+  open: '<path d="M12 3l8 6-3 11H7L4 9z" stroke-dasharray="3 2.2"/><path d="M9.5 10.5l5 5M14.5 10.5l-5 5"/>',
   merge: '<path d="M3 5h8v14H3zM13 5h8v14h-8z" stroke-dasharray="3 2"/><path d="M8 12h8M13 9l3 3-3 3"/>',
   keys: '<path d="M2 6h20v12H2z"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" stroke-linecap="round"/>',
 };
@@ -369,7 +372,7 @@ const view = createView(canvas);
 view.setGhost(settings.ghost);
 const viewHelp = h('p', { class: 'lp-help lp-view-help', id: 'lp-view-help' }, T('viewHelp'));
 const status = h('p', { class: 'lp-state', role: 'status' }, name);
-const TOOL_KEYS = { select: 'v', draw: 'd', pencil: 'w', svg: 'i', cut: 'k', stamp: 's', fill: 'f', paint: 'p', hold: 't', sculpt: 'b', erase: 'e', look: 'v' };
+const TOOL_KEYS = { select: 'v', draw: 'd', pencil: 'w', svg: 'i', stamp: 's', fill: 'f', open: 'h', paint: 'p', hold: 't', sculpt: 'b', erase: 'e', look: 'v' };
 const toolBtns = TOOLS.map((k) => toolBtn(k, T(`cap.${k}`), T(`tool.${k}`), TOOL_KEYS[k], {
   'data-tool': k, 'aria-pressed': String(settings.tool === k), onclick: () => toolClick(k),
 }));
@@ -386,23 +389,22 @@ document.body.append(optSheet.sheet);
 // kinds of selection it works on.
 const ctxInfo = h('span', { class: 'lp-ctx-info' });
 const CTX = [
-  ['merge', 'merge', ['piece', 'node'], () => mergeSel(), 'J'],
+  ['merge', 'merge', ['node'], () => mergeSel(), 'J'],
   ['split', 'split', ['line'], () => splitSel(), 'N'],
   ['curve', 'curve', ['line'], () => curveSel(1), 'U'],
   ['straight', 'straight', ['line'], () => straightenSel(), 'Shift+L'],
   ['smooth', 'smooth', ['node'], () => nodeKindSel(false), 'Shift+S'],
   ['corner', 'corner', ['node'], () => nodeKindSel(true), 'Shift+C'],
-  ['hole', 'hole', ['piece'], () => holeSel(), 'H'],
-  ['paint', 'paint', ['piece'], () => paintSel(), ''],
-  ['fill', 'fill', ['piece'], () => fillSel(), ''],
-  ['relax', 'relax', ['node', 'line', 'piece'], () => relaxSel(), 'R'],
-  ['in', 'in', ['node', 'line', 'piece'], () => pushSel(-1), 'PageDown'],
-  ['out', 'out', ['node', 'line', 'piece'], () => pushSel(1), 'PageUp'],
+  ['relax', 'relax', ['node', 'line'], () => relaxSel(), 'R'],
+  ['in', 'in', ['node', 'line'], () => pushSel(-1), 'PageDown'],
+  ['out', 'out', ['node', 'line'], () => pushSel(1), 'PageUp'],
 ].map(([k, n, kinds, fn, keys]) => { const b = ctxBtn(n, T(`ctxcap.${k}`), T(`ctx.${k}`), keys, fn); b.kinds = kinds; b.key = k; return b; });
 const ctxMulti = ctxBtn('multi', T('ctxcap.multi'), T('ctx.multi'), 'Control+Click', () => { multiMode = !multiMode; showSelection(); announce(T(multiMode ? 'multiOn' : 'multiOff')); });
+const ctxDelete = ctxBtn('trash', T('ctxcap.delete'), T('ctx.delete'), 'Delete', () => deleteSel());
+// In Panels only small adjustments; a piece there just shows how it fits.
+const ADJUST = ['relax', 'in', 'out'];
 const ctxBar = h('div', { class: 'lp-ctx', role: 'toolbar', 'aria-label': T('ctx.label'), hidden: true },
-  ctxInfo, CTX, ctxMulti,
-  ctxBtn('trash', T('ctxcap.delete'), T('ctx.delete'), 'Delete', () => deleteSel()),
+  ctxInfo, CTX, ctxMulti, ctxDelete,
   ctxBtn('done', T('ctxcap.done'), T('ctx.done'), 'Escape', () => { multiMode = false; select([]); canvas.focus(); }));
 
 // What the current tool does, and its settings.
@@ -442,7 +444,7 @@ document.body.append(svgInput);
 // What a tool does: folded away under its settings, open where it has none.
 const toolHelp = (k) => h('details', { class: 'lp-tool-help' }, h('summary', {}, T('howItWorks')), h('p', { class: 'lp-help' }, T(`help.${k}`)));
 // The magnet (Q), on or off, and while it's on, what it snaps to.
-const MAGNET_TOOLS = ['draw', 'pencil', 'cut'];
+const MAGNET_TOOLS = ['draw', 'pencil'];
 function setMagnet(on) {
   settings.magnet = on;
   save(); refreshFields();
@@ -470,7 +472,7 @@ const holdClearBtn = () => { const b = btn(T('hold.clear'), () => setHold([])); 
 const toolOpts = {
   look: h('div', {}, toolHelp('look')),
   select: h('div', {}, toolHelp('select')),
-  cut: h('div', {}, toolHelp('cut'), magnetField()),
+  open: h('div', {}, toolHelp('open')),
   pencil: h('div', {}, toolHelp('pencil'),
     keep(sliderField(T('pencil.smooth'), () => settings.pencil.smooth, (v) => { settings.pencil.smooth = v; save(); }, { min: 1, max: 10, step: 1 })),
     magnetField()),
@@ -526,6 +528,7 @@ function setStage(k) {
   magnetBtn.hidden = !MAGNET_TOOLS.some((n) => list.includes(n));
   for (const b of [...stageBtns, ...boxBtns]) if (b.dataset.stage) b.setAttribute('aria-pressed', String(b.dataset.stage === k));
   canvas.dataset.stage = k;
+  document.body.dataset.stage = k;
   if (!list.includes(settings.tool)) setTool(list[0]);
   else { showBare(); save(); }
   if (was !== k) {
@@ -540,7 +543,6 @@ function setTool(k) {
   if (popTool && popTool !== k) closePop();
   if (k !== 'draw') cancelDraw(true);
   if (k !== 'svg') { place = null; svgBar.hidden = true; }
-  if (k !== 'cut') cutStart = null;
   if (k !== 'select') { sel = []; multiMode = false; ctxBar.hidden = true; }
   const marks = (settings.tool === 'hold') !== (k === 'hold');
   settings.tool = k;
@@ -722,17 +724,26 @@ const drawTab = h('div', {},
 const symChanged = () => { jigNote.refresh(); if (settings.jig.show) updateRender(); view.setOverlays(restOverlays()); };
 // Panels: what the lines close off is glass, the rest stays open until
 // it's filled.
+// How the pieces fit: seams marked by how far they are from the gap asked
+// for, and the worst of them listed.
+const fitList = h('ul', { class: 'lp-checks' });
+const fitLegend = h('ul', { class: 'lp-legend' }, ['ok', 'some', 'wide'].map((k) => h('li', { class: `lp-fit-${k}` }, T(`fit.${k}`))));
 const gapNote = h('p', { class: 'lp-help' });
 const gapBtn = btn(T('gaps.fill'), () => fillAllGaps(), 'btn btn-primary');
+const gapSection = section('gaps', T('gaps'), true,
+  gapNote,
+  keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; save(); refreshFields(); }, { min: 10, max: 300 })),
+  keep(gapKindField()),
+  h('div', { class: 'lp-buttons' }, gapBtn),
+  about('gaps.help'));
 const panelsTab = h('div', {},
-  section('gaps', T('gaps'), true,
-    gapNote,
-    keep(numberField(T('size'), () => settings.size, (v) => { settings.size = v; save(); refreshFields(); }, { min: 10, max: 300 })),
-    keep(gapKindField()),
-    h('div', { class: 'lp-buttons' }, gapBtn),
-    about('gaps.help')),
+  section('fit', T('fitTitle'), true,
+    keep(checkField(T('fit.show'), () => settings.fit, (v) => { settings.fit = v; save(); showMesh(); refreshFields(); })),
+    fitLegend, fitList,
+    about('fit.help')),
+  gapSection,
   section('check', T('check'), true, h('p', { class: 'lp-help' }, T('checkHelp')), looseRow, checks),
-  section('flat', T('flat'), true,
+  section('flat', T('flat'), false,
     keep(numberField(T('fit'), () => settings.glass.fit, (v) => { settings.glass.fit = v; recomputeSetting(); }, { min: 0, max: 5, step: 0.5 })),
     h('div', { class: 'lp-buttons' },
       btn(T('flattenAll'), () => flattenAll()),
@@ -1096,7 +1107,7 @@ const fillAllGaps = () => fillGapsAt();
 function showGaps() {
   const c = coverage(design.net, shape);
   gapNote.textContent = T(`gaps.${c}`);
-  gapBtn.disabled = c === 'closed';
+  gapSection.hidden = c === 'closed';
 }
 
 function flattenSculpt() {
@@ -1146,7 +1157,7 @@ function showBare() {
     // Panels: the glass, with the gaps left empty and the lines that are
     // part of no piece drawn over them. Export has only the glass.
     view.setAreas(null);
-    if (settings.stage !== 'panels') { view.setWires(null); view.setGlass(null); return; }
+    if (settings.stage !== 'panels') { view.setWires(null); view.setGlass(null); view.setFit(null); return; }
     if (gapsFor?.net !== net || gapsFor.shape !== shape) {
       const F = N.faces(net, shape), parts = new Set(F.flatMap((f) => f.he.map((e) => e >> 1))), used = new Set(net.edges.keys());
       // (A line that sticks out past the pieces, where it crosses others, is
@@ -1156,9 +1167,11 @@ function showBare() {
     }
     view.setWires(gapsFor.list);
     view.setGlass(gapsFor.glass);
+    showFit();
     return;
   }
   view.setGlass(null);
+  view.setFit(null);
   if (wiresFor?.net !== net || wiresFor.shape !== shape || wiresFor.tints !== design.tints) {
     const list = net.edges.map((_, k) => wireAt(net, k));
     const F = N.faces(net, shape), holes = new Set(N.holeFaces(net, shape)), tint = tintFaces(net, shape, design.tints);
@@ -1253,6 +1266,15 @@ try {
     const j = job;
     job = null;
     if (!j || e.data.id !== j.id) return;
+    // An answer numbered some other way (a worker still cached from an older
+    // version of the page) would draw everything between the wrong points:
+    // from then on it's worked out here.
+    if (!e.data.error && !N.sameNumbering(e.data.sum, N.numbering(j.net, j.shape))) {
+      worker.terminate();
+      worker = null;
+      if (!computeFrame) computeFrame = requestAnimationFrame(runCompute);
+      return;
+    }
     if (e.data.error) failed(j.id, e.data.error);
     else finish(j.id, { net: j.net, verts: e.data.verts, faces: e.data.faces, pattern: e.data.pattern });
     if (rev !== j.id && !computeFrame) computeFrame = requestAnimationFrame(runCompute);
@@ -1279,7 +1301,7 @@ function runCompute() {
   if (job) return;
   const id = rev;
   if (worker) {
-    job = { id, net: design.net };
+    job = { id, net: design.net, shape };
     worker.postMessage({ id, design: { shape: design.shape, net: design.net, tints: design.tints }, glass: settings.glass });
     return;
   }
@@ -1346,7 +1368,60 @@ function showMesh() {
     pieces = pieces.map((p, i) => ({ ...p, tint: mark(p.face ?? i) }));
   }
   view.setMesh({ verts: r.verts, faces, warn: r.pattern.pieces.map((p) => p.warn.length > 0), solids, pieces, glass: { ...settings.glass, foil: foilOver() } });
+  showFit();
   if (settings.jig.show) updateRender();
+}
+// How far over the gap asked for (mm) a seam is marked, and marked as wide.
+const FIT_SOME = 1.5, FIT_WIDE = 3;
+function showFit() {
+  const on = settings.fit && settings.stage === 'panels' && !!result;
+  fitLegend.hidden = fitList.hidden = !settings.fit;
+  if (!on) { view.setFit(null); return; }
+  const r = result, P = r.pattern.pieces;
+  r.seams ||= seamFit(r, r.pattern, settings.glass).sort((a, b) => b.over - a.over);
+  const hi = settings.glass.thickness;
+  const at = (i, v) => { const p = P[i], k = r.faces[p.face].v.indexOf(v), { c, e1, e2, n } = p.frame, [x, y] = p.ref[k]; return [0, 1, 2].map((d) => c[d] + e1[d] * x + e2[d] * y + n[d] * hi); };
+  view.setFit({
+    seams: r.seams.map((s) => ({
+      level: s.over >= FIT_WIDE ? 2 : s.over >= FIT_SOME ? 1 : 0,
+      n: P[s.a].frame.n.map((x, d) => x + P[s.b].frame.n[d]),
+      edges: s.edges.map((e) => e.map((v) => mul(add(at(s.a, v), at(s.b, v)), 0.5))),
+    })),
+  });
+  // The worst, one of each kind of seam (its copies are alike).
+  const seen = new Set(), list = [];
+  for (const s of r.seams) {
+    const key = [P[s.a].group, P[s.b].group].sort((a, b) => a - b).join();
+    if (s.over < FIT_SOME || list.length === 8) break;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(s);
+  }
+  fitList.replaceChildren(...(list.length ? list.map((s) => h('li', {}, h('button', { type: 'button', class: 'lp-link', onclick: () => showSeam(s) },
+    T('fit.seam', { a: P[s.a].label, b: P[s.b].label, gap: fmt(s.gap, 1), step: fmt(s.step, 1) })))) : [h('li', { class: 'lp-help' }, T('fit.none'))]));
+}
+// Turns to a seam and selects the pieces on both sides.
+function showSeam(s) {
+  if (!result || result.net !== design.net || result.seams?.includes(s) !== true) return;
+  const F = result.faces, P = result.pattern.pieces, n = norm(add(P[s.a].frame.n, P[s.b].frame.n));
+  if (settings.tool !== 'select') setTool('select');
+  select([refOf(design.net, 'piece', F[P[s.a].face].nf), refOf(design.net, 'piece', F[P[s.b].face].nf)]);
+  const [v] = s.edges[s.edges.length >> 1], V = result.verts;
+  if (!view.facing([V[v * 3], V[v * 3 + 1], V[v * 3 + 2]], n)) view.turnTo(n);
+  if (narrow.matches) optSheet.close();
+}
+// A selected piece, or two side by side: how they fit, in words.
+function fitText(R) {
+  if (settings.stage !== 'panels' || result?.net !== design.net || !R.every((r) => r.kind === 'piece') || R.length > 2) return '';
+  const P = result.pattern.pieces, at = R.map((r) => P.findIndex((p) => result.faces[p.face].nf === r.i));
+  if (at.includes(-1)) return '';
+  const seams = result.seams ||= seamFit(result, result.pattern, settings.glass).sort((a, b) => b.over - a.over);
+  if (R.length === 2) {
+    const s = seams.find((x) => at.includes(x.a) && at.includes(x.b));
+    return s ? T('fit.seam', { a: P[s.a].label, b: P[s.b].label, gap: fmt(s.gap, 1), step: fmt(s.step, 1) }) : '';
+  }
+  const own = seams.filter((s) => s.a === at[0] || s.b === at[0]), top = (k) => fmt(Math.max(0, ...own.map((s) => s[k])), 1);
+  return T(own.length ? 'fit.piece' : 'fit.alone', { a: P[at[0]].label, dev: fmt(P[at[0]].dev, 1), gap: top('gap'), step: top('step') });
 }
 
 function showLabels() {
@@ -1557,16 +1632,6 @@ function holdStart() {
   });
   if (hold.length) setHold(hold);
 }
-function paintSel() {
-  const pieces = resolved().filter((r) => r.kind === 'piece');
-  if (!pieces.length) return;
-  const c = settings.paint.colour === 'clear' ? null : settings.paint.colour;
-  let tints = design.tints;
-  for (const r of pieces) tints = setTint(design.net, shape, tints, r.i, c, settings.sym);
-  if (tints === design.tints) return;
-  commit({ ...design, tints });
-  announce(T('painted', { colour: colourName(settings.paint.colour) }));
-}
 function setColour(id) {
   settings.paint.colour = id;
   save();
@@ -1699,7 +1764,7 @@ function previewAt(hit) {
     const r = settings.sculpt.radius;
     return G.map((g) => { const q = g.f(hit); return { pts: circle(q.th, q.t, r), dash: true }; });
   }
-  if (tool === 'paint') {
+  if (tool === 'paint' || tool === 'open') {
     const fi = N.faceAt(design.net, shape, hit);
     return fi < 0 ? [] : pieceCopies(design.net, fi).map((f, k) => ({ pts: pieceOutline(design.net, f), dash: k > 0 }));
   }
@@ -1823,6 +1888,8 @@ const lineLength = (net, k) => { const P = lineIdx(net, k).map((i) => surf(flatN
 function selText() {
   const R = resolved(), net = design.net;
   if (!R.length) return T('sel.none');
+  const fit = fitText(R);
+  if (fit) return fit;
   if (R.length > 1) return T('sel.many', { n: R.length });
   const r = R[0];
   if (r.kind === 'node') { const n = net.nodes[r.i]; return T(n.rim >= 0 ? 'sel.rimNode' : 'sel.node', { d: fmt(n.d || 0, 1) }); }
@@ -1863,7 +1930,7 @@ function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: 
   const to = view.projector();
   let best = null, bd = touch ? 22 : 12;
   const S = net.nodes.map((_, i) => {
-    if (bareRim(net, i) || want.skip?.includes(i)) return null;
+    if (bareRim(net, i) || noGlass(net, i) || want.skip?.includes(i)) return null;
     const p = nodePos(i);
     const s = to(p);
     return Math.hypot(s[0] - x, s[1] - y) < bd && view.facing(p, Nn[i]) ? s : null;
@@ -1878,7 +1945,7 @@ function pickAt(x, y, touch = false, want = { nodes: true, lines: true, pieces: 
   // A line anywhere along it, as it's seen; `path`, `j` and `f` say where.
   // (Only the part under the pointer has to be in sight, not its ends.)
   if (want.lines) net.edges.forEach((e, k) => {
-    if (want.rims === false && isRimLine(net, k)) return;
+    if ((want.rims === false && isRimLine(net, k)) || noGlass(net, k, true)) return;
     if (want.skip && (want.skip.includes(e.a) || want.skip.includes(e.b))) return;
     const P = pathOf(net, k);
     let A = to(P.pts[0]);
@@ -1985,22 +2052,32 @@ function onPath(P, j, f) {
 }
 
 // Every node as a small ring; selected ones filled.
+// In Panels only what holds glass shows and can be picked: the nodes and
+// lines round openings and empty parts are part of the drawing.
+let glassFor = null;
+function noGlass(net, i, line = false) {
+  if (settings.stage !== 'panels') return false;
+  if (glassFor?.net !== net || glassFor.shape !== shape) {
+    const holes = N.holeFaces(net, shape), nodes = new Set(), lines = new Set();
+    N.faces(net, shape).forEach((f, fi) => {
+      if (holes.has(fi)) return;
+      f.v.forEach((v) => nodes.add(v));
+      f.he.forEach((e) => lines.add(lineOfFlat(net, e >> 1)));
+    });
+    glassFor = { net, shape, nodes, lines };
+  }
+  return !(line ? glassFor.lines : glassFor.nodes).has(i);
+}
 function nodeOverlays(active = new Set()) {
   const Nn = normals(), out = [];
-  design.net.nodes.forEach((_, i) => bareRim(design.net, i) || out.push({ node: nodePos(i), n: Nn[i], active: active.has(i) }));
+  design.net.nodes.forEach((_, i) => bareRim(design.net, i) || noGlass(design.net, i) || out.push({ node: nodePos(i), n: Nn[i], active: active.has(i) }));
   return out;
-}
-// Holes have no glass, so their outlines are drawn.
-function holeOverlays() {
-  const net = design.net;
-  return [...N.holeFaces(net, shape)].map((fi) => ({ pts: pieceOutline(net, fi), dash: true }));
 }
 // What the view shows for the tool with no pointer over the shade.
 function restOverlays() {
   if (settings.tool === 'select') return selectionOverlays();
   if (settings.tool === 'look') return resolved().map((r) => ({ pts: pieceOutline(design.net, r.i) }));
   if (settings.tool === 'draw') return drawOverlays();
-  if (settings.tool === 'cut') return cutOverlays();
   if (settings.tool === 'pencil') return axisOverlays();
   if (settings.tool === 'svg') return svgOverlays();
   // Erase works on nodes, so they show.
@@ -2008,7 +2085,7 @@ function restOverlays() {
   return [];
 }
 function selectionOverlays() {
-  const net = design.net, R = resolved(), out = [...holeOverlays(), ...(drag?.loose ? snapMark(drag.drop) : [])], active = new Set();
+  const net = design.net, R = resolved(), out = drag?.loose ? snapMark(drag.drop) : [], active = new Set();
   const G = N.transforms(settings.sym);
   for (const r of R) {
     if (r.kind === 'node') {
@@ -2092,7 +2169,10 @@ function showSelection() {
   if (R.length) {
     const kinds = new Set(R.map((r) => r.kind));
     // (Pushing nodes in or out is for panels: a drawing lies on the shape.)
-    CTX.forEach((b) => { b.hidden = ![...kinds].every((k) => b.kinds.includes(k)) || (settings.stage === 'draw' && (b.key === 'in' || b.key === 'out')); });
+    const drawing = settings.stage === 'draw';
+    CTX.forEach((b) => { b.hidden = ![...kinds].every((k) => b.kinds.includes(k)) || (drawing ? b.key === 'in' || b.key === 'out' : !ADJUST.includes(b.key)); });
+    ctxDelete.hidden = !drawing;
+    ctxMulti.hidden = kinds.has('piece') && !multiMode;
     // Straighten only for a curve.
     const anyCurve = R.some((r) => r.kind === 'line' && isCurve(design.net, r.i));
     for (const b of CTX) if (b.key === 'straight') b.hidden ||= !anyCurve;
@@ -2149,15 +2229,7 @@ function moveTo(net, targets) {
 
 function mergeSel() {
   const R0 = resolved();
-  if (R0.length && R0.every((r) => r.kind === 'node')) { mergeNodesSel(R0); return; }
-  const net = design.net, pieces = R0.filter((r) => r.kind === 'piece');
-  if (pieces.length < 2) { announce(T('mergeTwo')); return; }
-  const keep = sel.find((r) => r.kind === 'piece');
-  const next = N.mergeFaces(net, shape, pieces.map((r) => r.i), settings.sym);
-  if (next === net) { announce(T('mergeApart')); return; }
-  commit({ ...design, net: next });
-  select([{ kind: 'piece', q: keep.q }], true);
-  announce(T('merged'));
+  if (R0.length && R0.every((r) => r.kind === 'node')) mergeNodesSel(R0);
 }
 // Nodes merge into one, in their middle, as joining nodes does in a vector
 // drawing app.
@@ -2210,13 +2282,13 @@ function curveSel(dir) {
   showSelection();
   announce(T('curved'));
 }
-function holeSel() {
-  const net = design.net, pieces = resolved().filter((r) => r.kind === 'piece');
-  if (!pieces.length) return;
-  const on = !N.holeFaces(net, shape).has(pieces[0].i);
-  let next = net;
-  for (const r of pieces) next = N.setHole(next, shape, r.i, on, settings.sym);
-  commit({ ...design, net: next });
+// Opening: a click takes the glass out of an area the lines close off (and
+// its copies), or puts it back.
+function openAt(hit) {
+  const net = design.net, fi = hit ? N.faceAt(net, shape, hit) : -1;
+  if (fi < 0) { announce(T('open.none')); return; }
+  const on = !N.holeFaces(net, shape).has(fi);
+  commit({ ...design, net: N.setHole(net, shape, fi, on, settings.sym) });
   announce(T(on ? 'holeMade' : 'glassMade'));
 }
 // A piece filled as the Fill settings say: a number of pieces, a size, or
@@ -2275,18 +2347,6 @@ function flattenAll() {
   select([], true);
   commit({ ...design, net });
   announce(T('flattened'));
-}
-function fillSel() {
-  const pieces = sel.filter((r) => r.kind === 'piece');
-  let net = design.net;
-  for (const r of pieces) {
-    const fi = find(net, r);
-    if (fi >= 0) net = fillPiece(net, fi);
-  }
-  if (net === design.net) { announce(T('fillSmall')); return; }
-  select([], true);
-  commit({ ...design, net });
-  announce(T('filled'));
 }
 function fillAt(hit) {
   if (!hit) return;
@@ -2533,11 +2593,10 @@ function drawSnap(x, y, free = false, touch = false) {
   if (pick?.kind === 'node' && !(point && point.d < pick.d - 3)) return { ...pos(net.nodes[pick.i]), p: nodePos(pick.i), snap: 'node', node: pick.i };
   if (point) return point;
   // In line with the last point (or the first, to close a shape square).
-  const refs = !on.align ? [] : (settings.tool === 'cut' ? [cutStart] : settings.tool === 'draw' ? [drawPts[drawPts.length - 1], drawPts[0]] : []).filter(Boolean);
+  const refs = !on.align ? [] : (settings.tool === 'draw' ? [drawPts[drawPts.length - 1], drawPts[0]] : []).filter(Boolean);
   let axis = null;
   if (on.axes) for (const a of axes) { const q = nearestOn(a.line, x, y); if (q && q.d < (axis?.d ?? (touch ? 16 : 9))) axis = { ...q, th: a.th, pts: a.pts }; }
-  // (Cut wants lines: a cut from the middle of a piece splits nothing.)
-  if (pick?.kind === 'line' && !(axis && axis.d < pick.d && settings.tool !== 'cut')) {
+  if (pick?.kind === 'line' && !(axis && axis.d < pick.d)) {
     const { path: P, j, f } = pick;
     return { ...onPath(P, j, alongSeen(P.pts[j], P.pts[j + 1], f)), snap: 'line', edge: pick.i, seg: pick.seg };
   }
@@ -3022,40 +3081,6 @@ function placeSvg() {
   canvas.focus({ preventScroll: true });
 }
 
-// Cut: two clicks, a straight line between them splits the pieces it
-// crosses. The ends snap to nodes and lines, like the pen's.
-let cutStart = null, cutHover = null;
-function cutOverlays() {
-  const out = [...axisOverlays(), ...nodeOverlays()];
-  const a = cutStart, b = cutHover;
-  if (a) out.push({ dot: seen(a), active: true });
-  if (a && b) {
-    const path = cutPath(a, b);
-    out.push({ pts: [seen(a), ...path.slice(1, -1).map(surf), seen(b)], open: true });
-    N.transforms(settings.sym).slice(1).forEach((g) => out.push({ pts: path.map((q) => surf(g.f(q))), open: true, dash: true }));
-  }
-  out.push(...snapGuides(b), ...snapMark(b));
-  return out;
-}
-// The cut, as short steps so it shows on the curved shade.
-function cutPath(a, b) {
-  const n = 16, dth = N.wpi(b.th - a.th);
-  return Array.from({ length: n + 1 }, (_, k) => ({ th: wrap(a.th + (dth * k) / n), t: a.t + ((b.t - a.t) * k) / n }));
-}
-function cutAt(q) {
-  if (!q) return;
-  if (!cutStart) { cutStart = q; announce(T('cut.start')); view.setOverlays(cutOverlays()); return; }
-  const a = cutStart;
-  cutStart = null;
-  const endSnap = Math.min(4, 5 * mmPerPx(a));
-  const net = N.addLines(design.net, shape, [a, q].map((r) => ({ th: r.th, t: r.t })), { sym: settings.sym, snap: 1.5, endSnap, minArea: minArea() });
-  view.setOverlays(cutOverlays());
-  // (Fewer: it ran along an edge, and the sliver took a piece with it.)
-  if (N.faces(net, shape).length <= N.faces(design.net, shape).length) { announce(T('cut.none')); return; }
-  commit({ ...design, net });
-  announce(T('cut.done'));
-}
-
 // Dragging a node, a line or a piece (or everything selected, when it's
 // part of the selection): its nodes follow the pointer as far as they can
 // without lines crossing or pieces getting too thin, and stop there.
@@ -3288,7 +3313,7 @@ function endBand() {
 // Touch. One finger uses the tool, two only ever move the view, and nothing
 // is done until it's clear which: a tool acts when the finger lifts (a tap)
 // or has moved, so the first finger of a pinch leaves nothing behind. Where
-// the exact place matters (Pen, Cut), the finger aims: a ring round it and a
+// the exact place matters (the pen), the finger aims: a ring round it and a
 // label above it show what the point snaps to, and it goes down on lifting.
 const TAP = 10; // how far a finger may stray and still be a tap (px)
 let touch = null, lastDown = 'mouse', lastTap = null;
@@ -3316,7 +3341,7 @@ function touchDown(e) {
       return;
     }
   }
-  if (tool === 'draw' || tool === 'cut') {
+  if (tool === 'draw') {
     if (!view.pickNear(x, y, 40)) { turn(); return; }
     touch = { kind: 'aim', x, y };
     aim(x, y);
@@ -3325,17 +3350,18 @@ function touchDown(e) {
   if (tool === 'pencil') { pencilDown(e); return; }
   if (tool === 'svg') { if (!svgDown(e)) turn(); return; }
   const hit = view.pickClient(x, y);
-  if (tool === 'fill') { orbit = { x, y, moved: 0, tap: hit }; return; }
+  if (tool === 'fill' || tool === 'open') { orbit = { x, y, moved: 0, tap: hit }; return; }
   if (hit) touch = { kind: 'stroke', x, y, hit }; else turn();
 }
 function aim(x, y) {
   let at = drawSnap(x, y, false, true), text = at?.snap ? T(`snapped.${at.what || at.snap}`) : '';
-  touch.close = settings.tool === 'draw' && at && canClose() && nearFirst(at, 22);
+  touch.close = at && canClose() && nearFirst(at, 22);
   if (touch.close) { at = drawPts[0]; text = T('snapped.close'); }
   if (at && text && text !== touch.text) navigator.vibrate?.(5);
   touch.at = at;
   touch.text = text;
-  if (settings.tool === 'cut') { cutHover = at; view.setOverlays(cutOverlays()); } else { drawHover = at; drawOverlay(); }
+  drawHover = at;
+  drawOverlay();
 }
 // The finger moved: true while it's still settling (or aiming).
 function touchMove(e) {
@@ -3362,11 +3388,8 @@ function touchUp() {
   touch = null;
   if (kind === 'stroke') { startStroke(hit); return; } // ended with the rest
   if (kind === 'aim') {
-    drawHover = cutHover = null;
-    if (settings.tool === 'cut') {
-      const c = cutStart && view.toClient(seen(cutStart));
-      if (c && at && Math.hypot(...view.toClient(seen(at)).map((v, k) => v - c[k])) < 14) { cutStart = null; view.setOverlays(cutOverlays()); announce(T('cut.cancelled')); } else cutAt(at);
-    } else if (close) finishDraw(true);
+    drawHover = null;
+    if (close) finishDraw(true);
     else if (at) addDrawPoint(at);
     drawOverlay();
     return;
@@ -3394,7 +3417,7 @@ function dropTouch() {
     if (drawPts.length && !pen.closing) drawPts[drawPts.length - 1].h = pen.before ?? null;
     pen = null;
   }
-  drawHover = cutHover = null;
+  drawHover = null;
   view.setOverlays(restOverlays());
 }
 canvas.addEventListener('pointerdown', (e) => {
@@ -3448,9 +3471,8 @@ canvas.addEventListener('pointerdown', (e) => {
   if (tool === 'draw') { penDown(e); return; }
   if (tool === 'pencil') { pencilDown(e); return; }
   if (tool === 'svg') { if (!svgDown(e)) orbit = { x: e.clientX, y: e.clientY, moved: 0 }; return; }
-  if (tool === 'cut') { cutAt(drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey)); return; }
   if (tool === 'look') { orbit = { x: e.clientX, y: e.clientY, moved: 0, look: true }; return; }
-  if (tool === 'fill') {
+  if (tool === 'fill' || tool === 'open') {
     orbit = { x: e.clientX, y: e.clientY, moved: 0, tap: hit };
     return;
   }
@@ -3493,10 +3515,7 @@ canvas.addEventListener('pointermove', (e) => {
     if (hit) extendStroke(hit);
   } else if (e.pointerType !== 'touch') {
     const hit = view.pickClient(e.clientX, e.clientY);
-    if (settings.tool === 'cut') {
-      cutHover = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
-      view.setOverlays(cutOverlays());
-    } else if (settings.tool === 'draw') {
+    if (settings.tool === 'draw') {
       drawHover = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
       drawOverlay();
     } else if (settings.tool !== 'select' && settings.tool !== 'look') view.setOverlays(previewAt(hit));
@@ -3524,6 +3543,7 @@ const pointerEnd = (e) => {
     if (!moved) announce(selText());
   }
   if (orbit && !orbit.pinch && orbit.moved < 4 && orbit.tap && settings.tool === 'fill') fillAt(orbit.tap);
+  else if (orbit && !orbit.pinch && orbit.moved < 4 && orbit.tap && settings.tool === 'open') openAt(orbit.tap);
   if (orbit?.look && !orbit.pinch && orbit.moved < TAP) lookAt(pieceAt(orbit.x, orbit.y));
   if (!pointers.size) orbit = null;
 };
@@ -3531,7 +3551,7 @@ canvas.addEventListener('pointerup', pointerEnd);
 canvas.addEventListener('pointercancel', (e) => { if (pointers.has(e.pointerId) && !orbit?.pinch && !orbit?.done) { dropTouch(); orbit = null; } pointerEnd(e); });
 canvas.addEventListener('pointerleave', (e) => {
   if (e.pointerType === 'touch' || stroke || drag || pen || scribble) return;
-  if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else if (settings.tool === 'cut') { cutHover = null; view.setOverlays(cutOverlays()); } else view.setOverlays(restOverlays());
+  if (settings.tool === 'draw') { drawHover = null; drawOverlay(); } else view.setOverlays(restOverlays());
 });
 canvas.addEventListener('dblclick', (e) => {
   // (Two quick taps some way apart count as one of these: touch has its own.)
@@ -3550,7 +3570,6 @@ canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.zoom(Math.exp
 
 const centreOverlay = () => {
   if (settings.tool === 'select') showSelection();
-  else if (settings.tool === 'cut') { cutHover = view.pickCentre(); view.setOverlays(cutOverlays()); }
   else if (settings.tool === 'draw') { drawHover = view.pickCentre(); drawOverlay(); } else view.setOverlays(previewAt(view.pickCentre()));
 };
 canvas.addEventListener('focus', () => { if (!pointers.size) { view.setFocusMark(true); centreOverlay(); } });
@@ -3567,13 +3586,13 @@ function useAtCentre(key, add = false) {
     return;
   }
   if (settings.tool === 'look') { lookAt(pieceAt(cx, cy)); return; }
-  if (settings.tool === 'cut') { cutAt(drawSnap(cx, cy)); return; }
   if (settings.tool === 'draw') {
     if (key === 'Enter' && drawPts.length >= 2) finishDraw();
     else { const at = drawSnap(cx, cy); if (at) addDrawPoint(at); }
     return;
   }
   if (settings.tool === 'fill') { fillAt(hit); return; }
+  if (settings.tool === 'open') { openAt(hit); return; }
   if (hit) { startStroke(hit); endStroke(); }
 }
 
@@ -3632,7 +3651,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   const R = settings.tool === 'select' ? resolved() : [];
-  const has = (kind) => R.some((r) => r.kind === kind);
+  const has = (kind) => R.some((r) => r.kind === kind), drawing = settings.stage === 'draw';
   if (arrows[e.key] && R.length && !onButton) {
     moveSel([...arrows[e.key], e.shiftKey ? 10 : 2]);
   } else if (arrows[e.key] && onCanvas) {
@@ -3643,31 +3662,30 @@ document.addEventListener('keydown', (e) => {
     useAtCentre(e.key);
   } else if (e.key === 'Escape') {
     if (settings.tool === 'draw' && drawPts.length) cancelDraw();
-    else if (settings.tool === 'cut' && cutStart) { cutStart = null; view.setOverlays(cutOverlays()); announce(T('cut.cancelled')); }
     else if (R.length) { select([], true); announce(T('sel.none')); } else return;
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && !onButton) {
-    if (settings.tool === 'draw' && drawPts.length) drawBackStep(); else if (R.length) deleteSel(); else return;
+    if (settings.tool === 'draw' && drawPts.length) drawBackStep(); else if (R.length && drawing) deleteSel(); else return;
   } else if ((e.key === 'PageUp' || e.key === 'PageDown') && R.length && !onButton) {
     pushSel(e.key === 'PageUp' ? 1 : -1, e.shiftKey);
   } else if (onButton && (e.key === 'Enter' || e.key === ' ')) {
     return;
+  } else if (k === 'h' && !e.shiftKey && settings.tool === 'stamp') {
+    setHole(!settings.hole);
   } else if (keyTool(e, k)) {
     return;
-  } else if (k === 'h' && !e.shiftKey) {
-    if (has('piece')) holeSel(); else if (settings.tool === 'stamp') setHole(!settings.hole); else return;
-  } else if (k === 'j' && (has('piece') || has('node'))) {
+  } else if (k === 'j' && drawing && has('node')) {
     mergeSel();
-  } else if (k === 'n' && has('line')) {
+  } else if (k === 'n' && drawing && has('line')) {
     splitSel();
-  } else if (k === 'u' && has('line')) {
+  } else if (k === 'u' && drawing && has('line')) {
     curveSel(e.shiftKey ? -1 : 1);
-  } else if ((k === 's' || k === 'c') && e.shiftKey && has('node')) {
+  } else if ((k === 's' || k === 'c') && e.shiftKey && drawing && has('node')) {
     nodeKindSel(k === 'c');
   } else if (k === 'r' && R.length) {
     relaxSel();
-  } else if (/^[3-9]$/.test(k)) {
+  } else if (/^[3-9]$/.test(k) && drawing) {
     settings.stamp.sides = +k;
-    if (settings.tool !== 'stamp' && settings.stage === 'panels') setTool('stamp');
+    if (settings.tool !== 'stamp') setTool('stamp');
     refreshFields();
     save();
     announce(T('sidesNow', { n: k }));
@@ -3725,7 +3743,7 @@ document.addEventListener('keydown', (e) => {
     settings.ghost = !settings.ghost;
     refreshFields(); save(); view.setGhost(settings.ghost);
     announce(T(settings.ghost ? 'ghostOn' : 'ghostOff'));
-  } else if (k === 'l' && e.shiftKey && has('line')) {
+  } else if (k === 'l' && e.shiftKey && drawing && has('line')) {
     straightenSel();
   } else if (k === 'l') {
     settings.labels = !settings.labels;

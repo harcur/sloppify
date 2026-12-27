@@ -107,8 +107,7 @@ test('opens on a bare dome to sculpt; filling the gaps is up to you', async ({ p
   await expect(page.getByText('Nothing is drawn yet.')).toBeVisible();
   await page.getByRole('button', { name: 'Fill all the gaps' }).click();
   await ready(page, r);
-  await expect(page.getByText('No gaps: the whole lamp is in pieces.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Fill all the gaps' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Fill all the gaps' })).toBeHidden();
   await expect(status(page)).toHaveText(/^\d+ pieces, \d+ different shapes, \d+ to check$/);
   expect(await pieces(page)).toBeGreaterThan(20);
 });
@@ -220,7 +219,7 @@ test('keyboard shortcuts pick tools and list themselves', async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test('a piece can be selected, pushed out and deleted from the keyboard', async ({ page }) => {
+test('a piece can be selected and nudged from the keyboard, and Panels deletes nothing', async ({ page }) => {
   await openFilled(page);
   let id = await ready(page);
   const before = await status(page).textContent();
@@ -236,10 +235,13 @@ test('a piece can be selected, pushed out and deleted from the keyboard', async 
   await page.keyboard.press('ArrowRight');
   id = await ready(page, id);
   await expect(bar).toBeVisible();
+  // Only small adjustments here: the drawing is changed in Draw.
   await page.keyboard.press('Delete');
-  await ready(page, id);
+  await expect(bar).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(bar).toBeHidden();
-  await expect(status(page)).not.toHaveText(before);
+  await page.keyboard.press('v');
+  expect(await page.evaluate(() => document.querySelector('.lp-ctx').hidden)).toBe(true);
 });
 
 // The whole point of lead lines: dragging moves things, it never adds,
@@ -265,7 +267,7 @@ test('dragging moves the lines but keeps every piece', async ({ page }) => {
   // Stretched pieces may come out not quite flat, but never with
   // inside corners too tight to cut.
   await openPanel(page, 'Panels');
-  await expect(page.locator('.lp-checks')).not.toContainText(/sharp|too tight/);
+  await expect(page.locator('[data-section="check"] .lp-checks')).not.toContainText(/sharp|too tight/);
 });
 
 test('sculpting pushes the shape out, and undo takes it back', async ({ page }) => {
@@ -342,50 +344,113 @@ test('a piece can be filled with a number of smaller pieces', async ({ page }) =
 test('big pieces that can\'t be flat split until they are', async ({ page }) => {
   await openFilled(page);
   let r = await ready(page);
-  r = await refill(page, 150, r);
+  r = await refill(page, 200, r);
+  // A tight limit, so there's something to find.
+  await openSection(page, 'flat');
+  const limit = page.getByRole('spinbutton', { name: 'Flat within (mm)' });
+  await limit.fill('0.2');
+  await limit.press('Tab');
+  await expect(status(page)).not.toHaveText(/ 0 to check/);
   const check = async () => Number((await status(page).textContent()).match(/(\d+) to check/)[1]);
   const before = await check();
   expect(before).toBeGreaterThan(0);
+  r = await canvas(page).getAttribute('data-ready');
   await page.getByRole('button', { name: 'Split pieces until flat' }).click();
   await ready(page, r);
   expect(await check()).toBeLessThan(before);
 });
 
+test('an area can be opened, with no glass, and closed again', async ({ page }) => {
+  await openFilled(page);
+  let id = await ready(page);
+  const n = await pieces(page);
+  await page.keyboard.press('h');
+  await expect(canvas(page)).toHaveAttribute('data-stage', 'draw');
+  await expect(page.getByRole('button', { name: 'Opening: leave an area without glass (H)' })).toHaveAttribute('aria-pressed', 'true');
+  const box = await lampBox(page), at = { x: box.mid, y: box.height * 0.55 };
+  await canvas(page).click({ position: at });
+  id = await ready(page, id);
+  expect(await pieces(page)).toBeLessThan(n);
+  await canvas(page).click({ position: at });
+  await ready(page, id);
+  expect(await pieces(page)).toBe(n);
+});
+
 test('stamping a hole leaves no glass there', async ({ page }) => {
   await openFilled(page);
-  await ready(page);
+  const id = await ready(page);
   await page.keyboard.press('s');
   await page.keyboard.press('h');
-  const status = page.locator('#lp-status, [role=status]').first();
-  await expect(status).toContainText('cuts holes');
+  await expect(page.getByRole('status').first()).toContainText('cuts holes');
+  const box = await lampBox(page), at = { x: box.mid, y: box.height * 0.55 };
+  await canvas(page).click({ position: at });
+  await ready(page, id);
+  // (The view is a little taller there on a phone.)
+  await toStage(page, 'Panels');
+  const now = await lampBox(page);
+  await canvas(page).click({ position: { x: now.mid, y: now.height * 0.55 } });
+  await expect(page.locator('.lp-ctx-info')).toHaveText(/^Opening/);
+});
+
+test('Panels: a piece says how it fits and offers nothing to do; seams are marked and listed', async ({ page }) => {
+  await openFilled(page);
+  await refill(page, 150, await ready(page));
+  const seam = page.locator('[data-section="fit"] .lp-checks button').first();
+  await expect(seam).toHaveText(/^\w+ and \w+: [\d.]+ mm gap, [\d.]+ mm step$/);
+  const text = await seam.textContent();
+  await expectAccessible(page, 'lamp panels, how the pieces fit');
+  await seam.click();
+  await closeSheet(page);
+  await expect(page.locator('.lp-ctx-info')).toHaveText(text);
+  await page.keyboard.press('Escape');
   const box = await lampBox(page);
-  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
-  await expect(status).toContainText('pieces');
-  await page.keyboard.press('v');
-  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
-  await expect(page.locator('.lp-ctx-info')).toContainText('Hole');
-  await page.keyboard.press('h');
-  await expect(page.locator('.lp-ctx-info')).toContainText('Piece');
+  // (Wherever the middle of a piece is: a node or line gives other words.)
+  await expect(async () => {
+    for (const y of [0.5, 0.56, 0.62, 0.68]) {
+      await canvas(page).click({ position: { x: box.mid + 14, y: box.height * y } });
+      if (/off flat/.test(await page.locator('.lp-ctx-info').textContent())) return;
+    }
+    throw new Error('no piece selected');
+  }).toPass();
+  const bar = page.getByRole('toolbar', { name: 'Selection' });
+  await expect(bar.getByRole('button')).toHaveCount(1);
+  await expect(bar.getByRole('button', { name: /^Done/ })).toBeVisible();
+  // The drawing tools are in Draw.
+  await expect(page.getByRole('button', { name: 'Stamp (S)' })).toBeHidden();
+  await toStage(page, 'Draw');
+  await expect(page.getByRole('button', { name: 'Stamp (S)' })).toBeVisible();
 });
 
 test('several things can be selected and deleted together', async ({ page, isMobile }) => {
   await openFilled(page);
-  await ready(page);
+  const id = await ready(page);
+  const n = await pieces(page);
+  await toStage(page, 'Draw');
   await page.keyboard.press('v');
-  const box = await lampBox(page);
-  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
+  // Two nodes that show.
+  const at = await lampBox(page);
+  const spots = [];
+  for (let y = 0.45; y < 0.8 && spots.length < 2; y += 0.02) {
+    await page.keyboard.press('Escape');
+    await canvas(page).click({ position: { x: at.mid, y: at.height * y } });
+    const info = page.locator('.lp-ctx-info');
+    if (await page.locator('.lp-ctx').isVisible() && /^(Node|Line|Curve)/.test(await info.textContent()) && (!spots.length || y - spots[0] > 0.08)) spots.push(y);
+  }
+  expect(spots.length).toBe(2);
+  await page.keyboard.press('Escape');
+  await canvas(page).click({ position: { x: at.mid, y: at.height * spots[0] } });
   if (isMobile) {
     const more = page.getByRole('button', { name: /Add to the selection/ });
     await more.click();
     await expect(more).toHaveAttribute('aria-pressed', 'true');
-    await canvas(page).click({ position: { x: box.mid, y: box.height * 0.7 } });
-  } else {
-    await canvas(page).click({ position: { x: box.mid, y: box.height * 0.7 }, modifiers: ['ControlOrMeta'] });
-  }
+    await canvas(page).click({ position: { x: at.mid, y: at.height * spots[1] } });
+  } else await canvas(page).click({ position: { x: at.mid, y: at.height * spots[1] }, modifiers: ['ControlOrMeta'] });
   await expect(page.locator('.lp-ctx-info')).toHaveText('2 selected');
   await expectAccessible(page, 'lamp panels, several selected');
   await page.getByRole('button', { name: /^Delete/ }).click();
   await expect(page.locator('.lp-ctx')).toBeHidden();
+  await ready(page, id);
+  expect(await pieces(page)).toBeLessThan(n);
 });
 
 test('an outline can be drawn point by point', async ({ page }) => {
@@ -496,6 +561,7 @@ test('each thing the magnet snaps to has its own switch, and they are kept', asy
 test('a curved line is one line: selected whole, bent, and straightened', async ({ page }) => {
   await openFilled(page);
   const first = await ready(page);
+  await toStage(page, 'Draw');
   await canvas(page).focus();
   await page.keyboard.press('v');
   await page.keyboard.press('Enter');
@@ -545,57 +611,12 @@ test('a click just off the lamp lands on its rim; far off, nothing', async ({ pa
   }
 });
 
-test('pieces can be merged', async ({ page, isMobile }) => {
-  await openFilled(page);
-  const first = await ready(page);
-  const before = await pieces(page);
-  await page.keyboard.press('v');
-  const box = await lampBox(page);
-  const merge = page.getByRole('button', { name: /^Merge/ });
-  // Two pieces next to each other, one above the other.
-  await canvas(page).click({ position: { x: box.mid, y: box.height * 0.55 } });
-  // With one piece, Merge says what it needs.
-  await merge.click();
-  await expect(page.getByRole('status').first()).toHaveText(/Select two pieces or more/);
-  const p2 = { x: box.mid, y: box.height * 0.45 };
-  if (isMobile) {
-    await page.getByRole('button', { name: /Add to the selection/ }).click();
-    await canvas(page).click({ position: p2 });
-  } else {
-    await canvas(page).click({ position: p2, modifiers: ['ControlOrMeta'] });
-  }
-  await expect(page.locator('.lp-ctx-info')).toHaveText('2 selected');
-  await merge.click();
-  await ready(page, first);
-  expect(await pieces(page)).toBeLessThan(before);
-  await expect(page.getByRole('button', { name: /^Undo/ }).first()).toBeEnabled();
-});
-
-test('the cut tool splits pieces along a line between two clicks', async ({ page }) => {
-  await openFilled(page);
-  const first = await ready(page);
-  const before = await pieces(page);
-  await page.keyboard.press('k');
-  await expect(page.getByRole('button', { name: 'Cut pieces (K)' })).toHaveAttribute('aria-pressed', 'true');
-  const box = await lampBox(page);
-  // (Where a row lies depends on the screen, and a cut along its edge splits
-  // off nothing big enough to be a piece: then the next height.)
-  for (const y of [0.7, 0.66, 0.74]) {
-    await canvas(page).click({ position: onLamp(box, 0.35, y) });
-    await expect(page.getByRole('status').first()).toHaveText(/click where the cut ends/);
-    await canvas(page).click({ position: onLamp(box, 0.65, y) });
-    await expect(page.getByRole('status').first()).not.toHaveText(/click where the cut ends/);
-    if (!/^Nothing/.test(await page.getByRole('status').first().textContent())) break;
-  }
-  await ready(page, first);
-  expect(await pieces(page)).toBeGreaterThan(before);
-});
-
 test('a box selects nodes; they merge into one, and deleted nodes keep the pieces', async ({ page, isMobile }) => {
   test.skip(isMobile, 'a box needs a mouse; touch turns the view');
   await openFilled(page);
   let ready0 = await ready(page);
   const before = await pieces(page);
+  await toStage(page, 'Draw');
   await page.keyboard.press('v');
   const box = await lampBox(page);
   const band = async (x0, y0, x1, y1, modifiers = []) => {
@@ -839,13 +860,19 @@ test('the Export stage shows the finished lamp, and Panels brings the editing vi
 test('the pieces to check are listed with the panels, and picking one selects it', async ({ page }) => {
   await openFilled(page);
   let r = await ready(page);
-  r = await refill(page, 150, r);
-  const item = page.locator('.lp-checks button').first();
+  r = await refill(page, 200, r);
+  // A tight limit, so there's something to find.
+  await openSection(page, 'flat');
+  const limit = page.getByRole('spinbutton', { name: 'Flat within (mm)' });
+  await limit.fill('0.2');
+  await limit.press('Tab');
+  await expect(status(page)).not.toHaveText(/ 0 to check/);
+  const item = page.locator('[data-section="check"] .lp-checks button').first();
   await expect(item).toBeVisible();
   const label = (await item.textContent()).match(/^Piece (\w+)/)[1];
   await item.click();
   await expect(page.getByRole('button', { name: 'Select and move (V)' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('status').first()).toHaveText(/^Piece, \d+ corners/);
+  await expect(page.getByRole('status').first()).toHaveText(/off flat/);
   expect(label).toBeTruthy();
 });
 
@@ -1119,7 +1146,7 @@ test('touch: a pinch moves only the view, and nothing once a finger lifts', asyn
   await page.goto('./tools/lamp-panels/');
   await ready(page);
   const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.5, f = await fingers(page);
-  for (const [stage, tools] of [['Draw', ['draw', 'pencil', 'erase', 'select']], ['Panels', ['cut', 'stamp', 'fill', 'paint']]]) {
+  for (const [stage, tools] of [['Draw', ['draw', 'pencil', 'stamp', 'fill', 'open', 'erase', 'select']], ['Export', ['paint', 'hold']]]) {
     await toStage(page, stage);
     for (const k of tools) {
       await tapTool(page, k);
