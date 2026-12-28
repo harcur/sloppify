@@ -9,7 +9,7 @@ Shape a lamp shade, draw its lead lines, and print the flat glass pieces to cut.
 - `solve.js`: from lead lines to flat glass: a plane for each piece, settled with its neighbours' so the edges they share meet; nodes move only in or out along the shade.
 - `pattern.js`: lays each piece flat, cuts it back for the gap and the glass thickness, rounds inside corners, groups identical pieces, and draws the SVG pattern.
 - `compute.js`: one full update (solve, then pattern).
-- `worker.js`: runs that update off the page's thread, so editing never waits on it (on the page if Workers can't start).
+- `worker.js`: runs that update off the page's thread, so editing never waits on it (on the page if Workers can't start). Draw and Sculpt show no glass, so a drag there runs nothing until it's let go.
 - `file.js`: design files (and designs saved in the browser): the format, its version, and what's refused.
 - `panelize.js`: which parts of the shade are in a piece, and filling the gaps with a layout cut back to the drawing.
 - `place.js`: lines read from an SVG (with `shared/svgpath.js`), laid on the shade at a place, size and turn, with copies.

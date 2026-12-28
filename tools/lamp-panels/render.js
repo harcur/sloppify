@@ -463,17 +463,13 @@ export function createRender(canvas) {
     },
     /** Lines on the bare shape: each { pts, n } (points, and the shape's normal at each). */
     setLines(lines) {
-      const total = lines.reduce((a, l) => a + Math.max(0, l.pts.length - 1), 0), data = new Float32Array(total * 6 * 11);
+      // (Each line's corners are kept with it: a drag changes only a few.)
+      const parts = lines.map(cornersOf), total = parts.reduce((a, p) => a + p.length, 0), data = new Float32Array(total);
       let o = 0;
-      const put = (p, q, n, side, end) => { data.set(p, o); data.set(q, o + 3); data.set(n, o + 6); data[o + 9] = side; data[o + 10] = end; o += 11; };
-      for (const { pts, n } of lines) for (let k = 0; k + 1 < pts.length; k++) {
-        const a = pts[k], b = pts[k + 1];
-        const corner = (end, side) => (end > 0 ? put(a, b, n[k], side, 1) : put(b, a, n[k + 1], side, -1));
-        corner(1, 1); corner(1, -1); corner(-1, 1); corner(-1, 1); corner(1, -1); corner(-1, -1);
-      }
+      for (const p of parts) { data.set(p, o); o += p.length; }
       gl.bindBuffer(gl.ARRAY_BUFFER, lbuf);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-      lineCount = total * 6;
+      lineCount = total / 11;
     },
     /** Draws the lines over the shape just drawn, hidden behind it by depth; width in pixels, colour sRGB. */
     drawLines(cam, colour, width) {
@@ -529,6 +525,25 @@ export function createRender(canvas) {
   };
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); api.ok = false; });
   return api;
+}
+
+// A line's two triangles per stretch, for setLines: 11 numbers a corner.
+const CORNERS = new WeakMap(), SIDES = [[1, 1], [1, -1], [-1, 1], [-1, 1], [1, -1], [-1, -1]];
+function cornersOf(line) {
+  let data = CORNERS.get(line);
+  if (data) return data;
+  const { pts, n } = line;
+  data = new Float32Array(Math.max(0, pts.length - 1) * 66);
+  let o = 0;
+  for (let k = 0; k + 1 < pts.length; k++) for (const [end, side] of SIDES) {
+    const [p, q, m] = end > 0 ? [pts[k], pts[k + 1], n[k]] : [pts[k + 1], pts[k], n[k + 1]];
+    for (let d = 0; d < 3; d++) { data[o + d] = p[d]; data[o + 3 + d] = q[d]; data[o + 6 + d] = m[d]; }
+    data[o + 9] = side;
+    data[o + 10] = end;
+    o += 11;
+  }
+  CORNERS.set(line, data);
+  return data;
 }
 
 /**

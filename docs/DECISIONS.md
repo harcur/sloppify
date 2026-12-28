@@ -300,6 +300,7 @@ The site itself has no build step and no dependencies. Test tooling is dev-only 
 - **Both halves of an eye.** Two curves can't join the same two nodes, so when an outline was drawn across a mirror line the second half was split and the first wasn't. The halves then had different nodes, could be pushed out differently, and the piece leaned to one side. Both halves are split now, and a node that only some copies have is added to the rest when a design is opened.
 - **Lead lines are one skin.** They were a band per piece, each reaching 1 mm past its edge, which stuck out as ragged ends where pieces fold apart. Now a strip joins the two edges of each seam, with a patch where pieces meet.
 - **The worker says how it numbered the points.** A browser can keep an old worker with a new page; curve points were then numbered another way, and outlines came out scrambled across the lamp. The worker's answer carries a checksum of its numbering, and if it differs the page works the pieces out itself.
+- **Speed on detailed designs.** A drag in Draw or Sculpt works out no glass until it's let go, and refreshes the pieces' tints only as often as that takes a small share of the time; the lines follow every move. How far the glass sits off the shape is left out of the totals while dragging. Whatever depends only on the pieces or a line (its outline, its corners for the 3D view, its normals) is kept with it, so turning the view or moving the pointer redoes only what changed.
 
 ## Contributions
 

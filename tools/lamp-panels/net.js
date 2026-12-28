@@ -1431,10 +1431,34 @@ const PLANAR = new WeakSet();
 let inFlat = 0;
 const TOUCH = 0.05; // mm, how near a node is to a line to be on it
 
+// Lines in cells round and up the shade, to find the ones by a line without
+// looking at every one at its height: near(k, pad, f) calls f with each
+// later line whose box (th and t, pad wider round) meets line k's.
+function grid(net, shape) {
+  const E = net.edges, N2 = net.nodes, L = shape.L, rows = Math.max(1, Math.ceil(L / CELL) + 1), cols = Math.max(8, Math.min(256, Math.ceil(Math.sqrt(E.length) * 2)));
+  const cells = Array.from({ length: rows * cols }, () => []), row = (y) => Math.min(rows - 1, Math.max(0, Math.floor(y / CELL)));
+  const across = (e, pad) => { const a = N2[e.a].th, d = wpi(N2[e.b].th - a), lo = Math.floor(((a + Math.min(0, d) - pad) / TAU) * cols); return [lo, Math.min(lo + cols - 1, Math.floor(((a + Math.max(0, d) + pad) / TAU) * cols))]; };
+  E.forEach((e, k) => {
+    const ta = N2[e.a].t * L, tb = N2[e.b].t * L, [x0, x1] = across(e, 0);
+    for (let y = row(Math.min(ta, tb)); y <= row(Math.max(ta, tb)); y++) for (let x = x0; x <= x1; x++) cells[y * cols + (((x % cols) + cols) % cols)].push(k);
+  });
+  const seen = new Int32Array(E.length).fill(-1);
+  return (k, pad, f) => {
+    const e = E[k], ta = N2[e.a].t * L, tb = N2[e.b].t * L, [x0, x1] = across(e, pad);
+    for (let y = row(Math.min(ta, tb) - TOUCH); y <= row(Math.max(ta, tb) + TOUCH); y++) {
+      // (Row by row, in order: the points where lines cross are numbered as
+      // they're found.)
+      const found = [];
+      for (let x = x0; x <= x1; x++) for (const j of cells[y * cols + (((x % cols) + cols) % cols)]) if (j > k && seen[j] !== k) { seen[j] = k; found.push(j); }
+      if (found.length > 1) found.sort((a, b) => a - b);
+      for (const j of found) f(j);
+    }
+  };
+}
 // Lines with a point (marked cv and x) wherever two cross, each line's parts
 // in order; `cross` holds the pairs of lines that do. Null if none cross.
 function planar(net, shape) {
-  const L = shape.L, E = net.edges, B = bands(net, shape), src = net.src || E.map((_, k) => k);
+  const L = shape.L, E = net.edges, near = grid(net, shape), src = net.src || E.map((_, k) => k);
   let nodes = net.nodes;
   const hits = new Map(), cross = new Set(), made = [];
   const hit = (k, u, i) => {
@@ -1449,8 +1473,7 @@ function planar(net, shape) {
     const rimE = A.rim >= 0 && A.rim === Z.rim;
     const qx = wpi(Z.th - A.th) * R, qy = (Z.t - A.t) * L, len = Math.hypot(qx, qy);
     const x0 = Math.min(0, qx) - TOUCH, x1 = Math.max(0, qx) + TOUCH, y0 = Math.min(0, qy) - TOUCH, y1 = Math.max(0, qy) + TOUCH;
-    B.edges(A.t * L + y0, A.t * L + y1, (j) => {
-      if (j <= k) return;
+    near(k, TOUCH / R, (j) => {
       const f = E[j];
       if (f.a === e.a || f.a === e.b || f.b === e.a || f.b === e.b) return;
       const C = net.nodes[f.a], D = net.nodes[f.b], cy = (C.t - A.t) * L, dy = (D.t - A.t) * L;
