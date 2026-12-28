@@ -1311,3 +1311,39 @@ test('touch: a loose end dropped on a node joins it', async ({ page, isMobile, b
   await f.up();
   await expect.poll(() => drawn(page)).toBe('2 lines, 3 nodes');
 });
+
+test('Draw: the glass is worked out when a drag ends, not on every move', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'a mouse drag');
+  await page.addInitScript(() => {
+    localStorage.setItem('sloppify:lamp-panels:settings', JSON.stringify({ sym: { n: 1, mirror: false } }));
+    window.jobs = 0;
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (...a) { window.jobs++; return post.apply(this, a); };
+  });
+  await page.goto('./tools/lamp-panels/');
+  let r = await ready(page);
+  await toStage(page, 'Draw');
+  const box = await lampBox(page), x = box.x + box.mid, y = box.y + box.height * 0.5;
+  await page.keyboard.press('d');
+  await page.mouse.click(x - 60, y);
+  await page.mouse.click(x + 60, y + 30);
+  await page.keyboard.press('Enter');
+  r = await ready(page, r);
+  await page.keyboard.press('v');
+  const jobs = () => page.evaluate(() => window.jobs);
+  const before = await jobs();
+  await page.mouse.move(x + 60, y + 30);
+  await page.mouse.down();
+  for (let i = 1; i <= 12; i++) { await page.mouse.move(x + 60 + i * 2, y + 30 + i * 3); await page.waitForTimeout(20); }
+  expect(await jobs()).toBe(before);
+  await page.mouse.up();
+  r = await ready(page, r);
+  expect(await jobs()).toBeGreaterThan(before);
+  // An erase stroke that takes nothing leaves the result ready too.
+  await page.keyboard.press('e');
+  await page.mouse.move(x - 20, y - 90);
+  await page.mouse.down();
+  await page.mouse.move(x + 20, y - 95, { steps: 4 });
+  await page.mouse.up();
+  await ready(page);
+});

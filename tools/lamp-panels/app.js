@@ -1127,7 +1127,7 @@ function setShape() {
 // flat glass would hide the shape being drawn on. Panels shows the pieces,
 // Export the finished lamp.
 const bareStage = () => settings.stage === 'sculpt' || settings.stage === 'draw';
-let wiresFor = null;
+let wiresFor = null, areasTimer = 0, areasAt = 0, areasTook = 0;
 let gapsFor = null;
 const wireOf = (net, k) => {
   // (A straight line follows the shape too: a point every few mm of it.)
@@ -1172,11 +1172,22 @@ function showBare() {
   }
   view.setGlass(null);
   view.setFit(null);
+  // While something's dragged the lines follow every move, the tints of the
+  // pieces only as often as they take little of the time (and once it rests).
+  clearTimeout(areasTimer);
+  const wait = drag && wiresFor?.shape === shape && wiresFor.net !== net ? areasAt + Math.max(40, 6 * (areasTook + view.areasCost())) - performance.now() : 0;
+  if (wait > 0) {
+    areasTimer = setTimeout(() => { if (drag && bareStage()) showBare(); }, wait);
+    view.setWires(net.edges.map((_, k) => wireAt(net, k)));
+    return;
+  }
   if (wiresFor?.net !== net || wiresFor.shape !== shape || wiresFor.tints !== design.tints) {
-    const list = net.edges.map((_, k) => wireAt(net, k));
+    const t0 = performance.now(), list = net.edges.map((_, k) => wireAt(net, k));
     const F = N.faces(net, shape), holes = new Set(N.holeFaces(net, shape)), tint = tintFaces(net, shape, design.tints);
     const areas = F.map((f, i) => ({ pts: f.pts, tint: tint.get(i) ?? null, hole: holes.has(i) }));
     wiresFor = { net, shape, tints: design.tints, list, areas };
+    areasAt = performance.now();
+    areasTook = areasAt - t0;
   }
   view.setWires(wiresFor.list);
   view.setAreas(settings.stage === 'draw' ? wiresFor.areas : null);
@@ -1276,7 +1287,7 @@ try {
       return;
     }
     if (e.data.error) failed(j.id, e.data.error);
-    else finish(j.id, { net: j.net, verts: e.data.verts, faces: e.data.faces, pattern: e.data.pattern });
+    else finish(j.id, { net: j.net, verts: e.data.verts, faces: e.data.faces, pattern: e.data.pattern, quick: j.quick });
     if (rev !== j.id && !computeFrame) computeFrame = requestAnimationFrame(runCompute);
   };
   // A Worker that can't start (or breaks): back to working on the page.
@@ -1287,22 +1298,30 @@ try {
     if (!computeFrame) computeFrame = requestAnimationFrame(runCompute);
   };
 } catch { worker = null; }
+// Draw and Sculpt show no glass: while something's dragged there, nothing is
+// worked out. Letting go asks for it, also when nothing changed in the end
+// (settleUp).
+const resting = () => bareStage() && !!(drag || stroke);
+function settleUp() {
+  if (bareStage()) showBare();
+  if (!canvas.dataset.ready || result?.quick) requestCompute();
+}
 function requestCompute() {
   rev++;
   // Only a result for the current design counts as ready (tests wait on this).
   delete canvas.dataset.ready;
-  if (computeFrame || computeTimer || job) return;
+  if (computeFrame || computeTimer || job || resting()) return;
   const wait = !worker && drag && computeCost > 30 ? computeEnd + Math.max(150, 2 * computeCost) - performance.now() : 0;
   if (wait > 0) computeTimer = setTimeout(() => { computeTimer = 0; if (!computeFrame) computeFrame = requestAnimationFrame(runCompute); }, wait);
   else computeFrame = requestAnimationFrame(runCompute);
 }
 function runCompute() {
   computeFrame = 0;
-  if (job) return;
+  if (job || resting()) return;
   const id = rev;
   if (worker) {
-    job = { id, net: design.net, shape };
-    worker.postMessage({ id, design: { shape: design.shape, net: design.net, tints: design.tints }, glass: settings.glass });
+    job = { id, net: design.net, shape, quick: !!drag };
+    worker.postMessage({ id, design: { shape: design.shape, net: design.net, tints: design.tints }, glass: settings.glass, quick: job.quick });
     return;
   }
   const started = performance.now();
@@ -1436,7 +1455,8 @@ function renderTotals() {
     ['area', T('cm2', { v: fmt(tot.area / 100, 0) })],
     ['lead', T('m', { v: fmt(tot.lead / 1000, 2) })],
     ['flat', T('mm', { v: fmt(tot.flat, 2) })],
-    ['drift', T('mm', { v: fmt(tot.drift, 1) })],
+    // (Left out while dragging.)
+    ['drift', tot.drift === undefined ? '…' : T('mm', { v: fmt(tot.drift, 1) })],
   ];
   totals.replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, T(`total.${k}`)), h('dd', {}, String(v))]));
   const items = result.pattern.pieces.filter((p) => p.warn.length).slice(0, 60);
@@ -1651,11 +1671,15 @@ function eraseHits(hit) {
   }
   net.edges.forEach((e, k) => {
     if (isRimLine(net, k)) return;
-    const P = N.curvePoints(net, shape, k, e.c ? 0 : 6).map(surf);
+    const w = wireAt(net, k), P = w.pts, far = w.ball ||= ballOf(P);
+    // (Most lines are nowhere near the brush.)
+    if (!centres.some((c) => dist(c, far.c) < far.r + r)) return;
     if (centres.some((c) => P.some((b, i) => i && dist3(c, P[i - 1], b) < r))) out.push(k);
   });
   return out;
 }
+// A ball round some points: its middle and radius.
+const ballOf = (P) => { const c = mul(add(P[0], P[P.length - 1]), 0.5); return { c, r: Math.max(...P.map((p) => dist(p, c))) }; };
 // How far point p is from the segment a–b, in 3D.
 function dist3(p, a, b) {
   const u = sub(b, a), l2 = dot(u, u), f = l2 ? Math.max(0, Math.min(1, dot(sub(p, a), u) / l2)) : 0;
@@ -1715,10 +1739,10 @@ function endStroke() {
     const ids = [...stroke.erase];
     stroke = null;
     view.setOverlays(restOverlays());
-    if (!ids.length) return;
+    if (!ids.length) { settleUp(); return; }
     const nodes = settings.erase.by === 'nodes';
     const next = nodes ? N.dissolveNodes(base.net, shape, ids, settings.sym) : N.deleteLines(base.net, shape, ids, {});
-    if (next === base.net) { announce(T('deleteNo')); return; }
+    if (next === base.net) { settleUp(); announce(T('deleteNo')); return; }
     commit({ ...base, net: next });
     announce(T(nodes ? 'erased' : 'erasedLines', { n: ids.length }));
     return;
@@ -1729,7 +1753,7 @@ function endStroke() {
   }
   stroke = null;
   view.setOverlays(restOverlays());
-  if (design === base) return;
+  if (design === base) { settleUp(); return; }
   const next = design;
   design = base;
   commit(next, base);
@@ -1911,10 +1935,17 @@ function nodePos(i) {
   return add(f.p, mul(f.n, n.d || 0));
 }
 // The shade's normal at every node, for hiding the ones round the back.
+// (Kept with each node: a drag moves only a few.)
 let normalsFor = null;
+const NORMAL = new WeakMap();
+function normalAt(q) {
+  let c = NORMAL.get(q);
+  if (c?.shape !== shape) NORMAL.set(q, c = { shape, n: shape.frame(q.th, q.t).n });
+  return c.n;
+}
 function normals() {
   const net = design.net;
-  if (normalsFor?.net !== net || normalsFor.shape !== shape) normalsFor = { net, shape, n: net.nodes.map((q) => shape.frame(q.th, q.t).n) };
+  if (normalsFor?.net !== net || normalsFor.shape !== shape) normalsFor = { net, shape, n: net.nodes.map(normalAt) };
   return normalsFor.n;
 }
 const segDist2 = (x, y, a, b) => {
@@ -2057,14 +2088,15 @@ function onPath(P, j, f) {
 let glassFor = null;
 function noGlass(net, i, line = false) {
   if (settings.stage !== 'panels') return false;
-  if (glassFor?.net !== net || glassFor.shape !== shape) {
+  // (A drag there changes no pieces: what's glass stays so until it's let go.)
+  if ((glassFor?.net !== net && !(drag && glassFor?.count === net.edges.length)) || glassFor.shape !== shape) {
     const holes = N.holeFaces(net, shape), nodes = new Set(), lines = new Set();
     N.faces(net, shape).forEach((f, fi) => {
       if (holes.has(fi)) return;
       f.v.forEach((v) => nodes.add(v));
       f.he.forEach((e) => lines.add(lineOfFlat(net, e >> 1)));
     });
-    glassFor = { net, shape, nodes, lines };
+    glassFor = { net, shape, nodes, lines, count: net.edges.length };
   }
   return !(line ? glassFor.lines : glassFor.nodes).has(i);
 }
@@ -2548,23 +2580,29 @@ const stepped = (path) => path.flatMap((q, k) => {
 function snapPoint(x, y, on, axes, reach) {
   const net = design.net, F = flatOf(net);
   let best = null, bd = reach;
+  const to = view.projector();
   const offer = (p, n, make) => {
-    const c = view.toClient(p), d = Math.hypot(c[0] - x, c[1] - y);
-    if (d < bd && view.facing(p, n)) { bd = d; best = { ...make(), d }; }
+    const c = to(p), d = Math.hypot(c[0] - x, c[1] - y);
+    if (d < bd && view.facing(p, typeof n === 'function' ? n() : n)) { bd = d; best = { ...make(), d }; }
   };
   const along = (ia, ib, f, more) => {
     const A = flatNode(net, ia), B = flatNode(net, ib), q = { th: wrap(A.th + N.wpi(B.th - A.th) * f), t: A.t + (B.t - A.t) * f };
     const p = bareStage() ? surf(q) : add(mul(nodePos(ia), 1 - f), mul(nodePos(ib), f));
-    offer(p, shape.frame(q.th, q.t).n, () => ({ ...q, p, seg: [A, B], ...more }));
+    offer(p, () => shape.frame(q.th, q.t).n, () => ({ ...q, p, seg: [A, B], ...more }));
   };
   if (on.crossings) { const c = crossingAt(x, y, bd); if (c) { bd = c.d; best = { ...c, snap: 'crossing' }; } }
   if (on.mids) net.edges.forEach((e, k) => {
     if (isRimLine(net, k)) return;
-    const P = pathOf(net, k), L = P.pts.slice(1).map((p, i) => dist(P.pts[i], p));
+    const P = pathOf(net, k), half = P.half;
+    if (half) { offer(half.p, half.n, () => ({ ...half.q, seg: half.seg, snap: 'mid', edge: k })); return; }
+    const L = P.pts.slice(1).map((p, i) => dist(P.pts[i], p));
     let left = L.reduce((s, l) => s + l, 0) / 2, i = 0;
     while (i < L.length - 1 && left > L[i]) left -= L[i++];
     const q = onPath(P, i, L[i] > 0 ? left / L[i] : 0.5);
-    offer(q.p || surf(q), shape.frame(q.th, q.t).n, () => ({ ...q, seg: [P.q[i], P.q[i + 1]], snap: 'mid', edge: k }));
+    const at = { q, p: q.p || surf(q), n: shape.frame(q.th, q.t).n, seg: [P.q[i], P.q[i + 1]] };
+    // (Kept with the line, where that is.)
+    if (P.wire) P.half = at;
+    offer(at.p, at.n, () => ({ ...q, seg: at.seg, snap: 'mid', edge: k }));
   });
   if (on.axisPoints) {
     for (const { th } of axes) for (const t of [0, 1]) offer(surf({ th, t }), shape.frame(th, t).n, () => ({ th, t, snap: 'axisPoint', what: t ? 'axisBottom' : 'axisTop', axis: true }));
@@ -3230,7 +3268,7 @@ function endDrag() {
   if (d.next) { drag = d; moveDragNow(d.next); drag = null; }
   // A slowed update still waiting: now, in full.
   if (computeTimer) { clearTimeout(computeTimer); computeTimer = 0; requestCompute(); }
-  if (!d.moved || design === d.base) return;
+  if (!d.moved || design === d.base) { settleUp(); return; }
   const next = design;
   design = d.base;
   const joined = d.drop ? N.attach(next.net, shape, d.loose) : null;
@@ -3514,11 +3552,10 @@ canvas.addEventListener('pointermove', (e) => {
     const hit = view.pickClient(e.clientX, e.clientY);
     if (hit) extendStroke(hit);
   } else if (e.pointerType !== 'touch') {
-    const hit = view.pickClient(e.clientX, e.clientY);
     if (settings.tool === 'draw') {
       drawHover = drawSnap(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
       drawOverlay();
-    } else if (settings.tool !== 'select' && settings.tool !== 'look') view.setOverlays(previewAt(hit));
+    } else if (settings.tool !== 'select' && settings.tool !== 'look') view.setOverlays(previewAt(view.pickClient(e.clientX, e.clientY)));
   }
 });
 const pointerEnd = (e) => {

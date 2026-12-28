@@ -77,36 +77,48 @@ export function createView(canvas) {
     const s = 4 * dpr, gw = Math.ceil(W / s), gh = Math.ceil(H / s), z = new Float32Array(gw * gh).fill(Infinity);
     // And which piece is nearest in each cell: the pieces that show at all.
     const id = new Int32Array(gw * gh).fill(-1);
-    const tris = [];
-    let P;
-    if (src === mesh) {
-      const V = mesh.verts;
-      P = [];
-      for (let k = 0; k < V.length; k += 3) P.push(project([V[k], V[k + 1], V[k + 2]]));
-      mesh.faces.forEach((f, fi) => { for (let k = 1; k + 1 < f.v.length; k++) tris.push([f.v[0], f.v[k], f.v[k + 1], fi]); });
-    } else if (surf) {
-      P = surf.P.map((q) => project(q.p));
-      tris.push(...surf.T);
-    } else P = [];
-    for (const [ia, ib, ic, fi = -1] of tris) {
-      const a = P[ia], b = P[ib], c = P[ic];
-      if (a[2] <= 1 || b[2] <= 1 || c[2] <= 1) continue;
-      const det = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const { V, T } = src === mesh ? meshTris(mesh) : surf ? { V: surf.V, T: surf.I } : { V: [], T: [] };
+    // On plain numbers: this runs for every frame of a turn.
+    const n = V.length / 3, X = new Float64Array(n), Y = new Float64Array(n), Z = new Float64Array(n);
+    const { eye, f, r, u: up, focal } = B, cx0 = CX(), cy0 = H / 2;
+    for (let k = 0; k < n; k++) {
+      const x = V[k * 3] - eye[0], y = V[k * 3 + 1] - eye[1], w = V[k * 3 + 2] - eye[2], d = x * f[0] + y * f[1] + w * f[2];
+      Z[k] = d;
+      X[k] = cx0 + ((x * r[0] + y * r[1] + w * r[2]) * focal) / d;
+      Y[k] = cy0 - ((x * up[0] + y * up[1] + w * up[2]) * focal) / d;
+    }
+    for (let k = 0; k < T.length; k += 4) {
+      const a = T[k], b = T[k + 1], c = T[k + 2], fi = T[k + 3];
+      if (Z[a] <= 1 || Z[b] <= 1 || Z[c] <= 1) continue;
+      const ax = X[a], ay = Y[a], bx = X[b] - ax, by = Y[b] - ay, cx = X[c] - ax, cy = Y[c] - ay, det = bx * cy - by * cx;
       if (Math.abs(det) < 1e-9) continue;
-      const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]) / s)), x1 = Math.min(gw - 1, Math.floor(Math.max(a[0], b[0], c[0]) / s));
-      const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]) / s)), y1 = Math.min(gh - 1, Math.floor(Math.max(a[1], b[1], c[1]) / s));
-      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-        const px = (x + 0.5) * s, py = (y + 0.5) * s;
-        const u = ((px - a[0]) * (c[1] - a[1]) - (py - a[1]) * (c[0] - a[0])) / det;
-        const v = ((b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])) / det;
-        if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
-        const d = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]), i = y * gw + x;
-        if (d < z[i]) { z[i] = d; id[i] = fi; }
+      const x0 = Math.max(0, Math.floor((ax + Math.min(0, bx, cx)) / s)), x1 = Math.min(gw - 1, Math.floor((ax + Math.max(0, bx, cx)) / s));
+      const y0 = Math.max(0, Math.floor((ay + Math.min(0, by, cy)) / s)), y1 = Math.min(gh - 1, Math.floor((ay + Math.max(0, by, cy)) / s));
+      const za = Z[a], zb = Z[b] - za, zc = Z[c] - za;
+      for (let y = y0; y <= y1; y++) {
+        const py = (y + 0.5) * s - ay;
+        for (let x = x0; x <= x1; x++) {
+          const px = (x + 0.5) * s - ax, u = (px * cy - py * cx) / det, v = (bx * py - by * px) / det;
+          if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+          const d = za + u * zb + v * zc, i = y * gw + x;
+          if (d < z[i]) { z[i] = d; id[i] = fi; }
+        }
       }
     }
     const size = shape ? Math.max(shape.maxR, shape.maxY - shape.minY) : 300;
-    const shown = new Set(id);
+    const shown = new Uint8Array(src === mesh && mesh ? mesh.faces.length : 0);
+    for (let i = 0; i < id.length; i++) if (id[i] >= 0) shown[id[i]] = 1;
     return (zmaps[slot] = { src, key, s, gw, gh, z, shown, tol: 4 + 0.02 * size });
+  }
+  // The pieces as triangles (three points and the piece's index), kept.
+  const TRIS = new WeakMap();
+  function meshTris(m) {
+    let t = TRIS.get(m);
+    if (t) return t;
+    const T = [];
+    m.faces.forEach((f, fi) => { for (let k = 1; k + 1 < f.v.length; k++) T.push(f.v[0], f.v[k], f.v[k + 1], fi); });
+    TRIS.set(m, t = { V: m.verts, T: Int32Array.from(T) });
+    return t;
   }
   // Whether a projected point ([x, y, depth]) is in front of, or on, what's
   // drawn there (the map's cell and its neighbours, so a point on an edge
@@ -133,7 +145,11 @@ export function createView(canvas) {
     for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
       T.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)], [id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
     }
-    surf = { P, T, nu, nv };
+    // (The same as plain numbers, for what runs on every move and frame.)
+    const V = new Float64Array(P.length * 3), I = new Int32Array(T.length * 4);
+    P.forEach((q, k) => V.set(q.p, k * 3));
+    T.forEach((q, k) => { I.set(q, k * 4); I[k * 4 + 3] = -1; });
+    surf = { P, T, V, I, nu, nv };
     ghostCells = null;
   }
 
@@ -149,20 +165,24 @@ export function createView(canvas) {
     if (!surf) return null;
     B = basis();
     const d = norm(add(B.f, add(mul(B.r, (sx - CX()) / B.focal), mul(B.u, -(sy - H / 2) / B.focal))));
-    let best = null;
-    for (const tri of surf.T) {
-      const [a, b, c] = tri.map((k) => surf.P[k]);
-      const e1 = sub(b.p, a.p), e2 = sub(c.p, a.p), h = cross(d, e2), det = dot(e1, h);
+    // (Each triangle of the shape against the line of sight, on plain numbers.)
+    const { V, I, P } = surf, [dx, dy, dz] = d, [ox, oy, oz] = B.eye;
+    let best = null, bt = Infinity;
+    for (let k = 0; k < I.length; k += 4) {
+      const a = I[k] * 3, b = I[k + 1] * 3, c = I[k + 2] * 3, ax = V[a], ay = V[a + 1], az = V[a + 2];
+      const fx = V[c] - ax, fy = V[c + 1] - ay, fz = V[c + 2] - az, ex = V[b] - ax, ey = V[b + 1] - ay, ez = V[b + 2] - az;
+      const hx = dy * fz - dz * fy, hy = dz * fx - dx * fz, hz = dx * fy - dy * fx, det = ex * hx + ey * hy + ez * hz;
       if (Math.abs(det) < 1e-9) continue;
-      const s = sub(B.eye, a.p), u = dot(s, h) / det;
+      const sx1 = ox - ax, sy1 = oy - ay, sz1 = oz - az, u = (sx1 * hx + sy1 * hy + sz1 * hz) / det;
       if (u < 0 || u > 1) continue;
-      const q = cross(s, e1), v = dot(d, q) / det;
+      const qx = sy1 * ez - sz1 * ey, qy = sz1 * ex - sx1 * ez, qz = sx1 * ey - sy1 * ex, v = (dx * qx + dy * qy + dz * qz) / det;
       if (v < 0 || u + v > 1) continue;
-      const t = dot(e2, q) / det;
-      if (t > 0 && (!best || t < best.dist)) {
-        const w = 1 - u - v;
-        best = { dist: t, det, th: w * a.th + u * b.th + v * c.th, t: w * a.t + u * b.t + v * c.t };
-      }
+      const t = (fx * qx + fy * qy + fz * qz) / det;
+      if (t > 0 && t < bt) { bt = t; best = { k, u, v, det }; }
+    }
+    if (best) {
+      const [a, b, c] = [0, 1, 2].map((j) => P[I[best.k + j]]), { u, v, det } = best, w = 1 - u - v;
+      best = { det, th: w * a.th + u * b.th + v * c.th, t: w * a.t + u * b.t + v * c.t };
     }
     // Through an opening, the far wall's inside isn't a place to work on.
     if (!best || best.det * outside() < 0) return null;
@@ -171,80 +191,97 @@ export function createView(canvas) {
 
   // Each piece as a slab of glass: its cut outline on both faces of the glass
   // and the walls between them, over the full lead-line outline (the gap).
-  function solidPolys() {
-    const out = [], V = mesh.verts, { solids } = mesh;
-    mesh.faces.forEach((f, i) => {
-      const s = solids[i];
-      const n = f.n, pts = f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]);
-      // The panel surface itself is watertight, so the lead behind the gaps sits there.
-      const group = { i, face: f, c: pts.reduce((a, p) => add(a, mul(p, 1 / pts.length)), [0, 0, 0]) };
+  // (Worked out once per set of pieces: only the camera changes while turning.)
+  const SOLID = new WeakMap();
+  function solidPieces() {
+    let out = SOLID.get(mesh);
+    if (out) return out;
+    const V = mesh.verts, { solids } = mesh;
+    out = mesh.faces.map((f, i) => {
+      const s = solids[i], n = f.n, pts = f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]);
       // The lead outline in the plane of the glass's inner face, so the
       // amber shows the gap round the glass, not how far the shape curves
       // away from flat glass (the ghost shows that).
-      const flat = s ? pts.map((p) => sub(p, mul(n, dot(sub(p, s.lo[0]), n)))) : pts;
-      out.push({ ...group, part: 'gap', order: 0, pts: flat, n });
-      if (!s) return;
-      const k = s.lo.length;
-      for (let e = 0; e < k; e++) {
-        const a = s.lo[e], b = s.lo[(e + 1) % k];
-        const wn = norm(cross(sub(b, a), n));
-        out.push({ ...group, part: 'side', order: 1, pts: [a, b, s.hi[(e + 1) % k], s.hi[e]], n: wn });
-      }
-      out.push({ ...group, part: 'cap', order: 2, pts: s.hi, n });
-      out.push({ ...group, part: 'cap', order: 2, pts: s.lo.slice().reverse(), n: mul(n, -1) });
+      const gap = s ? pts.map((p) => sub(p, mul(n, dot(sub(p, s.lo[0]), n)))) : pts;
+      return {
+        i, face: f, n, gap, c: pts.reduce((a, p) => add(a, mul(p, 1 / pts.length)), [0, 0, 0]),
+        lo: s?.lo, hi: s?.hi, walls: s ? s.lo.map((a, e) => norm(cross(sub(s.lo[(e + 1) % s.lo.length], a), n))) : [],
+      };
     });
+    SOLID.set(mesh, out);
     return out;
   }
+  const shape2d = (P) => { P.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); };
+  // A colour with black over it (0 to 1).
+  const DARK = new Map();
+  function darker(colour, by) {
+    const k = Math.round(by * 100), key = `${colour}|${k}`;
+    let c = DARK.get(key);
+    if (!c) {
+      if (DARK.size > 4000) DARK.clear();
+      DARK.set(key, c = `rgb(${rgbOf(colour).map((x) => Math.round(x * 255 * (1 - k / 100))).join()})`);
+    }
+    return c;
+  }
 
-  function drawSolid(list, light) {
-    // Pieces back to front; within a piece the gap, then the walls and the
-    // face of the glass turned towards the camera.
-    const faceZ = new Map();
-    for (const o of list) if (o.part === 'gap') faceZ.set(o.i, o.z);
-    list = list.filter((o) => o.part === 'gap' || o.front);
-    // Pieces facing away first; then, of those facing the camera, every gap
-    // before any glass: seen at a slant, the lead outline of a piece stands
-    // a little proud of its neighbour's flat glass, and drawn after it, it
-    // painted over the glass as a wide amber wedge.
-    const facing = (o) => dot(o.face.n, sub(B.eye, o.c)) > 0;
-    const pass = (o) => (!facing(o) ? 0 : o.part === 'gap' ? 1 : 2);
-    list.sort((a, b) => pass(a) - pass(b) || faceZ.get(b.i) - faceZ.get(a.i) || a.i - b.i || a.order - b.order);
-    for (const o of list) {
-      ctx.beginPath();
-      o.sp.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.closePath();
-      if (o.part === 'gap') {
-        ctx.fillStyle = fitted ? colors.lead : colors.gap;
-        ctx.fill();
-        continue;
-      }
-      const outside = dot(o.n, o.face.n) > 0.5, inside = dot(o.n, o.face.n) < -0.5;
-      ctx.fillStyle = inside ? colors.back : fitted ? colors.glass : o.face.tint ? hexOf(o.face.tint) : o.face.kind >= 0 ? colors.stamp : colors.glass;
-      ctx.fill();
-      ctx.fillStyle = '#000';
-      ctx.globalAlpha = o.part === 'side' ? 0.35 : 0.28 * (1 - o.lit);
-      ctx.fill();
-      ctx.globalAlpha = 1;
+  function drawSolid(light) {
+    // Pieces wholly hidden behind nearer ones aren't drawn: a piece is drawn
+    // if it's nearest anywhere on the depth map, or its outline or middle
+    // can be seen.
+    const { shown } = depthMap(), list = [];
+    for (const o of solidPieces()) {
+      const gap = o.gap.map(project);
+      if (gap.some((q) => q[2] <= 1) || (!shown[o.i] && !gap.some(seenAt) && !seenAt(project(o.c)))) continue;
+      list.push({ o, gap, z: gap.reduce((a, q) => a + q[2], 0) / gap.length, facing: dot(o.n, sub(B.eye, o.c)) > 0 });
+    }
+    // Back to front, pieces facing away first; then, of those facing the
+    // camera, every gap before any glass: seen at a slant, the lead outline
+    // of a piece stands a little proud of its neighbour's flat glass, and
+    // drawn after it, it painted over the glass as a wide amber wedge.
+    list.sort((a, b) => b.z - a.z || a.o.i - b.o.i);
+    const lead = ({ gap }) => { ctx.beginPath(); shape2d(gap); ctx.fillStyle = fitted ? colors.lead : colors.gap; ctx.fill(); };
+    const capped = [];
+    // The walls and the face of the glass turned towards the camera.
+    const glass = ({ o }) => {
+      if (!o.lo) return;
+      const lo = o.lo.map(project), hi = o.hi.map(project), k = lo.length;
+      if (lo.some((q) => q[2] <= 1) || hi.some((q) => q[2] <= 1)) return;
+      const f = o.face, colour = fitted ? colors.glass : f.tint ? hexOf(f.tint) : f.kind >= 0 ? colors.stamp : colors.glass;
       ctx.strokeStyle = colors.line;
       ctx.lineWidth = 0.6 * dpr;
+      ctx.beginPath();
+      for (let e = 0; e < k; e++) if (dot(o.walls[e], sub(B.eye, o.lo[e])) > 0) shape2d([lo[e], lo[(e + 1) % k], hi[(e + 1) % k], hi[e]]);
+      ctx.fillStyle = darker(colour, 0.35);
+      ctx.fill();
       ctx.stroke();
-      const warn = mesh.warn?.[o.i];
-      if (outside && (warn || o.i === selected)) {
+      const outer = dot(o.n, sub(B.eye, o.hi[0])) > 0;
+      if (!outer && !(dot(o.n, sub(B.eye, o.lo[0])) < 0)) return;
+      ctx.beginPath();
+      shape2d(outer ? hi : lo);
+      ctx.fillStyle = darker(outer ? colour : colors.back, 0.28 * (1 - Math.abs(dot(o.n, light))));
+      ctx.fill();
+      ctx.stroke();
+      if (!outer) return;
+      capped.push(o);
+      const picked = o.i === selected;
+      if (picked || mesh.warn?.[o.i]) {
         ctx.save();
         ctx.clip();
-        ctx.strokeStyle = o.i === selected ? colors.sel : colors.warn;
-        ctx.lineWidth = (o.i === selected ? 6 : 3) * dpr;
-        if (o.i !== selected) ctx.setLineDash([4 * dpr, 3 * dpr]);
+        ctx.strokeStyle = picked ? colors.sel : colors.warn;
+        ctx.lineWidth = (picked ? 6 : 3) * dpr;
+        if (!picked) ctx.setLineDash([4 * dpr, 3 * dpr]);
         ctx.stroke();
         ctx.restore();
       }
-    }
-    return list;
+    };
+    for (const p of list) if (!p.facing) { lead(p); glass(p); }
+    for (const p of list) if (p.facing) lead(p);
+    for (const p of list) if (p.facing) glass(p);
+    return capped;
   }
 
   function polys() {
     const out = [];
-    if (mesh?.solids && !bare) return solidPolys();
     if (mesh && !bare) {
       const V = mesh.verts;
       mesh.faces.forEach((f, i) => out.push({ pts: f.v.map((k) => [V[k * 3], V[k * 3 + 1], V[k * 3 + 2]]), face: f, i }));
@@ -274,30 +311,38 @@ export function createView(canvas) {
     if (!shape) return;
     B = basis();
     const light = norm(add(mul(B.f, -1), add(mul(B.u, 0.6), mul(B.r, -0.4))));
-    let list = polys().map((o) => {
-      const sp = o.pts.map(project);
-      const c = o.pts.reduce((a, p) => add(a, mul(p, 1 / o.pts.length)), [0, 0, 0]);
-      const n = o.n || (o.face ? o.face.n : norm(cross(sub(o.pts[1], o.pts[0]), sub(o.pts[2], o.pts[0]))));
-      const front = dot(n, sub(B.eye, o.part ? o.pts[0] : c)) > 0;
-      return { ...o, sp, z: sp.reduce((a, q) => a + q[2], 0) / sp.length, front, lit: Math.abs(dot(n, light)), c: o.c || c };
-    }).filter((o) => o.sp.every((q) => q[2] > 1));
-    // Pieces wholly hidden behind nearer ones aren't drawn: a piece is drawn
-    // if it's nearest anywhere on the depth map, or its outline or middle
-    // can be seen (a piece's walls and faces go together).
-    const hidden = new Map();
-    const isHidden = (o) => !(o.sp.some(seenAt) || seenAt(project(o.c)));
-    const shown = depthMap().shown;
-    for (const o of list) if (o.part === 'gap' || (!o.part && o.face)) hidden.set(o.i, !shown.has(o.i) && isHidden(o));
-    list = list.filter((o) => (o.face ? !hidden.get(o.i) : !isHidden(o)));
     ctx.lineJoin = 'round';
-    if (mesh?.solids && !bare) drawLabels(drawSolid(list, light).filter((o) => o.part === 'cap' && dot(o.n, o.face.n) > 0));
-    else drawFlat(list);
+    if (mesh?.solids && !bare) drawLabels(drawSolid(light));
+    else drawFlat(flatPolys(light));
     if (bare && wires) drawWires();
     if ((ghost || glassAt) && !bare && mesh) drawGhost(light);
     if (!bare && wires) drawWires();
     if (fitted && !bare && mesh) drawFit();
     drawTop();
   }
+  // The pieces without thickness (or the bare shape's cells), as they're seen.
+  function flatPolys(light) {
+    const list = polys().map((o) => {
+      const sp = o.pts.map(project);
+      const c = o.pts.reduce((a, p) => add(a, mul(p, 1 / o.pts.length)), [0, 0, 0]);
+      const n = o.n || (o.face ? o.face.n : norm(cross(sub(o.pts[1], o.pts[0]), sub(o.pts[2], o.pts[0]))));
+      const front = dot(n, sub(B.eye, c)) > 0;
+      return { ...o, sp, z: sp.reduce((a, q) => a + q[2], 0) / sp.length, front, lit: Math.abs(dot(n, light)), c: o.c || c };
+    }).filter((o) => o.sp.every((q) => q[2] > 1));
+    // Pieces wholly hidden behind nearer ones aren't drawn: a piece is drawn
+    // if it's nearest anywhere on the depth map, or its outline or middle
+    // can be seen.
+    const hidden = new Map();
+    const isHidden = (o) => !(o.sp.some(seenAt) || seenAt(project(o.c)));
+    const shown = depthMap().shown;
+    for (const o of list) if (o.face) hidden.set(o.i, !shown[o.i] && isHidden(o));
+    return list.filter((o) => (o.face ? !hidden.get(o.i) : !isHidden(o)));
+  }
+
+  // Where the view is on the page, looked up once per event: asked for every
+  // node and line, it was a good part of the pen's work.
+  let boxNow = null;
+  const box = () => { if (!boxNow) { boxNow = canvas.getBoundingClientRect(); queueMicrotask(() => { boxNow = null; }); } return boxNow; };
 
   let after = null, placed = false;
   // How far off the whole lamp shows, in height and in width (a phone is
@@ -313,10 +358,9 @@ export function createView(canvas) {
   function drawRender() {
     if (!glReady()) return false;
     B = basis();
-    if (sceneOf !== mesh || sceneJig !== jig) { gl.setScene(buildScene(mesh, mesh.pieces, mesh.glass, jig)); sceneOf = mesh; sceneJig = jig; }
+    if (sceneOf !== mesh || sceneJig !== jig) { gl.setScene(buildScene(mesh, mesh.pieces, mesh.glass, jig)); sceneOf = mesh; sceneJig = jig; changedGl = true; }
     const mid = [0, (shape.minY + shape.maxY) / 2, 0], [bx, by, bz] = project(mid), size = Math.max(shape.maxR, (shape.maxY - shape.minY) / 2);
-    gl.draw({ ...B, W, H, cx: CX(), ...depths() }, bz > 1 ? [(bx / W) * 2 - 1, 1 - (by / H) * 2, (2.2 * size * B.focal) / bz / H] : [0, 0, 0.0001]);
-    copyGl();
+    showGl('lamp', () => gl.draw({ ...B, W, H, cx: CX(), ...depths() }, bz > 1 ? [(bx / W) * 2 - 1, 1 - (by / H) * 2, (2.2 * size * B.focal) / bz / H] : [0, 0, 0.0001]));
     // The selected piece's outline, over the render.
     const s = selected >= 0 && mesh.solids?.[selected];
     if (s) {
@@ -350,9 +394,25 @@ export function createView(canvas) {
     const far = cam.dist + Math.hypot(...cam.pan), size = 1.5 * Math.hypot(shape.maxR, shape.maxY - shape.minY);
     return { near: Math.max(10, cam.dist - Math.hypot(...cam.pan) - size), far: far + size };
   }
-  function copyGl() {
+  // The lamp drawn by `paint`, copied into the view. While only the marks over
+  // it change (a pointer moving with the pen or eraser), it isn't drawn
+  // again: the second time in a row it's kept.
+  let kept = null, keptKey = '', keptOk = false, changedGl = true;
+  function showGl(mode, paint) {
+    const key = [mode, cam.yaw, cam.pitch, cam.dist, cam.pan, cam.target, W, H, inset, Object.values(colors)].join('|'), again = key === keptKey && !changedGl;
+    keptKey = key;
+    changedGl = false;
     ctx.clearRect(0, 0, W, H);
+    if (again && keptOk) { ctx.drawImage(kept, 0, 0); return; }
+    keptOk = again;
+    paint();
     ctx.drawImage(glCanvas, 0, 0);
+    if (!again) return;
+    kept ||= document.createElement('canvas');
+    if (kept.width !== W || kept.height !== H) { kept.width = W; kept.height = H; }
+    const k = kept.getContext('2d');
+    k.clearRect(0, 0, W, H);
+    k.drawImage(glCanvas, 0, 0);
   }
   const rgbOf = (c) => {
     ctx.fillStyle = '#000';
@@ -365,23 +425,32 @@ export function createView(canvas) {
   function drawSmooth() {
     if (!glReady()) return false;
     B = basis();
-    if (surfOf !== shape) { gl.setSurface(surfaceData(shape)); surfOf = shape; sceneOf = null; }
+    if (surfOf !== shape) { gl.setSurface(surfaceData(shape)); surfOf = shape; sceneOf = null; changedGl = true; }
     const light = norm(add(mul(B.f, -1), add(mul(B.u, 0.6), mul(B.r, -0.4))));
     const tintKey = colors.stamp;
-    if (tintOf?.areas !== areas || tintOf.key !== tintKey) { gl.setTint(tintMap()); tintOf = { areas, key: tintKey }; }
-    if (linesOf !== wires) { gl.setLines(wires || []); linesOf = wires; }
+    if (tintOf?.areas !== areas || tintOf.key !== tintKey) {
+      const t0 = performance.now();
+      gl.setTint(tintMap());
+      tintOf = { areas, key: tintKey };
+      tintCost = performance.now() - t0;
+      changedGl = true;
+    }
+    if (linesOf !== wires) { gl.setLines(wires || []); linesOf = wires; changedGl = true; }
     const cam3 = { ...B, W, H, cx: CX(), ...depths() };
-    gl.drawSurface(cam3, { bg: rgbOf(colors.bg), front: rgbOf(colors.glass), back: rgbOf(colors.back), light });
-    gl.drawLines(cam3, rgbOf(colors.lead), 1.5 * dpr);
-    copyGl();
+    showGl('shape', () => {
+      gl.drawSurface(cam3, { bg: rgbOf(colors.bg), front: rgbOf(colors.glass), back: rgbOf(colors.back), light });
+      gl.drawLines(cam3, rgbOf(colors.lead), 1.5 * dpr);
+    });
     drawTop();
     return true;
   }
   // Pieces on the bare shape: a light tint, painted flat (round the lamp
   // across, down the profile down) and laid on the shape, so it follows
   // its curves and hides behind them.
+  let tintCanvas = null, tintCost = 0;
   function tintMap() {
-    const c = document.createElement('canvas'), w = c.width = 2048, h = c.height = 1024, g = c.getContext('2d');
+    const c = tintCanvas ||= Object.assign(document.createElement('canvas'), { width: 2048, height: 1024 }), w = c.width, h = c.height, g = c.getContext('2d');
+    g.clearRect(0, 0, w, h);
     for (const a of areas || []) {
       if (a.hole) continue;
       g.fillStyle = a.tint ? hexOf(a.tint) : colors.stamp;
@@ -734,7 +803,9 @@ export function createView(canvas) {
     setBand(b) { band = b ? { ...b } : null; redraw(); },
     setBare(on) { if (bare !== on) { bare = on; redraw(); } },
     // Pieces shown as tints on the bare shape: [{pts, n, c, tint, hole, sel}].
-    setAreas(list) { areas = list; redraw(); },
+    setAreas(list) { if (areas !== list) { areas = list; redraw(); } },
+    // How long painting them took last (ms).
+    areasCost: () => tintCost,
     setGhost(on) { if (ghost !== on) { ghost = on; redraw(); } },
     // The piece holder to show with the finished lamp (triangles), or null.
     setJig(tris) { jig = tris; redraw(); },
@@ -842,13 +913,13 @@ export function createView(canvas) {
     // As toClient, for many points at once.
     projector() {
       B = basis();
-      const r = canvas.getBoundingClientRect();
+      const r = box();
       return (p) => { const [x, y] = project(p); return [r.left + x / dpr, r.top + y / dpr]; };
     },
     // A 3D point in client coordinates (CSS pixels).
     toClient(p) {
       B = basis();
-      const r = canvas.getBoundingClientRect(), [x, y] = project(p);
+      const r = box(), [x, y] = project(p);
       return [r.left + x / dpr, r.top + y / dpr];
     },
     // Whether a point with normal n faces the camera.

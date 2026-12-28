@@ -11,12 +11,13 @@ import { buildPattern } from './pattern.js';
 import { numbering } from './net.js';
 
 self.onmessage = (e) => {
-  const { id, design, glass } = e.data;
+  const { id, design, glass, quick } = e.data;
   try {
     const shape = buildShape(design.shape);
     const mesh = computeMesh(design, {}, shape);
     const pattern = buildPattern(mesh, glass);
-    pattern.totals.drift = drift(shape, mesh);
+    // (Slow, and only for the totals: not while something's being dragged.)
+    if (!quick) pattern.totals.drift = drift(shape, mesh);
     self.postMessage({ id, sum: numbering(design.net, shape), verts: mesh.verts, faces: mesh.faces, pattern });
   } catch (err) {
     self.postMessage({ id, error: String(err?.message || err) });
