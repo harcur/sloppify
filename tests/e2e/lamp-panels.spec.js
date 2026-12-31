@@ -1477,10 +1477,14 @@ test('Export shows one part at a time, and remembers which', async ({ page, isMo
   await openPart(page, 'Holder');
   await expect(holder).toBeVisible();
   await expect(download).toBeHidden();
-  // With the arrow keys too.
-  await page.getByRole('radio', { name: 'Holder' }).press('ArrowRight');
+  // With the arrow keys too (not past the ends: WebKit doesn't go round).
+  const part = (name) => page.getByRole('radio', { name });
+  await part('Holder').press('ArrowLeft');
+  await expect(download).toBeVisible();
+  await part('Pattern').press('ArrowLeft');
   await expect(gap).toBeVisible();
-  await page.getByRole('radio', { name: 'Glass' }).press('ArrowLeft');
+  await part('Glass').press('ArrowRight');
+  await part('Pattern').press('ArrowRight');
   await expect(holder).toBeVisible();
   // The switch stays in sight further down.
   await openSection(page, 'jigmore');
