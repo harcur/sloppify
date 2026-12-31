@@ -163,7 +163,7 @@ body {
 .lp-snaps legend { padding: 0; font-size: 13px; color: var(--muted); }
 .lp-snaps .lp-check { min-height: 32px; }
 .lp-check { display: flex; align-items: center; gap: 10px; min-height: 40px; }
-.lp-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--text); flex: none; }
+.lp-check input { width: 24px; height: 24px; margin: 0; accent-color: var(--text); flex: none; }
 .lp-check label { font-size: 15px; }
 .lp-slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .lp-slider-head label { margin: 0; }
