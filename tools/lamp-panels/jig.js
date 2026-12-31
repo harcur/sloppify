@@ -103,7 +103,10 @@ export function releaseOf(faces, verts) {
  * floor (the bed's height along up), and ridges: how many lines between two
  * pieces it holds, and on how many the ridge had to give up some of the
  * tolerance (tight), only holds the lower piece (step) or has no room at all
- * (none).
+ * (none); and lines: each line it has a rib along, for a cross-section
+ * (cut.js): its points, the way across it at each stretch (h), the faces
+ * left and right of it (L, R, or null), how its ridge came out, and how far
+ * along (0 to 1) the middle of its longest strip under the glass is (mid).
  */
 export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
   const o = { ...JIG_DEFAULTS, ...opts };
@@ -113,7 +116,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
   const held = (fi) => !hold || hold.has(fi);
   const heldFaces = mesh.faces.filter((f, fi) => held(fi));
   const { up: d, across, margin } = releaseOf(heldFaces, V);
-  Object.assign(tris, { up: d, across, margin, floor: 0, ridges: { lines: 0, tight: 0, step: 0, none: 0 } });
+  Object.assign(tris, { up: d, across, margin, floor: 0, ridges: { lines: 0, tight: 0, step: 0, none: 0 }, lines: [] });
   // One closed solid, its triangles all turned the same way; turned
   // outwards if they came out inwards (its volume is then negative).
   const solid = (list) => {
@@ -451,11 +454,11 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     }
     const kinds = [];
     for (const run of runs) extrude(between(run), (S) => { const T = top(S); if (T.ridge) kinds.push(T.ridge); return shaped(T.pts, floor); });
-    if (o.ridge && L && R) {
-      tris.ridges.lines++;
-      const most = (k) => kinds.filter((x) => x === k).length > kinds.length / 2;
-      if (most('none')) tris.ridges.none++; else if (most('step')) tris.ridges.step++; else if (kinds.some((k) => k === 'tight')) tris.ridges.tight++;
-    }
+    const most = (k) => kinds.filter((x) => x === k).length > kinds.length / 2;
+    const ridge = !o.ridge || !L || !R ? null : most('none') ? 'none' : most('step') ? 'step' : kinds.some((k) => k === 'tight') ? 'tight' : 'full';
+    if (ridge) { tris.ridges.lines++; if (ridge !== 'full') tris.ridges[ridge]++; }
+    const main = runs.reduce((a, b) => (!a || b[1] - b[0] > a[1] - a[0] ? b : a), null);
+    tris.lines.push({ pts: P, h: seg.map((g) => g.h), L: L?.fi ?? null, R: R?.fi ?? null, ridge, mid: main ? (main[0] + main[1]) / 2 / total : 0.5 });
   }
 
   // Lofts an outline (x across, z up) along stations into a closed solid.
