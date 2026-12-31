@@ -43,6 +43,8 @@ const saving = await guardStore(store, name);
 
 // Settings ------------------------------------------------------------
 
+// The parts of the Export panel.
+const EXPORT_PARTS = ['glass', 'pattern', 'holder'];
 const TOOLS = ['select', 'draw', 'pencil', 'svg', 'stamp', 'fill', 'open', 'paint', 'hold', 'sculpt', 'erase', 'look'];
 // The stages of a design, left to right: shape the lamp, draw its lines on
 // it, make panels of them, then print. Each has only the tools for its job.
@@ -129,6 +131,7 @@ function cleanSettings(s) {
       on: typeof (o.render || {}).on === 'boolean' ? o.render.on : DEFAULTS.render.on,
       tape: tapeOf(o.render || {}, g),
     },
+    part: EXPORT_PARTS.includes(o.part) ? o.part : 'pattern',
     // Which sections of the settings are open.
     open: Object.fromEntries(Object.entries(o.open && typeof o.open === 'object' ? o.open : {}).filter(([k, v]) => /^[a-z]{1,20}$/.test(k) && typeof v === 'boolean')),
     jig: {
@@ -547,6 +550,7 @@ function setStage(k) {
 function setTool(k) {
   if (popTool && popTool !== k) closePop();
   if (k !== 'draw') cancelDraw(true);
+  if (k === 'hold') showPart('holder');
   if (k !== 'svg') { place = null; svgBar.hidden = true; }
   if (k !== 'select') { sel = []; multiMode = false; ctxBar.hidden = true; }
   const marks = (settings.tool === 'hold') !== (k === 'hold');
@@ -807,23 +811,25 @@ ridgeNote.show = (r) => {
   ridgeNote.textContent = say.join(' ');
   ridgeNote.hidden = !say.length;
 };
+// What most prints need, then the measures of the ribs, folded away.
 const jigFields = h('div', {},
   keep(checkField(T('jig.show'), () => settings.jig.show, jigSet('show'))),
+  keep(Object.assign(h('div', {}, spanField), { refresh() { spanField.refresh(); this.hidden = !!design.hold?.length; } })),
+  jigNote,
+  h('div', { class: 'lp-buttons' }, btn(T('jig.paint'), () => { optSheet.close(); pickTool('hold'); canvas.focus(); }), keep(holdClearBtn())),
+  keep(numberField(T('jig.tol'), () => settings.jig.tol, jigSet('tol'), { min: 0, max: 2, step: 0.05 }, T('jig.tolHelp'))),
+  ridgeNote,
+  jigWarn,
+  h('div', { class: 'lp-buttons' }, btn(T('jig.download'), downloadJig, 'btn btn-primary')),
+);
+const jigMore = section('jigmore', T('jig.more'), false,
   h('div', { class: 'lp-row' },
     keep(numberField(T('jig.width'), () => settings.jig.width, jigSet('width'), { min: 2, max: 30, step: 0.5 })),
     keep(numberField(T('jig.wall'), () => settings.jig.wall, jigSet('wall'), { min: 0.8, max: 10, step: 0.2 })),
     keep(numberField(T('jig.depth'), () => settings.jig.depth, jigSet('depth'), { min: 2, max: 60, step: 1 }, T('jig.depthHelp'))),
     keep(numberField(T('jig.clear'), () => settings.jig.clear, jigSet('clear'), { min: 0, max: 40, step: 0.5 }, T('jig.clearHelp'))),
-    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp'))),
-    keep(numberField(T('jig.tol'), () => settings.jig.tol, jigSet('tol'), { min: 0, max: 2, step: 0.05 }, T('jig.tolHelp')))),
-  keep(checkField(T('jig.ridge'), () => settings.jig.ridge, jigSet('ridge'))),
-  ridgeNote,
-  h('div', { class: 'lp-buttons' }, btn(T('jig.paint'), () => { optSheet.close(); pickTool('hold'); canvas.focus(); }), keep(holdClearBtn())),
-  keep(Object.assign(h('div', {}, spanField), { refresh() { spanField.refresh(); this.hidden = !!design.hold?.length; } })),
-  jigNote,
-  jigWarn,
-  h('div', { class: 'lp-buttons' }, btn(T('jig.download'), downloadJig, 'btn btn-primary')),
-);
+    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp')))),
+  keep(checkField(T('jig.ridge'), () => settings.jig.ridge, jigSet('ridge'))));
 // The cover page: what it says, and its picture (the finished lamp, or a
 // photo, kept apart from the settings as it's large).
 let photo = saving ? cleanPhoto(store.get('cover-photo')) : null;
@@ -949,7 +955,7 @@ const cutBody = h('div', {},
   cutWhere, cutDrawing, cutNumbers, cutNote, cutAlong, cutWidth);
 const cutSec = section('cut', T('cut'), false, cutBody, about('cut.help'));
 cutSec.addEventListener('toggle', () => { showCut(); view.setOverlays(restOverlays()); });
-const cutShown = () => settings.stage === 'export' && cutSec.open && !!result;
+const cutShown = () => settings.stage === 'export' && settings.part === 'holder' && cutSec.open && !!result;
 let cutTimer = 0;
 function cutSoon() {
   clearTimeout(cutTimer);
@@ -1030,26 +1036,45 @@ function cutMark() {
   return [{ pts: [end(-9), end(9)], open: true, cut: true }];
 }
 const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
-const exportTab = h('div', {},
-  section('glass', T('glass'), true,
-    h('div', { class: 'lp-row' },
+// Export is three jobs, one at a time: what the glass is like, the pattern to
+// cut from, and the holder to print. Each opens on its main thing, with the
+// rest folded under it; the switch between them stays in sight.
+const exportParts = {
+  glass: h('div', {},
+    h('div', { class: 'lp-row lp-row-end' },
       keep(numberField(T('thickness'), () => settings.glass.thickness, (v) => { settings.glass.thickness = v; recomputeSetting(); tapeField.refresh(); }, { min: 0, max: 20, step: 0.1 })),
       keep(numberField(T('gap'), () => settings.glass.gap, (v) => { settings.glass.gap = v; recomputeSetting(); }, { min: 0, max: 10, step: 0.1 })),
       keep(numberField(T('round'), () => settings.glass.round, (v) => { settings.glass.round = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.5 }))),
-    about('refHelp', 'gapHelp', 'roundHelp')),
-  section('render', T('render'), true, ...renderFields, renderNote, about('render.help')),
-  coverSec,
-  section('sheet', T('sheet'), true,
+    about('refHelp', 'gapHelp', 'roundHelp'),
+    section('render', T('render'), true, ...renderFields, renderNote, about('render.help'))),
+  pattern: h('div', {},
     totals,
     h('div', { class: 'lp-buttons' }, btn(T('download'), () => download(), 'btn btn-primary'), btn(T('print'), () => printPattern())),
-    sheet,
-    about('sheetHelp')),
-  section('outlines', T('outlines'), false,
-    h('div', { class: 'lp-buttons' }, btn(T('outlines.download'), () => downloadOutlines()), btn(T('outlines.open'), () => openInSvgPanels())),
-    about('outlinesHelp')),
-  section('jig', T('jig'), false, jigFields, about('jig.help')),
-  cutSec,
-);
+    about('sheetHelp'),
+    coverSec,
+    section('outlines', T('outlines'), false,
+      h('div', { class: 'lp-buttons' }, btn(T('outlines.download'), () => downloadOutlines()), btn(T('outlines.open'), () => openInSvgPanels())),
+      about('outlinesHelp')),
+    section('sheet', T('sheet'), true, sheet)),
+  holder: h('div', {}, jigFields, about('jig.help'), jigMore, cutSec),
+};
+const partField = segField(T('part'), EXPORT_PARTS.map((k) => [k, T(`part.${k}`)]), () => settings.part, (v) => showPart(v));
+partField.classList.add('lp-part');
+const exportTab = h('div', { class: 'lp-export' }, partField, Object.values(exportParts));
+function showPart(k) {
+  const moved = settings.part !== k;
+  settings.part = k;
+  for (const [p, el] of Object.entries(exportParts)) el.hidden = p !== k;
+  if (!moved) return;
+  save();
+  partField.refresh();
+  // (Up to its start, if the one before was scrolled down.)
+  if (exportTab.getBoundingClientRect().top < partField.getBoundingClientRect().top) exportTab.scrollIntoView({ block: 'start' });
+  coverSoon();
+  showCut();
+  view.setOverlays(restOverlays());
+}
+showPart(settings.part);
 
 // Designs tab: design files, and designs kept in this browser's local
 // storage (on this device only: not uploaded, no account).
