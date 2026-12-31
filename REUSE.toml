@@ -5,3 +5,24 @@ version = 1
 path = ["CLAUDE.md", "**/*.json", "manifest.webmanifest", "icon.svg", "**/*.md", ".nojekyll", ".gitignore", "LICENSE", "REUSE.toml"]
 SPDX-FileCopyrightText = "2026 sloppify contributors"
 SPDX-License-Identifier = "MIT"
+
+# Vendored libraries, kept as published.
+[[annotations]]
+path = ["tools/poster-cutter/vendor/pdfjs/*.mjs", "tools/poster-cutter/vendor/pdfjs/LICENSE_PDFJS_JBIG2"]
+SPDX-FileCopyrightText = "Mozilla Foundation and pdf.js contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["tools/poster-cutter/vendor/pdfjs/openjpeg_nowasm_fallback.js", "tools/poster-cutter/vendor/pdfjs/LICENSE_*OPENJPEG"]
+SPDX-FileCopyrightText = "2024 Mozilla Foundation, and the OpenJPEG authors"
+SPDX-License-Identifier = "BSD-2-Clause"
+
+[[annotations]]
+path = ["tools/poster-cutter/vendor/pdfjs/jbig2_nowasm_fallback.js", "tools/poster-cutter/vendor/pdfjs/LICENSE_JBIG2"]
+SPDX-FileCopyrightText = "2026 Mozilla Foundation, and 2014 The PDFium Authors"
+SPDX-License-Identifier = "Apache-2.0 AND BSD-3-Clause"
+
+[[annotations]]
+path = "tools/poster-cutter/vendor/pdf-lib/*.js"
+SPDX-FileCopyrightText = "2019 Andrew Dillon"
+SPDX-License-Identifier = "MIT"

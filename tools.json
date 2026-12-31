@@ -50,6 +50,28 @@
       "path": "tools/mines/"
     },
     {
+      "id": "poster-cutter",
+      "name": {
+        "en": "poster cutter"
+      },
+      "description": {
+        "en": "Enlarge a PDF page and cut it into sheets to print and join"
+      },
+      "category": "tool",
+      "tags": [
+        "pdf",
+        "poster",
+        "print",
+        "tile",
+        "split",
+        "enlarge",
+        "paper",
+        "sewing pattern"
+      ],
+      "license": "MIT",
+      "path": "tools/poster-cutter/"
+    },
+    {
       "id": "sudoku",
       "name": {
         "en": "sudoku"

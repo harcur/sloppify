@@ -12,7 +12,11 @@ const BUDGET = { tool: 60 * KB, data: 200 * KB, shared: 50 * KB, hub: 20 * KB, i
 
 // Tools allowed over budget. Each needs a reason here and an entry in docs/DECISIONS.md.
 // Example: 'chess': { tool: 180 * KB, reason: 'vendored engine' },
-const EXCEPTIONS = {};
+// "vendor" is a separate allowance for libraries in the tool's vendor/ folder;
+// its own code still has to fit the normal budget.
+const EXCEPTIONS = {
+  'poster-cutter': { vendor: 2900 * KB, reason: 'pdf.js and pdf-lib, loaded only when a PDF is opened' },
+};
 
 const root = new URL('../../', import.meta.url).pathname;
 const IGNORED = new Set(['README.md', 'LICENSE']);
@@ -34,8 +38,12 @@ for (const id of toolDirs) {
   const dir = join(root, 'tools', id);
   const limits = { ...BUDGET, ...EXCEPTIONS[id] };
   test(`tools/${id} stays within its budget`, () => {
-    const own = size(files(dir, ['data']));
+    const own = size(files(dir, limits.vendor ? ['data', 'vendor'] : ['data']));
     assert.ok(own <= limits.tool, `tools/${id} is ${kb(own)}, budget ${kb(limits.tool)}`);
+    if (limits.vendor) {
+      const vendor = size(files(join(dir, 'vendor')));
+      assert.ok(vendor <= limits.vendor, `tools/${id}/vendor is ${kb(vendor)}, budget ${kb(limits.vendor)}`);
+    }
     if (existsSync(join(dir, 'data'))) {
       const data = size(files(join(dir, 'data')));
       assert.ok(data <= limits.data, `tools/${id}/data is ${kb(data)}, budget ${kb(limits.data)}`);

@@ -10,6 +10,15 @@ A collection of web pages with utilities, games and similar tools people commonl
 
 Starter tools: **Sudoku** and **Interest rate calculator**.
 
+Tools with decisions of their own:
+
+- **poster cutter** (`tools/poster-cutter/`, prototype): enlarges a PDF page and cuts it into sheets to print and join.
+  - **Libraries and budget exception.** Browsers can't hand a page the pixels of a PDF, nor write one, so it vendors pdf.js (Apache-2.0, preview) and pdf-lib (MIT, output) in `vendor/`, about 2.8 MB uncompressed. This is far over the 60 KB tool budget, so `tests/unit/budget.test.js` gives `vendor/` its own allowance while the tool's own code keeps the normal one. The libraries load only when a file is opened, never on page load or on other pages. The tool therefore works offline only after a PDF has been opened once.
+  - **CSP untouched.** WebAssembly stays blocked; pdf.js's JavaScript image decoders are vendored instead.
+  - **Vector output.** The source page is embedded once and each sheet shows a different part of it, rather than exporting pictures.
+  - **One size, many ways to set it.** The slider, sheet counts, width, height and percentage all edit the same value, so there are no modes. The preview is the poster itself, or the separate sheets exactly as they print.
+  - Only paper settings are saved, never the PDF.
+
 Games:
 
 - **mines** (`tools/mines/`): the classic hidden-mines grid game under a generic name, since the familiar name is a trademark. Three board sizes (9×9/10, 16×16/40, 16×30/99), first move always opens an area, flags by right-click, long-press, flag mode or the F key, opening a number with all its flags placed opens its neighbours. Violet gem-like tiles over a warm cream field (deep plum in dark mode), gold flags, its own mine icon. Openings ripple outwards from the cell played, flags drop in and wave, a loss shakes the board and rings the mine that went off, a win sends a wave across the board plus confetti; all CSS and SVG, all off under reduced motion. On narrow screens it fills the screen like an app (`initPage({ app: true })`): counters on top, the board in the middle, Flag mode / New game / Options at the bottom, and an options sheet with board size, record, help and the footer's text and source link; the site menu stays as a floating button. A wide board is shown turned on its side. Saves the game in progress, plus wins and best time per size.
