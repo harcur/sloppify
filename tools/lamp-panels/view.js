@@ -816,6 +816,24 @@ export function createView(canvas) {
       draw();
       return !on || !!gl?.ok;
     },
+    // A picture of the finished lamp from where it's seen now, all of it and
+    // in the middle, w by h pixels: a canvas, or null where WebGL isn't there.
+    photo(w, h) {
+      if (!mesh?.faces?.length || !glReady()) return null;
+      const b = basis(), size = Math.max(shape.maxR, (shape.maxY - shape.minY) / 2), round = Math.hypot(shape.maxR, (shape.maxY - shape.minY) / 2);
+      const half = (17.5 * Math.PI) / 180, side = Math.atan(Math.tan(half) * Math.min(1, w / h));
+      const dist = (1.12 * round) / Math.sin(side), focal = h / 2 / Math.tan(half), mid = [0, (shape.minY + shape.maxY) / 2, 0];
+      const eye = sub(mid, mul(b.f, dist));
+      gl.setScene(buildScene(mesh, mesh.pieces, mesh.glass, null));
+      gl.draw({ ...b, eye, focal, W: w, H: h, cx: w / 2, near: Math.max(10, dist - 1.5 * round), far: dist + 1.5 * round }, [0, 0, (2.2 * size * focal) / dist / h]);
+      const out = document.createElement('canvas');
+      out.width = w; out.height = h;
+      out.getContext('2d').drawImage(glCanvas, 0, 0);
+      // The view draws its own scene again.
+      sceneOf = null; surfOf = null; keptKey = ''; keptOk = false; changedGl = true;
+      redraw();
+      return out;
+    },
     // Lines drawn on the bare surface: [{pts, n}] (points and their normals).
     setGlass(fn) { if (glassAt !== fn) { glassAt = fn; redraw(); } },
     setFit(f) { if (fitted !== f) { fitted = f; redraw(); } },

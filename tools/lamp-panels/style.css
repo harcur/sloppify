@@ -152,6 +152,7 @@ body {
 .lp-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0 12px; }
 .lp-field { margin: 6px 0; min-width: 0; }
 .lp-field label { display: block; font-size: 14px; margin-bottom: 2px; }
+.lp-field textarea { display: block; width: 100%; min-height: 88px; padding: 8px 10px; border: 1px solid var(--lp-edge); border-radius: 0; background: var(--surface); color: var(--text); font: inherit; resize: vertical; }
 .lp-field input, .lp-field select {
   width: 100%; min-height: 44px; padding: 0 10px;
   border: 1px solid var(--lp-edge); border-radius: 0; background: var(--surface); color: var(--text);
@@ -226,6 +227,7 @@ body {
 }
 .lp-sheet { margin-top: 12px; overflow: auto; border: 1px solid var(--lp-edge); background: #fff; }
 .lp-sheet svg { display: block; width: 100%; height: auto; }
+.lp-cover { max-width: 260px; }
 .lp-print { display: none; }
 
 /* Wide screens: an editor that fills the window under the site header, as

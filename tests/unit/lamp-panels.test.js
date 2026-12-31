@@ -8,7 +8,7 @@ import {
 } from '../../tools/lamp-panels/shape.js';
 import { buildMesh, edgeOrbs, faceNeighbours } from '../../tools/lamp-panels/mesh.js';
 import { insetFor, offsetPolygon, dedupe, angles, groupLabel, buildPattern } from '../../tools/lamp-panels/pattern.js';
-import { sheetSVG, layoutSides, insideLabel } from '../../tools/lamp-panels/sheet.js';
+import { sheetSVG, layoutSides, insideLabel, coverSVG, wrapText } from '../../tools/lamp-panels/sheet.js';
 import * as E from '../../tools/lamp-panels/edit.js';
 import { compute as computeNet } from '../../tools/lamp-panels/compute.js';
 import { netFromDesign } from '../../tools/lamp-panels/convert.js';
@@ -286,6 +286,30 @@ test('the pattern lies as on the lamp seen from the side, at true size, with gap
     for (const s of pages) for (const m of s.matchAll(/<polygon points="([^"]+)"/g)) for (const q of m[1].split(' ')) {
       const [x, y] = q.split(',').map(Number);
       assert.ok(x >= 9.9 && x <= 198.1 && y >= 29.9 && y <= 251.1, 'inside the page');
+    }
+  }
+});
+
+test('the cover page holds its text and picture, whatever their size', () => {
+  const measure = (s, size) => s.length * size * 0.5, page = { width: 188, height: 221 };
+  assert.deepEqual(wrapText('one two three\n\nfour', 7, (s) => s.length), ['one two', 'three', '', 'four']);
+  assert.deepEqual(wrapText('abcdefgh ij', 3, (s) => s.length), ['abc', 'def', 'gh', 'ij']);
+  const picture = { src: 'data:image/jpeg;base64,AAAA', w: 900, h: 1600 };
+  for (const description of ['', 'Short.', 'A long story. '.repeat(400)]) for (const pic of [picture, { ...picture, w: 1600, h: 300 }, null]) {
+    const svg = coverSVG({ title: 'A <lamp> & more '.repeat(9), author: 'Ann', time: 'today', description, picture: pic }, page, measure);
+    const [, W, H] = svg.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/).map(Number);
+    let y = 0;
+    for (const m of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)" font-size="([\d.]+)"[^>]*>([^<]*)</g)) {
+      assert.ok(+m[2] > y && +m[2] < H - 10, 'text in order, on the page');
+      y = +m[2];
+    }
+    assert.ok(!svg.includes('<lamp>') && svg.includes('Ann · today'));
+    const im = svg.match(/<image x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/);
+    assert.equal(!!im, !!pic);
+    if (im) {
+      const [x, top, w, h] = im.slice(1).map(Number);
+      assert.ok(x >= 13.9 && x + w <= W - 13.9 && top + h <= H - 13.9 && w > 20);
+      assert.ok(Math.abs(w / h - pic.w / pic.h) < 0.02 * (pic.w / pic.h), 'not stretched');
     }
   }
 });

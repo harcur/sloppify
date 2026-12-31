@@ -1033,6 +1033,56 @@ test('the pattern prints every page, the first showing where the pieces go', asy
   }
 });
 
+test('a cover page with the lamp or a photo prints first, and is kept', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'only Chromium makes PDFs');
+  await page.addInitScript(() => { window.print = () => { window.printed = (window.printed || 0) + 1; }; });
+  await openFilled(page);
+  await openPanel(page, 'Export');
+  await openSection(page, 'cover');
+  const sec = page.locator('details[data-section="cover"]');
+  await expect(sec.getByLabel('Title')).toBeHidden();
+  await sec.getByLabel('Print a cover page first').check();
+  await sec.getByLabel('Title').fill('Garden lamp');
+  await sec.getByLabel('Author').fill('Kari');
+  await sec.getByLabel('Description').fill('For the hall.');
+  const preview = sec.getByRole('img', { name: 'Preview of the cover page' });
+  await expect(preview).toContainText('Garden lamp');
+  await expect(preview.locator('image')).toHaveAttribute('href', /^data:image\/jpeg/);
+  // The lamp's picture is lit: not one flat colour.
+  const shades = await preview.locator('image').evaluate(async (el) => {
+    const img = new Image(); img.src = el.getAttribute('href'); await img.decode();
+    const c = document.createElement('canvas'); c.width = c.height = 40;
+    const x = c.getContext('2d'); x.drawImage(img, 0, 0, 40, 40);
+    const d = x.getImageData(0, 0, 40, 40).data, s = new Set();
+    for (let i = 0; i < d.length; i += 4) s.add(d[i] >> 4);
+    return s.size;
+  });
+  expect(shades).toBeGreaterThan(5);
+  // A photo in its place.
+  await sec.getByText('Your photo', { exact: true }).click();
+  const png = await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 3000; c.height = 1500; const x = c.getContext('2d'); x.fillStyle = '#c33'; x.fillRect(0, 0, 3000, 1500); return c.toDataURL('image/png').split(',')[1]; });
+  await page.locator('.lp-photo-file').setInputFiles({ name: 'broken.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('no') });
+  await expect(page.getByRole('status').filter({ hasText: 'couldn’t be opened' })).toHaveCount(1);
+  await page.locator('.lp-photo-file').setInputFiles({ name: 'lamp.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await expect(sec.getByRole('button', { name: 'Remove the photo' })).toBeVisible();
+  await page.getByRole('button', { name: 'Print pattern' }).click();
+  await page.waitForFunction(() => window.printed === 1);
+  const cover = page.locator('.lp-page').first();
+  await expect(cover).toContainText('Garden lamp');
+  await expect(cover).toContainText('Kari · ');
+  await expect(cover).toContainText('For the hall.');
+  const n = await page.locator('.lp-page').count();
+  const pdf = (await page.pdf({ format: 'A4', preferCSSPageSize: true })).toString('latin1');
+  expect(pdf.match(/\/Type\s*\/Page\b/g)).toHaveLength(n);
+  // Kept over a reload, the photo at most 1400 px.
+  await page.waitForTimeout(500);
+  await page.reload();
+  await ready(page);
+  const kept = await page.evaluate(() => ({ p: JSON.parse(localStorage.getItem('sloppify:lamp-panels:cover-photo')), c: JSON.parse(localStorage.getItem('sloppify:lamp-panels:settings')).cover }));
+  expect([kept.p.w, kept.p.h]).toEqual([1400, 700]);
+  expect(kept.c).toMatchObject({ on: true, picture: 'photo', title: 'Garden lamp', author: 'Kari' });
+});
+
 test('the outlines open in svg panels, handed over in the link, with their colours', async ({ page, context }) => {
   await openFilled(page);
   const ready0 = await ready(page);
@@ -1103,7 +1153,8 @@ for (const scheme of ['light', 'dark']) {
     await openSection(page, 'show');
     await expectAccessible(page, `lamp panels, ${scheme}, panels`);
     await openPanel(page, 'Export');
-    for (const id of ['outlines', 'jig']) await openSection(page, id);
+    for (const id of ['cover', 'outlines', 'jig']) await openSection(page, id);
+    await page.getByLabel('Print a cover page first').check();
     await expect(page.getByRole('img', { name: 'Cutting pattern' })).toBeVisible();
     await expectAccessible(page, `lamp panels, ${scheme}, export`);
   });

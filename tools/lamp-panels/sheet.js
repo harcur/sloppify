@@ -359,3 +359,70 @@ function piece(out, it, P, k) {
     out.push(`<text x="${f2(tx)}" y="${f2(ty)}" font-size="2.2" text-anchor="middle" dominant-baseline="middle" fill="#444" transform="rotate(${f2(deg)} ${f2(tx)} ${f2(ty)})">${(Math.round(l * 10) / 10).toFixed(1)}</text>`);
   });
 }
+
+/**
+ * Breaks text into lines at most width wide, at spaces (or inside a word
+ * too long for a line), keeping its own line breaks. measure(s): how wide
+ * s is.
+ */
+export function wrapText(text, width, measure) {
+  const out = [];
+  for (const para of String(text).split(/\r?\n/)) {
+    let line = '';
+    for (let word of para.split(/\s+/).filter(Boolean)) {
+      if (line && measure(`${line} ${word}`) <= width) { line += ` ${word}`; continue; }
+      if (line) out.push(line);
+      while (measure(word) > width && [...word].length > 1) {
+        const ch = [...word];
+        let n = ch.length - 1;
+        while (n > 1 && measure(ch.slice(0, n).join('')) > width) n--;
+        out.push(ch.slice(0, n).join(''));
+        word = ch.slice(n).join('');
+      }
+      line = word;
+    }
+    out.push(line);
+  }
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out;
+}
+
+/**
+ * A cover page as SVG, the size of the pattern's pages (page: the room for
+ * pieces, as for sheetSVG): the title, who made it and when, the picture and
+ * the description, each left out if empty. picture: { src (a data: URL), w, h } or null.
+ * measure(text, size): how wide text is at a font size, both in mm. more:
+ * what a description too long for the page ends with.
+ */
+export function coverSVG({ title, author, time, description, picture }, page, measure, more = '…') {
+  const W = page.width + 2 * M, H = page.height + HEAD + FOOT + 2 * M, m = 14, w = W - 2 * m, out = [];
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${f2(W)}mm" height="${f2(H)}mm" viewBox="0 0 ${f2(W)} ${f2(H)}" font-family="sans-serif">`);
+  out.push(`<rect width="${f2(W)}" height="${f2(H)}" fill="#fff"/>`);
+  const lines = (text, size, gap, max, fill = '#000') => {
+    let L = wrapText(text, w, (s) => measure(s, size));
+    if (L.length > max) {
+      L = L.slice(0, Math.max(1, max));
+      let last = L[L.length - 1];
+      while (last && measure(last + more, size) > w) last = last.slice(0, -1);
+      L[L.length - 1] = last.trimEnd() + more;
+    }
+    for (const s of L) { y += gap; if (s) out.push(`<text x="${m}" y="${f2(y)}" font-size="${size}" fill="${fill}">${esc(s)}</text>`); }
+  };
+  let y = m;
+  if (title) lines(title, 11, 12, 3);
+  const by = [author, time].filter(Boolean).join(' · ');
+  if (by) { y += 2; lines(by, 4.5, 6, 2, '#444'); }
+  if (y > m) y += 8;
+  const size = 4, gap = 6, text = description ? wrapText(description, w, (s) => measure(s, size)) : [];
+  if (picture) {
+    // As large as the width allows, leaving room for the description (up to
+    // a third of the page).
+    const room = H - m - y - (text.length ? Math.min(text.length * gap + 8, H / 3) : 0);
+    const k = Math.min(w / picture.w, room / picture.h), pw = picture.w * k, ph = picture.h * k;
+    out.push(`<image x="${f2((W - pw) / 2)}" y="${f2(y)}" width="${f2(pw)}" height="${f2(ph)}" href="${esc(picture.src)}"/>`);
+    y += ph + 6;
+  }
+  if (text.length) lines(description, size, gap, Math.floor((H - m - y) / gap));
+  out.push('</svg>');
+  return out.join('\n');
+}

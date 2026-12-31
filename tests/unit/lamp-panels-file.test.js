@@ -9,7 +9,7 @@ import { PRESETS, buildShape, cleanProfile } from '../../tools/lamp-panels/shape
 import * as N from '../../tools/lamp-panels/net.js';
 import { layoutNet } from '../../tools/lamp-panels/convert.js';
 import { cleanTints, compactTints, setTint, carryTints, tintFaces, cleanHold, HOLD } from '../../tools/lamp-panels/tint.js';
-import { toFile, fromFile, fileName, FILE_FORMAT, FILE_VERSION } from '../../tools/lamp-panels/file.js';
+import { toFile, fromFile, fileName, cleanCover, cleanPhoto, FILE_FORMAT, FILE_VERSION } from '../../tools/lamp-panels/file.js';
 
 const SYM = { n: 8, mirror: true };
 function design() {
@@ -82,4 +82,19 @@ test('file names come from the design name', () => {
   assert.equal(fileName('Ålesund kuppel'), 'alesund-kuppel.lamp.json');
   assert.equal(fileName(''), 'lamp.lamp.json');
   assert.equal(fileName('***'), 'lamp.lamp.json');
+});
+
+test('the cover page and its photo travel with the design, and only a JPEG gets in', () => {
+  const photo = { src: 'data:image/jpeg;base64,/9j/4AAQ', w: 1400, h: 900 };
+  const cover = { on: true, picture: 'photo', title: 'Bell', author: 'A', time: '14 hours', description: 'Two\nlines' };
+  const f = toFile(design(), { ...settings, cover }, N.compactNet, compactTints, 'x', new Date(), photo);
+  const r = fromFile(JSON.parse(JSON.stringify(f)));
+  assert.deepEqual(r.settings.cover, cover);
+  assert.deepEqual(cleanCover(r.settings.cover), cover);
+  assert.deepEqual(r.photo, photo);
+  assert.equal(fromFile(JSON.parse(JSON.stringify(toFile(design(), settings, N.compactNet, compactTints)))).photo, null);
+  for (const src of ['https://example.com/a.jpg', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/jpeg;base64,x"y', 7]) assert.equal(cleanPhoto({ ...photo, src }), null);
+  assert.equal(cleanPhoto({ ...photo, w: 0 }), null);
+  const c = cleanCover({ on: 1, picture: 'x', title: 5, author: 'a'.repeat(500) });
+  assert.equal(c.on, false); assert.equal(c.picture, 'lamp'); assert.equal(c.title, ''); assert.equal(c.author.length, 120);
 });
