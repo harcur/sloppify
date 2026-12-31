@@ -7,7 +7,8 @@ import {
   PRESETS, MIN_RADIUS, SCULPT, cleanProfile, buildShape, buildPanel, regularPolygon, polyArea, sculptAt, dist, dot, sub, TAU,
 } from '../../tools/lamp-panels/shape.js';
 import { buildMesh, edgeOrbs, faceNeighbours } from '../../tools/lamp-panels/mesh.js';
-import { insetFor, offsetPolygon, dedupe, angles, groupLabel, buildPattern, sheetSVG } from '../../tools/lamp-panels/pattern.js';
+import { insetFor, offsetPolygon, dedupe, angles, groupLabel, buildPattern } from '../../tools/lamp-panels/pattern.js';
+import { sheetSVG, layoutSides, insideLabel, coverSVG, wrapText } from '../../tools/lamp-panels/sheet.js';
 import * as E from '../../tools/lamp-panels/edit.js';
 import { compute as computeNet } from '../../tools/lamp-panels/compute.js';
 import { netFromDesign } from '../../tools/lamp-panels/convert.js';
@@ -239,12 +240,99 @@ test('compute runs the whole pipeline and the pattern prints at 1:1 in millimetr
   const flat = pieces.find((p) => p.cut && p.warn.length === 0);
   assert.ok(flat && flat.area < Math.abs(polyArea(flat.ref)));
   const text = { title: 'T', note: 'N', count: (n) => `${n}x`, scale: '50 mm', page: (i, n) => `${i}/${n}` };
-  const pages = sheetSVG(out.pattern, text, { width: 190, pageHeight: 277 });
+  const pages = sheetSVG(out.pattern, shape, text, { width: 188, height: 221 });
   assert.ok(pages.length >= 1);
   // Sizes in mm match the drawing units, so it prints true to size.
   const [, w, h, vw, vh] = pages[0].match(/width="([\d.]+)mm" height="([\d.]+)mm" viewBox="0 0 ([\d.]+) ([\d.]+)"/);
   assert.equal(w, vw);
   assert.equal(h, vh);
+});
+
+test('the pattern lies as on the lamp seen from the side, at true size, with gaps', () => {
+  const text = { title: 'T', note: 'N', overview: 'O', count: (n) => `${n}x`, scale: '50 mm', page: (i, n) => `${i}/${n}` };
+  const lens = (P) => P.map((q, i) => { const r = P[(i + 1) % P.length]; return Math.hypot(r[0] - q[0], r[1] - q[1]); });
+  for (const [preset, layout, n] of [['dome', 'organic', 6], ['flower', 'rows', 6], ['cone', 'organic', 2]]) {
+    const shape = buildShape(PRESETS[preset]);
+    const settings = { size: SIZE, sym: sym(n, true), glass: GLASS };
+    const { pattern } = compute(E.layout({ shape: PRESETS[preset], panels: [], seeds: [] }, shape, layout, settings), settings);
+    const sides = layoutSides(pattern, shape, text), items = sides.flat();
+    // Every piece is counted once.
+    assert.equal(items.reduce((t, i) => t + i.count, 0), pattern.pieces.length);
+    for (const i of items) {
+      // Only turned: the same edges, and the same way round (not mirrored).
+      const src = i.piece.cut || i.piece.ref;
+      lens(src).forEach((l, k) => assert.ok(Math.abs(l - lens(i.poly)[k]) < 1e-6));
+      assert.ok(Math.abs(polyArea(src) - polyArea(i.poly)) < 1e-4);
+    }
+    for (const side of sides) {
+      const at = side.map((i) => i.poly.map(([x, y]) => [x + i.at[0], y + i.at[1]]));
+      for (let a = 0; a < at.length; a++) for (let b = 0; b < at.length; b++) {
+        if (a === b) continue;
+        for (const p of at[a]) for (let k = 0; k < at[b].length; k++) {
+          const q = at[b][k], r = at[b][(k + 1) % at[b].length], e = [r[0] - q[0], r[1] - q[1]], l = e[0] ** 2 + e[1] ** 2;
+          const f = l ? Math.max(0, Math.min(1, ((p[0] - q[0]) * e[0] + (p[1] - q[1]) * e[1]) / l)) : 0;
+          assert.ok(Math.hypot(p[0] - q[0] - f * e[0], p[1] - q[1] - f * e[1]) > 3.9, `${preset}: pieces apart on the sheet`);
+        }
+      }
+      // Higher on the lamp is higher on the sheet, bar pieces side by side.
+      for (const a of side) for (const b of side) if (a.piece.y - b.piece.y > 0.8 * SIZE) assert.ok(a.at[1] > b.at[1]);
+    }
+    const count = (svg) => (svg.match(/<polygon/g) || []).length;
+    assert.equal(count(sheetSVG(pattern, shape, text)[0]), items.length);
+    // Pages: an overview, then every piece once, none cut off.
+    const pages = sheetSVG(pattern, shape, text, { width: 188, height: 221 });
+    const full = pages.length > 1 ? pages.slice(1) : pages;
+    assert.equal(full.reduce((t, s) => t + count(s), 0), items.length);
+    for (const s of pages) for (const m of s.matchAll(/<polygon points="([^"]+)"/g)) for (const q of m[1].split(' ')) {
+      const [x, y] = q.split(',').map(Number);
+      assert.ok(x >= 9.9 && x <= 198.1 && y >= 29.9 && y <= 251.1, 'inside the page');
+    }
+  }
+});
+
+test('the cover page holds its text and picture, whatever their size', () => {
+  const measure = (s, size) => s.length * size * 0.5, page = { width: 188, height: 221 };
+  assert.deepEqual(wrapText('one two three\n\nfour', 7, (s) => s.length), ['one two', 'three', '', 'four']);
+  assert.deepEqual(wrapText('abcdefgh ij', 3, (s) => s.length), ['abc', 'def', 'gh', 'ij']);
+  const picture = { src: 'data:image/jpeg;base64,AAAA', w: 900, h: 1600 };
+  for (const description of ['', 'Short.', 'A long story. '.repeat(400)]) for (const pic of [picture, { ...picture, w: 1600, h: 300 }, null]) {
+    const svg = coverSVG({ title: 'A <lamp> & more '.repeat(9), author: 'Ann', time: 'today', description, picture: pic }, page, measure);
+    const [, W, H] = svg.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/).map(Number);
+    let y = 0;
+    for (const m of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)" font-size="([\d.]+)"[^>]*>([^<]*)</g)) {
+      assert.ok(+m[2] > y && +m[2] < H - 10, 'text in order, on the page');
+      y = +m[2];
+    }
+    assert.ok(!svg.includes('<lamp>') && svg.includes('Ann · today'));
+    const im = svg.match(/<image x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/);
+    assert.equal(!!im, !!pic);
+    if (im) {
+      const [x, top, w, h] = im.slice(1).map(Number);
+      assert.ok(x >= 13.9 && x + w <= W - 13.9 && top + h <= H - 13.9 && w > 20);
+      assert.ok(Math.abs(w / h - pic.w / pic.h) < 0.02 * (pic.w / pic.h), 'not stretched');
+    }
+  }
+});
+
+test('labels and lengths stay inside concave pieces', () => {
+  // An L and a V: the average of the V's corners is outside the glass.
+  const L = [[0, 0], [60, 0], [60, 12], [12, 12], [12, 60], [0, 60]];
+  const V = [[0, 0], [30, 50], [60, 0], [60, 14], [30, 64], [0, 14]];
+  const inside = (P, x, y) => P.reduce((c, [ax, ay], i) => {
+    const [bx, by] = P[(i + 1) % P.length];
+    return (ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax ? !c : c;
+  }, false);
+  for (const poly of [L, V]) {
+    const at = insideLabel(poly);
+    assert.ok(at.r > 4 && inside(poly, at.x, at.y));
+    const piece = { ref: poly, cut: poly, y: 0, th: 0, frame: { c: [1, 0, 0], n: [1, 0, 0], e1: [0, 0, -1], e2: [0, 1, 0] } };
+    const pattern = { pieces: [piece], groups: [{ label: 'AB', members: [0], tint: null }] };
+    const [svg] = sheetSVG(pattern, buildShape(PRESETS.drum), { title: '', note: '', count: String, scale: '', page: String });
+    const drawn = svg.match(/<polygon points="([^"]+)"/)[1].split(' ').map((q) => q.split(',').map(Number));
+    const texts = [...svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*>(AB|[\d.]+)</g)];
+    assert.ok(texts.length > 1);
+    for (const [, x, y, s] of texts) assert.ok(inside(drawn, +x, +y), `${s} is outside its piece`);
+  }
 });
 
 test('a lobed shape only repeats as often as its lobes allow', () => {

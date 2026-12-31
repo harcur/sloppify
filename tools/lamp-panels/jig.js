@@ -18,7 +18,10 @@
  *   outside face of the glass on each side, and between the pieces a tab
  *   rises into the gap so they can't slide. The tab is what's left of the
  *   gap once the glass's path out is taken away: its sides follow each
- *   piece's cut edge, or lean in where that would hook under the glass. A
+ *   piece's cut edge, or lean in where that would hook under the glass,
+ *   and stand off it by the tolerance (tol) all the way down, since prints
+ *   and cut glass are never exact. A tab is never thinner than a nozzle's
+ *   line: in a narrow gap it gets lower, then takes some of the tolerance. A
  *   line with glass on one side only has a lip there; where the piece on
  *   the other side isn't held, the rib stops at the gap.
  * - Plastic melts far below what tacking takes, so round every node where
@@ -38,12 +41,16 @@
 import { sub, dot, cross, norm, add, mul } from './shape.js';
 import { triangulate, glassFaces } from './render.js';
 
-export const JIG_DEFAULTS = { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, ridge: true };
-// Room left round the glass's edges; plastic kept under the glass; the
+export const JIG_DEFAULTS = { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, tol: 0.2, ridge: true };
+// Plastic kept under the glass; the
 // slope from a rib's top down to its wall (tan 50°); the steepest a held
 // piece may be to the way out (cos, about 1°); and stations too close to
 // tell apart.
-const FIT = 0.3, BAND = 3;
+const BAND = 3;
+// The thinnest ridge a 0.4 mm nozzle prints, how low a ridge may get over
+// the higher piece where the gap closes up, and the least room to the glass
+// left where there isn't space for all of the tolerance (mm).
+const NOZZLE = 0.4, LOWS = [0.4, 0.2], SNUG = 0.05;
 // The part of every line the glass rests on, however short the line is.
 const HOLD_PART = 0.4;
 const CHAMFER = Math.tan((50 * Math.PI) / 180), FLAT = 0.02, NEAR = 0.05;
@@ -87,12 +94,16 @@ export function releaseOf(faces, verts) {
 /**
  * mesh: { verts, faces }; pieces: the pattern's pieces (insets per edge);
  * glass: { thickness, gap, ref }; opts: { width, wall, depth, clear, gap,
- * ridge } (the rib's top and wall; how high the lowest glass stands off
+ * tol, ridge } (the rib's top and wall; how high the lowest glass stands off
  * the bed; how far from each node the rib keeps the air gap from the
- * glass; the tabs between the pieces); hold: the faces (indices) whose
+ * glass; how far the tabs stand off the glass's edges; the tabs between
+ * the pieces); hold: the faces (indices) whose
  * pieces it holds, every edge of each, or null for the whole lamp. Returns triangles [[a, b, c], ...], each counter-clockwise seen
  * from outside its solid, with up, across and margin (see releaseOf) and
- * floor (the bed's height along up).
+ * floor (the bed's height along up), and ridges: how many lines between two
+ * pieces it holds, and on how many the ridge had to give up some of the
+ * tolerance (tight), only holds the lower piece (step) or has no room at all
+ * (none).
  */
 export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
   const o = { ...JIG_DEFAULTS, ...opts };
@@ -102,7 +113,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
   const held = (fi) => !hold || hold.has(fi);
   const heldFaces = mesh.faces.filter((f, fi) => held(fi));
   const { up: d, across, margin } = releaseOf(heldFaces, V);
-  Object.assign(tris, { up: d, across, margin, floor: 0 });
+  Object.assign(tris, { up: d, across, margin, floor: 0, ridges: { lines: 0, tight: 0, step: 0, none: 0 } });
   // One closed solid, its triangles all turned the same way; turned
   // outwards if they came out inwards (its volume is then negative).
   const solid = (list) => {
@@ -195,7 +206,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     const total = seg.reduce((q, g) => q + g.len, 0);
     const L = seg[0].L, R = seg[0].R;
     if (total < 1e-6 || !(L?.held || R?.held)) continue;
-    const tabs = o.ridge && L && R && Math.min(...seg.map((g) => g.L.pl.inset + g.R.pl.inset)) > 0.5;
+    const tabs = o.ridge && L && R && Math.min(...seg.map((g) => g.L.pl.inset + g.R.pl.inset)) > 0.2;
     const lip = o.ridge && (!L || !R);
     // The pieces near the chain (whose outline on the bed comes near its):
     // nothing in their way as they lift out, and nothing within the air
@@ -274,32 +285,52 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       // from its other side takes over.
       const mid = 0.55 * reach(outline[sd.fi], flat(S.p), flat(mul(S.h, g)));
       const ext = Math.min(wide, Math.max(mid, Math.abs(xq) + 0.4)), small = ext < wide;
-      return { held: sd.held, xq, zq: dot(Q, d), s: g < 0 ? Math.max(sl, 0) : Math.min(sl, 0), zf, at, end: g < 0 ? Math.min(-ext, xq - 0.4) : Math.max(ext, xq + 0.4), small, pl };
+      // How far along x the tolerance is, measured square to the edge the
+      // tab faces: the cut edge's own face, or the way out where it leans.
+      const v = norm(cross(d, S.dir)), across = Math.min(Math.abs(dot(u, S.h)), Math.abs(dot(v, S.h))) * S.miter;
+      const fit = o.tol / Math.max(0.3, across), line = NOZZLE / Math.max(0.3, Math.abs(dot(v, S.h)) * S.miter);
+      // The rib's top runs on from under the glass to the foot of the tab
+      // (part: how much of the tolerance there's room for).
+      const foot = (part = 1) => { const x = xq - g * fit * part; return [x, Math.min(dot(Q, d), zf(x))]; };
+      return { fit, line, foot, held: sd.held, xq, zq: dot(Q, d), s: g < 0 ? Math.max(sl, 0) : Math.min(sl, 0), zf, at, end: g < 0 ? Math.min(-ext, xq - 0.4) : Math.max(ext, xq + 0.4), small, pl };
     };
     const lift = (z) => Math.max(z, floor + 1);
     const top = (S) => {
       const l = L && sideAt(S, L, -1), r = R && sideAt(S, R, 1), pts = [];
+      let ridge = null;
       if (l?.held) pts.push([l.end, l.zf(l.end)]);
       if (l) pts.push([l.xq, l.zq]);
       if (tabs) {
-        // The tab: up the two edges (as leant) to rh over the lower one,
-        // or where they'd meet (left 0.2 mm apart).
-        let zt = Math.max(Math.min(l.zq, r.zq) + rh, Math.max(l.zq, r.zq) + 0.3);
-        // (Each side 0.3 mm back from the glass's edge, which is rough.)
-        const xl = (z) => l.xq + FIT + l.s * (z - l.zq), xr = (z) => r.xq - FIT + r.s * (z - r.zq);
-        if (xr(zt) - xl(zt) < 0.2 && l.s - r.s > 1e-9) zt = ((r.xq - FIT - r.s * r.zq) - (l.xq + FIT - l.s * l.zq) - 0.2) / (l.s - r.s);
-        if (zt > Math.max(l.zq, r.zq) + 0.05 && xr(zt) - xl(zt) > 0.1) pts.push([xl(zt), zt], [xr(zt), zt]);
-        else pts.push([l.xq + 0.4 * (r.xq - l.xq), l.zq + 0.4 * (r.zq - l.zq)], [l.xq + 0.6 * (r.xq - l.xq), l.zq + 0.6 * (r.zq - l.zq)]);
+        // The tab: up the two edges (as leant), each side the tolerance off
+        // the glass, to rh over the lower one; lower where it would get
+        // thinner than the nozzle's line, and where even a low one would,
+        // nearer the glass.
+        const over = Math.max(l.zq, r.zq), line = Math.max(l.line, r.line), both = l.fit + r.fit, least = both > 0 ? Math.min(1, SNUG / o.tol) : 0;
+        const gapAt = (z) => r.xq + r.s * (z - r.zq) - l.xq - l.s * (z - l.zq);
+        const partAt = (z) => (both > 0 ? Math.max(least, Math.min(1, (gapAt(z) - line) / both)) : 1);
+        const fits = (z) => gapAt(z) - partAt(z) * both >= line - 1e-6;
+        // (Steep glass leans over the gap, and there may be no room above
+        // the higher piece: then a step up to it, which holds the lower one.)
+        const low = LOWS.map((x) => over + x).find(fits) ?? (Math.abs(l.zq - r.zq) > 0.2 && fits(over) ? over : null);
+        ridge = low == null ? 'none' : low === over ? 'step' : partAt(low) < 1 - 1e-6 ? 'tight' : 'full';
+        if (low != null) {
+          const part = partAt(low);
+          let zt = low === over ? over : Math.max(Math.min(l.zq, r.zq) + rh, low);
+          if (gapAt(zt) - part * both < line) zt = Math.max(low, low + (gapAt(low) - part * both - line) / (l.s - r.s));
+          const a = l.foot(part), b = r.foot(part);
+          pts.push(a, [a[0] + l.s * (zt - l.zq), zt], [b[0] + r.s * (zt - r.zq), zt], b);
+        // (No room for one: the top runs straight across, with as many corners.)
+        } else for (const f of [0.2, 0.4, 0.6, 0.8]) pts.push([l.xq + f * (r.xq - l.xq), l.zq + f * (r.zq - l.zq)]);
       } else if (lip && l) {
-        const x = l.xq + FIT + l.s * rh;
-        pts.push([x, l.zq + rh], [x + lipW, l.zq + rh]);
+        const f = l.foot(), x = f[0] + l.s * rh;
+        pts.push(f, [x, l.zq + rh], [x + lipW, l.zq + rh]);
       } else if (lip && r) {
-        const x = r.xq - FIT + r.s * rh;
-        pts.push([x - lipW, r.zq + rh], [x, r.zq + rh]);
+        const f = r.foot(), x = f[0] + r.s * rh;
+        pts.push([x - lipW, r.zq + rh], [x, r.zq + rh], f);
       }
       if (r) pts.push([r.xq, r.zq]);
       if (r?.held) pts.push([r.end, r.zf(r.end)]);
-      return { pts: pts.map(([x, z]) => [x, lift(z)]), small: !!((l?.held && l.small) || (r?.held && r.small)) };
+      return { ridge, pts: pts.map(([x, z]) => [x, lift(z)]), small: !!((l?.held && l.small) || (r?.held && r.small)) };
     };
 
     // At a junction the wall runs on past the node by half its thickness, so
@@ -418,7 +449,13 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       }
       extrude(line, (S) => { const z = lift(best[1] + best[0] * S.sh); return [[-w, floor], [w, floor], [w, z], [-w, z]]; });
     }
-    for (const run of runs) extrude(between(run), (S) => shaped(top(S).pts, floor));
+    const kinds = [];
+    for (const run of runs) extrude(between(run), (S) => { const T = top(S); if (T.ridge) kinds.push(T.ridge); return shaped(T.pts, floor); });
+    if (o.ridge && L && R) {
+      tris.ridges.lines++;
+      const most = (k) => kinds.filter((x) => x === k).length > kinds.length / 2;
+      if (most('none')) tris.ridges.none++; else if (most('step')) tris.ridges.step++; else if (kinds.some((k) => k === 'tight')) tris.ridges.tight++;
+    }
   }
 
   // Lofts an outline (x across, z up) along stations into a closed solid.

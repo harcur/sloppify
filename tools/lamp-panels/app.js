@@ -15,7 +15,8 @@ import * as E from './edit.js';
 import * as N from './net.js';
 import { createView } from './view.js';
 import { createProfileEditor } from './profile.js';
-import { sheetSVG, piecesSVG, buildPattern, seamFit } from './pattern.js';
+import { piecesSVG, buildPattern, seamFit } from './pattern.js';
+import { sheetSVG, coverSVG } from './sheet.js';
 import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { netFromDesign } from './convert.js';
@@ -23,7 +24,7 @@ import { buildJig, segmentsOf, partsOf, stl, JIG_DEFAULTS } from './jig.js';
 import { pinchStart, pinchMove } from './touch.js';
 import { SNAPS, SNAP_DEFAULTS, cleanSnap, axesOf, axisCrossings, nearestOn } from './snap.js';
 import { PALETTE, isColour, setTint, carryTints, cleanTints, compactTints, tintFaces, HOLD, cleanHold } from './tint.js';
-import { toFile, fromFile, fileName } from './file.js';
+import { cleanCover, cleanPhoto, COVER_TEXT, COVER_PICTURES, toFile, fromFile, fileName } from './file.js';
 import { fillGaps, coverage } from './panelize.js';
 import { readSvg, sizeLines, paperAt, layLines, copyMaps, turned, MAX_POINTS } from './place.js';
 
@@ -73,6 +74,7 @@ const DEFAULTS = {
   render: { on: true, tape: 5.6 },
   open: {},
   jig: { ...JIG_DEFAULTS, span: 0, show: false },
+  cover: cleanCover(),
   fill: { by: 'count', count: 6, kind: 'rows' },
   glass: { thickness: 3, gap: 1, ref: 'inner', round: 4, fit: 1.5 },
 };
@@ -134,10 +136,12 @@ function cleanSettings(s) {
       depth: num((o.jig || {}).depth, 2, 60, DEFAULTS.jig.depth),
       clear: num((o.jig || {}).clear, 0, 40, DEFAULTS.jig.clear),
       gap: num((o.jig || {}).gap, 0, 20, DEFAULTS.jig.gap),
+      tol: num((o.jig || {}).tol, 0, 2, DEFAULTS.jig.tol),
       ridge: typeof (o.jig || {}).ridge === 'boolean' ? o.jig.ridge : DEFAULTS.jig.ridge,
       span: Math.round(num((o.jig || {}).span, 0, 24, DEFAULTS.jig.span)),
       show: (o.jig || {}).show === true,
     },
+    cover: cleanCover(o.cover),
     fill: {
       by: ['count', 'size', 'flat'].includes((o.fill || {}).by) ? o.fill.by : DEFAULTS.fill.by,
       count: Math.round(num((o.fill || {}).count, 2, 40, DEFAULTS.fill.count)),
@@ -641,6 +645,8 @@ async function startOver() {
   commit({ shape: shapeDef, net: blankNet(), tints: [] });
   setStage('sculpt');
   setName('');
+  settings.cover = cleanCover({ author: settings.cover.author });
+  setPhoto(null);
   currentId = null;
   if (saving) store.remove('current');
   renderLocal();
@@ -774,7 +780,7 @@ const renderFields = [
   tapeField,
 ];
 // The piece holder: a 3D printed jig the glass sits on while it's tacked.
-const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; updateRender(); jigNote.refresh(); };
+const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; ridgeNote.show(null); updateRender(); jigNote.refresh(); };
 // Whole, or some of the lamp's repeats (segments) in a row: the pieces of
 // those segments, every edge held, so a turn of one segment fits the
 // holder to the next ones (tack, turn the lamp, tack again).
@@ -793,6 +799,13 @@ jigNote.refresh = () => {
 jigNote.refresh();
 // How many segments, for a holder with no pieces painted.
 const spanField = numberField(T('jig.span'), () => settings.jig.span, (v) => jigSet('span')(Math.round(v)), { min: 0, max: 24, step: 1 }, T('jig.spanHelp'));
+// How the ridges came out, where the gap leaves too little room for them.
+const ridgeNote = h('p', { class: 'lp-help', role: 'status', hidden: true });
+ridgeNote.show = (r) => {
+  const say = settings.jig.ridge && r ? ['none', 'step', 'tight'].filter((k) => r[k] > 0).map((k) => T(`jig.ridge${k[0].toUpperCase()}${k.slice(1)}`, { n: r[k], of: r.lines })) : [];
+  ridgeNote.textContent = say.join(' ');
+  ridgeNote.hidden = !say.length;
+};
 const jigFields = h('div', {},
   keep(checkField(T('jig.show'), () => settings.jig.show, jigSet('show'))),
   h('div', { class: 'lp-row' },
@@ -800,14 +813,128 @@ const jigFields = h('div', {},
     keep(numberField(T('jig.wall'), () => settings.jig.wall, jigSet('wall'), { min: 0.8, max: 10, step: 0.2 })),
     keep(numberField(T('jig.depth'), () => settings.jig.depth, jigSet('depth'), { min: 2, max: 60, step: 1 }, T('jig.depthHelp'))),
     keep(numberField(T('jig.clear'), () => settings.jig.clear, jigSet('clear'), { min: 0, max: 40, step: 0.5 }, T('jig.clearHelp'))),
-    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp')))),
+    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp'))),
+    keep(numberField(T('jig.tol'), () => settings.jig.tol, jigSet('tol'), { min: 0, max: 2, step: 0.05 }, T('jig.tolHelp')))),
   keep(checkField(T('jig.ridge'), () => settings.jig.ridge, jigSet('ridge'))),
+  ridgeNote,
   h('div', { class: 'lp-buttons' }, btn(T('jig.paint'), () => { optSheet.close(); pickTool('hold'); canvas.focus(); }), keep(holdClearBtn())),
   keep(Object.assign(h('div', {}, spanField), { refresh() { spanField.refresh(); this.hidden = !!design.hold?.length; } })),
   jigNote,
   jigWarn,
   h('div', { class: 'lp-buttons' }, btn(T('jig.download'), downloadJig, 'btn btn-primary')),
 );
+// The cover page: what it says, and its picture (the finished lamp, or a
+// photo, kept apart from the settings as it's large).
+let photo = saving ? cleanPhoto(store.get('cover-photo')) : null;
+const COVER_PAGE = { width: 188, height: 221 };
+const coverSet = (k, v) => { settings.cover[k] = v; save(); coverFields.refresh(); };
+function coverText(k, input, help) {
+  input.maxLength = COVER_TEXT[k];
+  input.value = settings.cover[k];
+  input.addEventListener('input', () => { settings.cover[k] = input.value; save(); coverSoon(); });
+  const el = field(T(`cover.${k}`), input, help);
+  el.refresh = () => { if (document.activeElement !== input) input.value = settings.cover[k]; };
+  return el;
+}
+const titleInput = h('input', { type: 'text', autocomplete: 'off' }), timeInput = h('input', { type: 'text', autocomplete: 'off' });
+const nowText = () => new Date().toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' });
+const photoInput = h('input', { type: 'file', accept: 'image/*', hidden: true, tabindex: '-1', 'aria-hidden': 'true', class: 'lp-photo-file' });
+photoInput.addEventListener('change', async () => {
+  const f = photoInput.files[0];
+  photoInput.value = '';
+  if (!f) return;
+  const got = await readPhoto(f);
+  if (!got) { announce(T('cover.bad')); return; }
+  setPhoto(got, 'cover.added');
+});
+// A photo as a JPEG of at most 1400 px a side: sharp enough for a page, and
+// small enough to keep.
+async function readPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const k = Math.min(1, 1400 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const x = c.getContext('2d');
+    x.fillStyle = '#fff';
+    x.fillRect(0, 0, c.width, c.height);
+    x.drawImage(img, 0, 0, c.width, c.height);
+    return cleanPhoto({ src: c.toDataURL('image/jpeg', 0.82), w: c.width, h: c.height });
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+function setPhoto(p, said) {
+  photo = p;
+  if (p) settings.cover.picture = 'photo';
+  let kept = true;
+  if (saving) { if (p) kept = store.set('cover-photo', p) !== false; else store.remove('cover-photo'); }
+  // (An older photo mustn't come back in its place.)
+  if (!kept) store.remove('cover-photo');
+  save();
+  coverFields.refresh();
+  if (said) announce(T(kept ? said : 'cover.full'));
+}
+const photoBtn = btn('', () => photoInput.click()), photoOff = btn(T('cover.remove'), () => { setPhoto(null, 'cover.removed'); photoBtn.focus(); });
+const photoRow = h('div', {}, h('div', { class: 'lp-buttons' }, photoBtn, photoOff), h('p', { class: 'lp-help' }, T('cover.photoHelp')), photoInput);
+const lampHelp = h('p', { class: 'lp-help' }, T('cover.lampHelp'));
+const coverPreview = h('div', { class: 'lp-sheet lp-cover' });
+const coverParts = [
+  coverText('title', titleInput),
+  coverText('author', h('input', { type: 'text', autocomplete: 'name' })),
+  coverText('time', timeInput, T('cover.timeHelp')),
+  coverText('description', h('textarea', { rows: 4 })),
+  segField(T('cover.picture'), COVER_PICTURES.map((k) => [k, T(`cover.${k}`)]), () => settings.cover.picture, (v) => coverSet('picture', v)),
+];
+const coverBody = h('div', {}, coverParts, lampHelp, photoRow, coverPreview);
+const coverOn = checkField(T('cover.on'), () => settings.cover.on, (v) => coverSet('on', v));
+const coverFields = keep(h('div', {}, coverOn, coverBody));
+coverFields.refresh = () => {
+  coverOn.refresh();
+  coverParts.forEach((p) => p.refresh());
+  titleInput.placeholder = designName || T('svg.title');
+  timeInput.placeholder = nowText();
+  coverBody.hidden = !settings.cover.on;
+  lampHelp.hidden = settings.cover.picture !== 'lamp';
+  photoRow.hidden = settings.cover.picture !== 'photo';
+  photoBtn.textContent = T(photo ? 'cover.change' : 'cover.choose');
+  photoOff.hidden = !photo;
+  coverSoon();
+};
+let coverTimer = 0;
+function coverSoon() {
+  clearTimeout(coverTimer);
+  coverTimer = setTimeout(showCover, 250);
+}
+function showCover() {
+  if (!settings.cover.on || settings.stage !== 'export' || !coverSec.open || !coverSec.offsetParent) return;
+  const el = parseSvg(makeCover(700));
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', T('cover.preview'));
+  coverPreview.replaceChildren(document.importNode(el, true));
+}
+// The cover as SVG; the lamp's picture size pixels wide.
+const inkOf = document.createElement('canvas').getContext('2d');
+function makeCover(size) {
+  const c = settings.cover;
+  let picture = c.picture === 'photo' ? photo : null;
+  if (c.picture === 'lamp') {
+    const shot = view.photo(size, Math.round(size * 0.8));
+    if (shot) picture = { src: shot.toDataURL('image/jpeg', 0.9), w: shot.width, h: shot.height };
+  }
+  inkOf.font = '100px sans-serif';
+  return coverSVG({
+    title: c.title.trim() || designName || T('svg.title'), author: c.author.trim(), time: c.time.trim() || nowText(), description: c.description.trim(), picture,
+  }, COVER_PAGE, (s, mm) => (inkOf.measureText(s).width / 100) * mm);
+}
+const coverSec = section('cover', T('cover'), false, coverFields);
+coverSec.addEventListener('toggle', () => coverSoon());
+// (The picture follows the lamp as it's turned.)
+for (const e of ['pointerup', 'keyup']) canvas.addEventListener(e, () => { if (settings.cover.on && settings.cover.picture === 'lamp') coverSoon(); });
 const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
 const exportTab = h('div', {},
   section('glass', T('glass'), true,
@@ -817,6 +944,7 @@ const exportTab = h('div', {},
       keep(numberField(T('round'), () => settings.glass.round, (v) => { settings.glass.round = v; recomputeSetting(); }, { min: 0, max: 20, step: 0.5 }))),
     about('refHelp', 'gapHelp', 'roundHelp')),
   section('render', T('render'), true, ...renderFields, renderNote, about('render.help')),
+  coverSec,
   section('sheet', T('sheet'), true,
     totals,
     h('div', { class: 'lp-buttons' }, btn(T('download'), () => download(), 'btn btn-primary'), btn(T('print'), () => printPattern())),
@@ -846,7 +974,7 @@ fileInput.addEventListener('change', async () => {
   try { if (f.size < 20e6) o = JSON.parse(await f.text()); } catch { o = null; }
   if (openData(o, f.name.replace(/(\.lamp)?\.json$/i, ''))) { currentId = null; if (saving) store.remove('current'); renderLocal(); }
 });
-const designFile = () => toFile(design, settings, N.compactNet, compactTints, designName);
+const designFile = () => toFile(design, settings, N.compactNet, compactTints, designName, new Date(), photo);
 function saveDesignFile() {
   saveFile(new Blob([JSON.stringify(designFile())], { type: 'application/json' }), fileName(designName));
   announce(T('file.saved'));
@@ -863,6 +991,8 @@ function openData(o, fallback = '') {
     ...settings, ...s,
     jig: { ...settings.jig, ...(s.jig || {}), show: settings.jig.show },
     render: { ...settings.render, ...(s.render || {}), on: settings.render.on },
+    // (A design without a cover, from before there were any: only who makes them.)
+    cover: s.cover || { author: settings.cover.author },
   }));
   const d = loadDesign(r.design);
   if (!d) { Object.assign(settings, prev); announce(T('file.damaged')); return false; }
@@ -872,6 +1002,7 @@ function openData(o, fallback = '') {
   jigNote.refresh();
   updateRender();
   setName(r.name || fallback);
+  setPhoto(r.photo);
   announce(T('file.opened', { name: designName || T('file.untitled') }));
   return true;
 }
@@ -1471,21 +1602,23 @@ const svgText = () => ({
   note: T('svg.note', { t: settings.glass.thickness, g: settings.glass.gap, ref: T(`svg.ref.${settings.glass.ref}`) }),
   count: (n) => T('svg.count', { n }),
   scale: T('svg.scale'),
+  overview: T('svg.overview'),
   page: (i, n) => T('svg.page', { i, n }),
   tint: (id) => colourName(id),
 });
 const parseSvg = (s) => new DOMParser().parseFromString(s, 'image/svg+xml').documentElement;
 function renderSheet() {
   if (!result) return;
-  const [svg] = sheetSVG(result.pattern, svgText(), { width: 180 });
+  const [svg] = sheetSVG(result.pattern, shape, svgText());
   const el = parseSvg(svg);
   el.setAttribute('role', 'img');
   el.setAttribute('aria-label', T('sheet'));
   sheet.replaceChildren(document.importNode(el, true));
+  coverSoon();
 }
 function download() {
   if (!result) return;
-  const [svg] = sheetSVG(result.pattern, svgText(), { width: 180 });
+  const [svg] = sheetSVG(result.pattern, shape, svgText());
   saveSvg(svg, 'lamp-pattern.svg');
 }
 // Every piece as a bare outline, for svg panels or any cutting program.
@@ -1516,6 +1649,7 @@ function jigTris() {
     else if (k) { const seg = segmentsOf(pieces, settings.sym.n); hold = new Set(); pieces.forEach((p, i) => { if (seg[i] >= 0 && seg[i] < k) hold.add(p.face ?? i); }); }
     jigCache = buildJig(result, pieces, settings.glass, settings.jig, hold);
     jigOf = result; jigKey = key; jigHold = design.hold;
+    ridgeNote.show(jigCache.ridges);
     const stuck = jigCache.length > 0 && jigCache.margin < 0.17;
     jigWarn.hidden = !stuck;
     jigWarn.textContent = stuck ? T('jig.stuck', { deg: Math.max(0, Math.round((Math.asin(Math.max(-1, Math.min(1, jigCache.margin))) * 180) / Math.PI)) }) : '';
@@ -1537,9 +1671,16 @@ function saveFile(blob, file) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function printPattern() {
+async function printPattern() {
   if (!result) return;
-  const pages = sheetSVG(result.pattern, svgText(), { width: 180, pageHeight: 230 });
+  // (Fits both A4 and US Letter, with the sheet's own 10 mm margins.)
+  const pages = sheetSVG(result.pattern, shape, svgText(), COVER_PAGE);
+  if (settings.cover.on) {
+    const cover = makeCover(1600), src = cover.match(/<image [^>]*href="([^"]+)"/)?.[1];
+    pages.unshift(cover);
+    // (Ready before the page is printed, or it comes out blank.)
+    if (src) { const img = new Image(); img.src = src; await img.decode().catch(() => {}); }
+  }
   printArea.replaceChildren(...pages.map((s) => h('div', { class: 'lp-page' }, document.importNode(parseSvg(s), true))));
   window.print();
 }

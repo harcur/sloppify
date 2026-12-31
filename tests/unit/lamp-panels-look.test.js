@@ -269,6 +269,61 @@ test('the holder follows a wavy line, whichever side the middles of its pieces a
   assert.ok(tris.length > 500 && tris.every((t) => t.every((q) => q.every(Number.isFinite))));
 });
 
+test('the ridges stand the tolerance off the edges of the pieces, all the way down', () => {
+  const mesh = computeMesh({ shape: profile, net }, {}, shape);
+  // (Gaps with room for all of it.)
+  const glass = { ...GLASS, gap: 3 }, pattern = buildPattern(mesh, glass);
+  const seg = segmentsOf(pattern.pieces, SYM.n), hold = new Set(seg.flatMap((q, i) => (q === 0 ? [i] : [])));
+  // The nearest the holder comes to a cut edge's face, from any point on
+  // its triangles above the glass's outside face.
+  const nearest = (opts) => {
+    const tris = buildJig(mesh, pattern.pieces, glass, opts, hold), up = tris.up;
+    const edges = pattern.pieces.flatMap((p, i) => {
+      if (!p.cut || !hold.has(i)) return [];
+      const F = p.frame, n = mesh.faces[i].n;
+      const Q = p.cut.map(([x, y]) => [0, 1, 2].map((k) => F.c[k] + F.e1[k] * x + F.e2[k] * y + n[k] * GLASS.thickness));
+      return Q.map((a, k) => ({ a, b: Q[(k + 1) % Q.length], n }));
+    });
+    let best = Infinity;
+    for (const t of tris) {
+      const c = vcross(vsub(t[1], t[0]), vsub(t[2], t[0])), l = Math.hypot(...c);
+      // The sides of the ridges: steep faces at the height of the glass.
+      if (l < 1e-6 || Math.abs(vdot(c, up)) / l > 0.6) continue;
+      for (const [u, v] of [[1 / 3, 1 / 3], [0.1, 0.1], [0.8, 0.1], [0.1, 0.8]]) {
+        const p = t[0].map((x, k) => x + u * (t[1][k] - x) + v * (t[2][k] - x));
+        for (const { a, b, n } of edges) {
+          if (Math.abs(p[1] - a[1]) > 60) continue;
+          const e = vsub(b, a), w = vsub(p, a), ll = vdot(e, e), f = vdot(w, e) / ll;
+          const h = -vdot(w, n);
+          if (f < 0.1 || f > 0.9 || h < 0.05 || h > GLASS.thickness) continue;
+          const d = Math.abs(vdot(w, vcross(e, n))) / Math.sqrt(ll);
+          best = Math.min(best, d);
+        }
+      }
+    }
+    return best;
+  };
+  const base = { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, ridge: true };
+  for (const tol of [0.1, 0.2, 0.3]) {
+    const d = nearest({ ...base, tol });
+    assert.ok(d > tol - 0.03 && d < tol + 0.25, `${d.toFixed(3)} mm from the glass with a tolerance of ${tol}`);
+  }
+  assert.ok(Math.abs(nearest(base) - nearest({ ...base, tol: 0.2 })) < 1e-9, '0.2 mm unless set');
+});
+
+test('narrow gaps still get a ridge, as wide as a 0.4 mm nozzle prints', () => {
+  const mesh = computeMesh({ shape: profile, net }, {}, shape), seg = segmentsOf(buildPattern(mesh, GLASS).pieces, SYM.n);
+  const hold = new Set(seg.flatMap((q, i) => (q >= 0 && q < 2 ? [i] : [])));
+  const count = (gap) => { const glass = { ...GLASS, gap }; return buildJig(mesh, buildPattern(mesh, glass).pieces, glass, {}, hold).ridges; };
+  const wide = count(1.5), usual = count(1), narrow = count(0.5);
+  assert.ok(wide.lines > 50 && wide.none === 0, JSON.stringify(wide));
+  assert.ok(usual.none <= 0.02 * usual.lines, JSON.stringify(usual));
+  assert.ok(narrow.none < 0.4 * narrow.lines, JSON.stringify(narrow));
+  // (Nothing in it goes wrong where ridge, step and none meet.)
+  const glass = { ...GLASS, gap: 0.6 }, tris = buildJig(mesh, buildPattern(mesh, glass).pieces, glass, {}, hold);
+  assert.ok(tris.every((t) => t.every((p) => p.every(Number.isFinite))));
+});
+
 test('pieces that share a node are held in one part, others apart', () => {
   const faces = [{ v: [0, 1, 2] }, { v: [2, 3, 4] }, { v: [5, 6, 7] }, { v: [4, 5, 8] }];
   assert.equal(partsOf(faces, new Set([0, 1])), 1);
