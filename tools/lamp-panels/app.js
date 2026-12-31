@@ -17,6 +17,7 @@ import { createView } from './view.js';
 import { createProfileEditor } from './profile.js';
 import { piecesSVG, buildPattern, seamFit } from './pattern.js';
 import { sheetSVG, coverSVG } from './sheet.js';
+import { crossSection, cutSVG, nearestLine, pointOn } from './cut.js';
 import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { netFromDesign } from './convert.js';
@@ -780,7 +781,7 @@ const renderFields = [
   tapeField,
 ];
 // The piece holder: a 3D printed jig the glass sits on while it's tacked.
-const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; ridgeNote.show(null); updateRender(); jigNote.refresh(); };
+const jigSet = (k) => (v) => { settings.jig[k] = v; save(); jigCache = null; ridgeNote.show(null); updateRender(); jigNote.refresh(); cutSoon(); };
 // Whole, or some of the lamp's repeats (segments) in a row: the pieces of
 // those segments, every edge held, so a turn of one segment fits the
 // holder to the next ones (tack, turn the lamp, tack again).
@@ -935,6 +936,99 @@ const coverSec = section('cover', T('cover'), false, coverFields);
 coverSec.addEventListener('toggle', () => coverSoon());
 // (The picture follows the lamp as it's turned.)
 for (const e of ['pointerup', 'keyup']) canvas.addEventListener(e, () => { if (settings.cover.on && settings.cover.picture === 'lamp') coverSoon(); });
+// The cross-section: which line (kept as a place on the lamp, so it stays
+// put as the holder changes), how far along it, and how much shows.
+const cutView = { line: 0, s: 0.5, at: null, width: 12 };
+const CUT_ORDER = ['tight', 'step', 'full', 'none'];
+const cutDrawing = h('div', { class: 'lp-sheet lp-cut' });
+const cutWhere = h('p', { class: 'lp-cut-where', role: 'status' }), cutNumbers = h('dl', { class: 'lp-totals' }), cutNote = h('p', { class: 'lp-help', hidden: true });
+const cutAlong = sliderField(T('cut.along'), () => Math.round(cutView.s * 100), (v) => { cutView.s = v / 100; cutView.at = null; showCut(); }, { min: 0, max: 100, unit: '%' });
+const cutWidth = sliderField(T('cut.width'), () => cutView.width, (v) => { cutView.width = v; showCut(); }, { min: 4, max: 40, unit: 'mm' });
+const cutBody = h('div', {},
+  h('div', { class: 'lp-buttons' }, btn(T('cut.prev'), () => stepCut(-1)), btn(T('cut.next'), () => stepCut(1))),
+  cutWhere, cutDrawing, cutNumbers, cutNote, cutAlong, cutWidth);
+const cutSec = section('cut', T('cut'), false, cutBody, about('cut.help'));
+cutSec.addEventListener('toggle', () => { showCut(); view.setOverlays(restOverlays()); });
+const cutShown = () => settings.stage === 'export' && cutSec.open && !!result;
+let cutTimer = 0;
+function cutSoon() {
+  clearTimeout(cutTimer);
+  if (cutShown()) cutTimer = setTimeout(showCut, 150);
+}
+// The holder's lines, those with the least room for a ridge first; and one
+// of each kind, to step through (the lamp's repeats have the same ones):
+// cutKinds has where each starts in the list, cutKind each line's.
+let cutLinesOf = null, cutList = [], cutKinds = [], cutKind = [];
+function cutLines() {
+  const tris = jigTris();
+  if (tris !== cutLinesOf) {
+    cutLinesOf = tris;
+    const rank = (l) => { const k = CUT_ORDER.indexOf(l.ridge); return k < 0 ? CUT_ORDER.length : k; };
+    cutList = [...(tris?.lines || [])].sort((a, b) => rank(a) - rank(b));
+    const seen = new Map(), shapeOf = (i) => (i == null ? '' : result.pattern.pieces[i].group);
+    const long = (l) => Math.round(l.pts.slice(1).reduce((t, q, i) => t + Math.hypot(...q.map((x, k) => x - l.pts[i][k])), 0));
+    cutKinds = [];
+    cutKind = cutList.map((l, i) => {
+      const key = `${[shapeOf(l.L), shapeOf(l.R)].sort()}/${l.ridge}/${long(l)}`;
+      if (!seen.has(key)) { seen.set(key, cutKinds.length); cutKinds.push(i); }
+      return seen.get(key);
+    });
+    if (cutView.at && cutList.length) { const m = nearestLine(cutList, cutView.at); cutView.line = m.line; cutView.s = m.s; } else { cutView.line = 0; cutView.s = cutList[0]?.mid ?? 0.5; }
+  }
+  return cutList;
+}
+function showCut() {
+  clearTimeout(cutTimer);
+  if (!cutShown()) return;
+  const list = cutLines(), line = list[cutView.line];
+  for (const el of [cutDrawing, cutNumbers, cutAlong, cutWidth, cutBody.firstChild]) el.hidden = !line;
+  if (!line) { cutWhere.textContent = T('cut.empty'); cutNote.hidden = true; return; }
+  cutView.at = pointOn(line, cutView.s).p;
+  const pieces = result.pattern.pieces, name = (i) => (i == null ? null : pieces[i].label), a = name(line.L), b = name(line.R);
+  const c = crossSection(jigTris(), line, cutView.s, pieces, settings.glass), mm = (v) => T('mm', { v: v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) });
+  const el = parseSvg(cutSVG(c, pieces, cutView.width, { mm }));
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', T('cut.drawing'));
+  cutDrawing.replaceChildren(document.importNode(el, true));
+  const where = { i: cutKind[cutView.line] + 1, n: cutKinds.length, a: a ?? b, b };
+  cutWhere.textContent = a != null && b != null ? T('cut.where', where) : T('cut.whereRim', where);
+  const rows = c.ridge ? [[a, c.left], [b, c.right]].filter(([n]) => n != null).map(([n, m]) => [T('cut.to', { a: n }), m ? mm(m.d) : T('cut.noSide')]) : [];
+  if (c.ridge) rows.push([T('cut.ridge'), T('cut.size', { w: fmt(c.ridge.width, 2), h: fmt(c.ridge.height, 2) })]);
+  if (c.between) rows.push([T('cut.between'), mm(c.between.d)]);
+  cutNumbers.replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  cutNote.hidden = !!c.ridge;
+  cutNote.textContent = c.ridge ? '' : !c.under || c.under.d > 5 ? T('cut.away') : c.under.d < 0.03 ? T('cut.rests') : T('cut.clear', { v: fmt(c.under.d, 1) });
+  cutAlong.refresh();
+  view.setOverlays(restOverlays());
+}
+function stepCut(d) {
+  const list = cutLines();
+  if (!list.length) return;
+  cutView.line = cutKinds[(cutKind[cutView.line] + d + cutKinds.length) % cutKinds.length];
+  cutView.s = list[cutView.line].mid;
+  showCut();
+  const l = list[cutView.line], { n } = result.pattern.pieces[l.L ?? l.R].frame;
+  view.turnTo(n);
+}
+// A click on the lamp near a line moves the cut there.
+function cutHere(x, y) {
+  const hit = cutShown() && view.pickClient(x, y);
+  if (!hit) return;
+  const m = nearestLine(cutLines(), shape.point(hit.th, hit.t));
+  if (!m || m.d > 15) return;
+  cutView.line = m.line; cutView.s = m.s;
+  showCut();
+}
+// Where it is, on the lamp: a mark across the line.
+function cutMark() {
+  const l = cutShown() && cutLinesOf === jigCache ? cutList[cutView.line] : null;
+  if (!l || !cutView.at) return [];
+  const { p, dir } = pointOn(l, cutView.s), { n } = result.pattern.pieces[l.L ?? l.R].frame;
+  const lift = (q, v) => q.map((x, k) => x + v * n[k]), t = settings.glass.thickness + 1;
+  const x = [n[1] * dir[2] - n[2] * dir[1], n[2] * dir[0] - n[0] * dir[2], n[0] * dir[1] - n[1] * dir[0]];
+  const end = (v) => lift(p.map((q, k) => q + v * x[k]), t);
+  return [{ pts: [end(-9), end(9)], open: true, cut: true }];
+}
 const renderNote = h('p', { class: 'lp-help', hidden: true }, T('render.none'));
 const exportTab = h('div', {},
   section('glass', T('glass'), true,
@@ -954,6 +1048,7 @@ const exportTab = h('div', {},
     h('div', { class: 'lp-buttons' }, btn(T('outlines.download'), () => downloadOutlines()), btn(T('outlines.open'), () => openInSvgPanels())),
     about('outlinesHelp')),
   section('jig', T('jig'), false, jigFields, about('jig.help')),
+  cutSec,
 );
 
 // Designs tab: design files, and designs kept in this browser's local
@@ -1615,6 +1710,7 @@ function renderSheet() {
   el.setAttribute('aria-label', T('sheet'));
   sheet.replaceChildren(document.importNode(el, true));
   coverSoon();
+  cutSoon();
 }
 function download() {
   if (!result) return;
@@ -2249,7 +2345,7 @@ function nodeOverlays(active = new Set()) {
 // What the view shows for the tool with no pointer over the shade.
 function restOverlays() {
   if (settings.tool === 'select') return selectionOverlays();
-  if (settings.tool === 'look') return resolved().map((r) => ({ pts: pieceOutline(design.net, r.i) }));
+  if (settings.tool === 'look') return [...resolved().map((r) => ({ pts: pieceOutline(design.net, r.i) })), ...cutMark()];
   if (settings.tool === 'draw') return drawOverlays();
   if (settings.tool === 'pencil') return axisOverlays();
   if (settings.tool === 'svg') return svgOverlays();
@@ -3722,7 +3818,7 @@ const pointerEnd = (e) => {
   }
   if (orbit && !orbit.pinch && orbit.moved < 4 && orbit.tap && settings.tool === 'fill') fillAt(orbit.tap);
   else if (orbit && !orbit.pinch && orbit.moved < 4 && orbit.tap && settings.tool === 'open') openAt(orbit.tap);
-  if (orbit?.look && !orbit.pinch && orbit.moved < TAP) lookAt(pieceAt(orbit.x, orbit.y));
+  if (orbit?.look && !orbit.pinch && orbit.moved < TAP) { lookAt(pieceAt(orbit.x, orbit.y)); cutHere(orbit.x, orbit.y); }
   if (!pointers.size) orbit = null;
 };
 canvas.addEventListener('pointerup', pointerEnd);
@@ -3763,7 +3859,7 @@ function useAtCentre(key, add = false) {
     else select(pick ? [refOf(design.net, pick.kind, pick.i)] : []);
     return;
   }
-  if (settings.tool === 'look') { lookAt(pieceAt(cx, cy)); return; }
+  if (settings.tool === 'look') { lookAt(pieceAt(cx, cy)); cutHere(cx, cy); return; }
   if (settings.tool === 'draw') {
     if (key === 'Enter' && drawPts.length >= 2) finishDraw();
     else { const at = drawSnap(cx, cy); if (at) addDrawPoint(at); }

@@ -1153,7 +1153,7 @@ for (const scheme of ['light', 'dark']) {
     await openSection(page, 'show');
     await expectAccessible(page, `lamp panels, ${scheme}, panels`);
     await openPanel(page, 'Export');
-    for (const id of ['cover', 'outlines', 'jig']) await openSection(page, id);
+    for (const id of ['cover', 'outlines', 'jig', 'cut']) await openSection(page, id);
     await page.getByLabel('Print a cover page first').check();
     await expect(page.getByRole('img', { name: 'Cutting pattern' })).toBeVisible();
     await expectAccessible(page, `lamp panels, ${scheme}, export`);
@@ -1413,4 +1413,42 @@ test('Draw: the glass is worked out when a drag ends, not on every move', async 
   await page.mouse.move(x + 20, y - 95, { steps: 4 });
   await page.mouse.up();
   await ready(page);
+});
+
+test('a cross-section shows the glass in the holder, with the gaps measured', async ({ page, isMobile }) => {
+  await openFilled(page);
+  await ready(page);
+  await openPanel(page, 'Export');
+  await openSection(page, 'jig');
+  await openSection(page, 'cut');
+  const cut = page.locator('details[data-section="cut"]'), drawing = cut.getByRole('img', { name: /^Cross-section/ });
+  await expect(drawing).toBeVisible();
+  const where = cut.locator('.lp-cut-where');
+  await expect(where).toContainText('Line 1 of');
+  const first = await drawing.innerHTML();
+  await cut.getByRole('button', { name: 'Next line' }).click();
+  await expect(where).toContainText('Line 2 of');
+  await expect.poll(() => drawing.innerHTML()).not.toBe(first);
+  await expect(cut.getByText('Between the pieces')).toBeVisible();
+  // Along the line, and closer.
+  const second = await drawing.innerHTML();
+  await cut.getByLabel('Along the line').fill('40');
+  await expect.poll(() => drawing.innerHTML()).not.toBe(second);
+  await cut.getByLabel('Width shown').fill('6');
+  await expect(drawing).toHaveAttribute('viewBox', '0 0 6 4.5');
+  // It follows the holder's settings, staying on its line.
+  const before = await drawing.innerHTML(), label = await where.textContent();
+  const tol = page.getByLabel('Tolerance (mm)');
+  await tol.fill('0.5');
+  await tol.press('Tab');
+  await expect.poll(() => drawing.innerHTML()).not.toBe(before);
+  await expect(where).toContainText(label.replace(/^.*(between|edge of)/, ''));
+  // A click on the lamp moves it there.
+  if (isMobile) return;
+  const at = await where.textContent(), box = await lampBox(page);
+  for (const f of [0.3, 0.45, 0.6, 0.7]) {
+    await page.mouse.click(box.x + box.mid, box.y + box.height * f);
+    if ((await where.textContent()) !== at) break;
+  }
+  await expect(where).not.toHaveText(at);
 });

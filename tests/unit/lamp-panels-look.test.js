@@ -14,6 +14,7 @@ import { buildPattern, piecesSVG, seamFit } from '../../tools/lamp-panels/patter
 import { PALETTE, setTint, tintFaces, carryTints, cleanTints, compactTints, hexOf } from '../../tools/lamp-panels/tint.js';
 import { triangulate, buildScene, leadSeams } from '../../tools/lamp-panels/render.js';
 import { buildJig, segmentsOf, partsOf, stl } from '../../tools/lamp-panels/jig.js';
+import { crossSection, cutSVG, nearestLine, pointOn } from '../../tools/lamp-panels/cut.js';
 import { encodeHandoff, decodeHandoff } from '../../shared/handoff.js';
 
 const SYM = { n: 6, mirror: true };
@@ -433,4 +434,38 @@ test('the gap at a seam is the one on the inside, whichever way it folds', () =>
   // Inward: cut back for the thickness, so the inside opens.
   const into = fold(-1), wide = GLASS.gap + 2 * GLASS.thickness * Math.tan((20 * Math.PI) / 180) * Math.cos((20 * Math.PI) / 180);
   assert.ok(Math.abs(into.gap - wide) < 0.01, `${into.gap} ${wide}`);
+});
+
+test('a cross-section measures the tolerance the holder was made with', () => {
+  const profile = cleanProfile(PRESETS.dome), sh = buildShape(profile), glass = { ...GLASS, gap: 2, thickness: 3, ref: 'inner' };
+  const r = compute({ shape: profile, net: layoutNet(sh, profile, 'organic', { sym: { n: 6, mirror: true }, size: 45 }), tints: [] }, { glass }), P = r.pattern.pieces;
+  const two = new Set(segmentsOf(P, 6).flatMap((k, i) => (k < 2 ? [i] : [])));
+  for (const tol of [0.1, 0.2, 0.4]) {
+    const jig = buildJig(r, P, glass, { tol }, two), full = jig.lines.filter((l) => l.ridge === 'full');
+    assert.ok(full.length > 50, `${full.length} lines`);
+    let n = 0, near = 0;
+    for (const line of full) {
+      const c = crossSection(jig, line, line.mid, P, glass);
+      assert.ok(Math.abs(c.between.d - 2) < 0.02, `${c.between.d} mm between the pieces`);
+      if (!c.ridge || !c.left || !c.right) continue;
+      n++;
+      const d = Math.min(c.left.d, c.right.d);
+      assert.ok(d > tol - 0.03, `${d.toFixed(3)} mm with a tolerance of ${tol}`);
+      if (d < tol + 0.05) near++;
+      assert.ok(c.ridge.width > 0.39, `a ridge ${c.ridge.width} mm wide`);
+    }
+    // (On a few steep lines the way out leaves more room.)
+    assert.ok(n > 0.9 * full.length && near > 0.9 * n, `${near} of ${n} of ${full.length} at the tolerance ${tol}`);
+  }
+});
+
+test('a cross-section is cut square across the line it is nearest to', () => {
+  const lines = [{ pts: [[0, 0, 0], [10, 0, 0], [10, 10, 0]] }, { pts: [[0, 50, 0], [10, 50, 0]] }];
+  const m = nearestLine(lines, [11, 5, 0]);
+  assert.equal(m.line, 0);
+  assert.ok(Math.abs(m.s - 0.75) < 1e-9 && Math.abs(m.d - 1) < 1e-9);
+  assert.deepEqual(pointOn(lines[0], m.s), { p: [10, 5, 0], dir: [0, 1, 0], seg: 1 });
+  assert.equal(nearestLine([], [0, 0, 0]), null);
+  const svg = cutSVG({ holder: [[[0, 0], [1, 0], [0, -1]]], glass: [], left: { d: 0.2, a: [0, 0], b: [0.2, 0] }, right: null }, [], 12, { mm: (v) => `<${v}>` });
+  assert.ok(svg.includes('&lt;0.2&gt;') && !svg.includes('NaN'));
 });

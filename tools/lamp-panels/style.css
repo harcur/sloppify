@@ -228,6 +228,8 @@ body {
 .lp-sheet { margin-top: 12px; overflow: auto; border: 1px solid var(--lp-edge); background: #fff; }
 .lp-sheet svg { display: block; width: 100%; height: auto; }
 .lp-cover { max-width: 260px; }
+.lp-cut-where { margin: 8px 0 0; font-size: 14px; }
+.lp-cut + .lp-totals { margin: 8px 0 16px; }
 .lp-print { display: none; }
 
 /* Wide screens: an editor that fills the window under the site header, as
