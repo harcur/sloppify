@@ -15,7 +15,8 @@ import * as E from './edit.js';
 import * as N from './net.js';
 import { createView } from './view.js';
 import { createProfileEditor } from './profile.js';
-import { sheetSVG, piecesSVG, buildPattern, seamFit } from './pattern.js';
+import { piecesSVG, buildPattern, seamFit } from './pattern.js';
+import { sheetSVG } from './sheet.js';
 import { encodeHandoff } from '../../shared/handoff.js';
 import { computeMesh, drift } from './compute.js';
 import { netFromDesign } from './convert.js';
@@ -134,6 +135,7 @@ function cleanSettings(s) {
       depth: num((o.jig || {}).depth, 2, 60, DEFAULTS.jig.depth),
       clear: num((o.jig || {}).clear, 0, 40, DEFAULTS.jig.clear),
       gap: num((o.jig || {}).gap, 0, 20, DEFAULTS.jig.gap),
+      tol: num((o.jig || {}).tol, 0, 2, DEFAULTS.jig.tol),
       ridge: typeof (o.jig || {}).ridge === 'boolean' ? o.jig.ridge : DEFAULTS.jig.ridge,
       span: Math.round(num((o.jig || {}).span, 0, 24, DEFAULTS.jig.span)),
       show: (o.jig || {}).show === true,
@@ -800,7 +802,8 @@ const jigFields = h('div', {},
     keep(numberField(T('jig.wall'), () => settings.jig.wall, jigSet('wall'), { min: 0.8, max: 10, step: 0.2 })),
     keep(numberField(T('jig.depth'), () => settings.jig.depth, jigSet('depth'), { min: 2, max: 60, step: 1 }, T('jig.depthHelp'))),
     keep(numberField(T('jig.clear'), () => settings.jig.clear, jigSet('clear'), { min: 0, max: 40, step: 0.5 }, T('jig.clearHelp'))),
-    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp')))),
+    keep(numberField(T('jig.gap'), () => settings.jig.gap, jigSet('gap'), { min: 0, max: 20, step: 0.5 }, T('jig.gapHelp'))),
+    keep(numberField(T('jig.tol'), () => settings.jig.tol, jigSet('tol'), { min: 0, max: 2, step: 0.05 }, T('jig.tolHelp')))),
   keep(checkField(T('jig.ridge'), () => settings.jig.ridge, jigSet('ridge'))),
   h('div', { class: 'lp-buttons' }, btn(T('jig.paint'), () => { optSheet.close(); pickTool('hold'); canvas.focus(); }), keep(holdClearBtn())),
   keep(Object.assign(h('div', {}, spanField), { refresh() { spanField.refresh(); this.hidden = !!design.hold?.length; } })),
@@ -1471,13 +1474,14 @@ const svgText = () => ({
   note: T('svg.note', { t: settings.glass.thickness, g: settings.glass.gap, ref: T(`svg.ref.${settings.glass.ref}`) }),
   count: (n) => T('svg.count', { n }),
   scale: T('svg.scale'),
+  overview: T('svg.overview'),
   page: (i, n) => T('svg.page', { i, n }),
   tint: (id) => colourName(id),
 });
 const parseSvg = (s) => new DOMParser().parseFromString(s, 'image/svg+xml').documentElement;
 function renderSheet() {
   if (!result) return;
-  const [svg] = sheetSVG(result.pattern, svgText(), { width: 180 });
+  const [svg] = sheetSVG(result.pattern, shape, svgText());
   const el = parseSvg(svg);
   el.setAttribute('role', 'img');
   el.setAttribute('aria-label', T('sheet'));
@@ -1485,7 +1489,7 @@ function renderSheet() {
 }
 function download() {
   if (!result) return;
-  const [svg] = sheetSVG(result.pattern, svgText(), { width: 180 });
+  const [svg] = sheetSVG(result.pattern, shape, svgText());
   saveSvg(svg, 'lamp-pattern.svg');
 }
 // Every piece as a bare outline, for svg panels or any cutting program.
@@ -1539,7 +1543,8 @@ function saveFile(blob, file) {
 }
 function printPattern() {
   if (!result) return;
-  const pages = sheetSVG(result.pattern, svgText(), { width: 180, pageHeight: 230 });
+  // (Fits both A4 and US Letter, with the sheet's own 10 mm margins.)
+  const pages = sheetSVG(result.pattern, shape, svgText(), { width: 188, height: 221 });
   printArea.replaceChildren(...pages.map((s) => h('div', { class: 'lp-page' }, document.importNode(parseSvg(s), true))));
   window.print();
 }

@@ -331,11 +331,16 @@ body {
   .sheet .lp-tool-opts { padding-top: 0; }
 }
 
+/* The sheets have their own margins, and must print at 100 %. */
+@page { margin: 0; }
 @media print {
-  .site-header, .site-footer, .toast, main > :not(.lp-print) { display: none !important; }
-  .tool-main { padding: 0; }
+  .skip, .site-header, .site-footer, .toast, main > :not(.lp-print) { display: none !important; }
+  /* The editor fills the window; on paper every sheet must follow on. */
+  html:has(.lp-main), html:has(.lp-main) body { display: block; height: auto; min-height: 0; overflow: visible; background: none; }
+  .tool-main.lp-main { position: static; display: block; height: auto; max-width: none; margin: 0; padding: 0; overflow: visible; }
   .lp-print { display: block; }
-  .lp-page { break-after: page; }
+  .lp-page { break-after: page; break-inside: avoid; }
+  .lp-page svg { display: block; }
   .lp-page:last-child { break-after: auto; }
 }
 

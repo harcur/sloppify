@@ -19,7 +19,7 @@ function design() {
 const settings = {
   tool: 'draw', size: 45, labels: true, sym: SYM,
   glass: { thickness: 4, gap: 1.2, ref: 'outer', round: 3, fit: 1 },
-  jig: { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, ridge: true, span: 2, show: true },
+  jig: { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, tol: 0.2, ridge: true, span: 2, show: true },
   render: { on: true, foil: 1.6 },
 };
 

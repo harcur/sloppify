@@ -18,7 +18,9 @@
  *   outside face of the glass on each side, and between the pieces a tab
  *   rises into the gap so they can't slide. The tab is what's left of the
  *   gap once the glass's path out is taken away: its sides follow each
- *   piece's cut edge, or lean in where that would hook under the glass. A
+ *   piece's cut edge, or lean in where that would hook under the glass,
+ *   and stand off it by the tolerance (tol) all the way down, since prints
+ *   and cut glass are never exact. A
  *   line with glass on one side only has a lip there; where the piece on
  *   the other side isn't held, the rib stops at the gap.
  * - Plastic melts far below what tacking takes, so round every node where
@@ -38,12 +40,12 @@
 import { sub, dot, cross, norm, add, mul } from './shape.js';
 import { triangulate, glassFaces } from './render.js';
 
-export const JIG_DEFAULTS = { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, ridge: true };
-// Room left round the glass's edges; plastic kept under the glass; the
+export const JIG_DEFAULTS = { width: 6, wall: 2, depth: 6, clear: 9, gap: 3, tol: 0.2, ridge: true };
+// Plastic kept under the glass; the
 // slope from a rib's top down to its wall (tan 50°); the steepest a held
 // piece may be to the way out (cos, about 1°); and stations too close to
 // tell apart.
-const FIT = 0.3, BAND = 3;
+const BAND = 3;
 // The part of every line the glass rests on, however short the line is.
 const HOLD_PART = 0.4;
 const CHAMFER = Math.tan((50 * Math.PI) / 180), FLAT = 0.02, NEAR = 0.05;
@@ -87,9 +89,10 @@ export function releaseOf(faces, verts) {
 /**
  * mesh: { verts, faces }; pieces: the pattern's pieces (insets per edge);
  * glass: { thickness, gap, ref }; opts: { width, wall, depth, clear, gap,
- * ridge } (the rib's top and wall; how high the lowest glass stands off
+ * tol, ridge } (the rib's top and wall; how high the lowest glass stands off
  * the bed; how far from each node the rib keeps the air gap from the
- * glass; the tabs between the pieces); hold: the faces (indices) whose
+ * glass; how far the tabs stand off the glass's edges; the tabs between
+ * the pieces); hold: the faces (indices) whose
  * pieces it holds, every edge of each, or null for the whole lamp. Returns triangles [[a, b, c], ...], each counter-clockwise seen
  * from outside its solid, with up, across and margin (see releaseOf) and
  * floor (the bed's height along up).
@@ -274,7 +277,13 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       // from its other side takes over.
       const mid = 0.55 * reach(outline[sd.fi], flat(S.p), flat(mul(S.h, g)));
       const ext = Math.min(wide, Math.max(mid, Math.abs(xq) + 0.4)), small = ext < wide;
-      return { held: sd.held, xq, zq: dot(Q, d), s: g < 0 ? Math.max(sl, 0) : Math.min(sl, 0), zf, at, end: g < 0 ? Math.min(-ext, xq - 0.4) : Math.max(ext, xq + 0.4), small, pl };
+      // How far along x the tolerance is, measured square to the edge the
+      // tab faces: the cut edge's own face, or the way out where it leans.
+      const v = norm(cross(d, S.dir)), across = Math.min(Math.abs(dot(u, S.h)), Math.abs(dot(v, S.h))) * S.miter;
+      const fit = o.tol / Math.max(0.3, across);
+      // The rib's top runs on from under the glass to the foot of the tab.
+      const foot = xq - g * fit;
+      return { fit, foot: [foot, Math.min(dot(Q, d), zf(foot))], held: sd.held, xq, zq: dot(Q, d), s: g < 0 ? Math.max(sl, 0) : Math.min(sl, 0), zf, at, end: g < 0 ? Math.min(-ext, xq - 0.4) : Math.max(ext, xq + 0.4), small, pl };
     };
     const lift = (z) => Math.max(z, floor + 1);
     const top = (S) => {
@@ -285,17 +294,18 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
         // The tab: up the two edges (as leant) to rh over the lower one,
         // or where they'd meet (left 0.2 mm apart).
         let zt = Math.max(Math.min(l.zq, r.zq) + rh, Math.max(l.zq, r.zq) + 0.3);
-        // (Each side 0.3 mm back from the glass's edge, which is rough.)
-        const xl = (z) => l.xq + FIT + l.s * (z - l.zq), xr = (z) => r.xq - FIT + r.s * (z - r.zq);
-        if (xr(zt) - xl(zt) < 0.2 && l.s - r.s > 1e-9) zt = ((r.xq - FIT - r.s * r.zq) - (l.xq + FIT - l.s * l.zq) - 0.2) / (l.s - r.s);
-        if (zt > Math.max(l.zq, r.zq) + 0.05 && xr(zt) - xl(zt) > 0.1) pts.push([xl(zt), zt], [xr(zt), zt]);
-        else pts.push([l.xq + 0.4 * (r.xq - l.xq), l.zq + 0.4 * (r.zq - l.zq)], [l.xq + 0.6 * (r.xq - l.xq), l.zq + 0.6 * (r.zq - l.zq)]);
+        // (Each side stands the tolerance off the glass's edge.)
+        const xl = (z) => l.foot[0] + l.s * (z - l.zq), xr = (z) => r.foot[0] + r.s * (z - r.zq);
+        if (xr(zt) - xl(zt) < 0.2 && l.s - r.s > 1e-9) zt = ((r.foot[0] - r.s * r.zq) - (l.foot[0] - l.s * l.zq) - 0.2) / (l.s - r.s);
+        if (zt > Math.max(l.zq, r.zq) + 0.05 && xr(zt) - xl(zt) > 0.1) pts.push(l.foot, [xl(zt), zt], [xr(zt), zt], r.foot);
+        // (No room for one: the top runs straight across, with as many corners.)
+        else for (const f of [0.2, 0.4, 0.6, 0.8]) pts.push([l.xq + f * (r.xq - l.xq), l.zq + f * (r.zq - l.zq)]);
       } else if (lip && l) {
-        const x = l.xq + FIT + l.s * rh;
-        pts.push([x, l.zq + rh], [x + lipW, l.zq + rh]);
+        const x = l.foot[0] + l.s * rh;
+        pts.push(l.foot, [x, l.zq + rh], [x + lipW, l.zq + rh]);
       } else if (lip && r) {
-        const x = r.xq - FIT + r.s * rh;
-        pts.push([x - lipW, r.zq + rh], [x, r.zq + rh]);
+        const x = r.foot[0] + r.s * rh;
+        pts.push([x - lipW, r.zq + rh], [x, r.zq + rh], r.foot);
       }
       if (r) pts.push([r.xq, r.zq]);
       if (r?.held) pts.push([r.end, r.zf(r.end)]);

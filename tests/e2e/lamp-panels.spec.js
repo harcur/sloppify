@@ -1017,6 +1017,22 @@ test('the holder can be painted: only those pieces are held, kept and undone', a
   await expect.poll(held).toBe(0);
 });
 
+test('the pattern prints every page, the first showing where the pieces go', async ({ page, browserName, isMobile }) => {
+  test.skip(browserName !== 'chromium', 'only Chromium makes PDFs');
+  await page.addInitScript(() => { window.print = () => {}; });
+  await openFilled(page);
+  await openPanel(page, 'Export');
+  if (!isMobile) await expect(page.getByLabel('Tolerance (mm)')).toHaveValue('0.2');
+  await page.getByRole('button', { name: 'Print pattern' }).click();
+  const n = await page.locator('.lp-page').count();
+  expect(n).toBeGreaterThan(2);
+  await expect(page.locator('.lp-page').first()).toContainText('Not to scale');
+  for (const format of ['A4', 'Letter']) {
+    const pdf = (await page.pdf({ format, preferCSSPageSize: true })).toString('latin1');
+    expect(pdf.match(/\/Type\s*\/Page\b/g)).toHaveLength(n);
+  }
+});
+
 test('the outlines open in svg panels, handed over in the link, with their colours', async ({ page, context }) => {
   await openFilled(page);
   const ready0 = await ready(page);
