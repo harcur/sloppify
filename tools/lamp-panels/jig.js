@@ -53,6 +53,8 @@ const BAND = 3;
 const NOZZLE = 0.4, LOWS = [0.4, 0.2], SNUG = 0.05;
 // The part of every line the glass rests on, however short the line is.
 const HOLD_PART = 0.4;
+// How far a point is from a line.
+const segDist = (p, a, b) => { const e = sub(b, a), l = dot(e, e), t = l ? Math.max(0, Math.min(1, dot(sub(p, a), e) / l)) : 0; return Math.hypot(...sub(p, add(a, mul(e, t)))); };
 const CHAMFER = Math.tan((50 * Math.PI) / 180), FLAT = 0.02, NEAR = 0.05;
 
 /**
@@ -146,6 +148,11 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     }
     seams.get(key).side.push({ f, fi, from: a, inset: pieces[fi]?.insets?.[k] ?? (glass.gap || 0) / 2 });
   }));
+  // The pieces as they're cut, on their outside face: they're flat, so the
+  // points of a curve (and of most lines) are a little off them. ref: a
+  // face's edge there, before the gap is taken off.
+  const lay = (p) => ([x, y]) => add(add(p.frame.c, mul(p.frame.n, hi)), add(mul(p.frame.e1, x), mul(p.frame.e2, y)));
+  const cuts = pieces.map((p) => (p.cut || p.ref || []).map(lay(p))), refs = pieces.map((p) => (p.ref || []).map(lay(p)));
   const junction = (v) => (lines.get(v)?.length || 0) >= 3;
   const joints = [...lines.keys()].filter(junction).map((v) => [v, flat(X(v))]);
 
@@ -202,7 +209,9 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
         const x = S.side.find((q) => (q.from === ch.nodes[j]) === (g < 0));
         if (!x) return null;
         const pl = plane(x.f, x.inset);
-        return graph(pl) ? { pl, held: held(x.fi), fi: x.fi } : null;
+        if (!graph(pl)) return null;
+        const k = x.f.v.indexOf(x.from), a = refs[x.fi][k] || add(A, mul(x.f.n, hi)), b = refs[x.fi][(k + 1) % x.f.v.length] || add(B, mul(x.f.n, hi));
+        return { pl, held: held(x.fi), fi: x.fi, a, e: norm(sub(b, a)) };
       };
       return { j, A, dir, len, lenH: Math.hypot(...horiz(dv)), h, L: pick(-1), R: pick(1) };
     });
@@ -244,7 +253,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     const node = (j) => {
       const g0 = seg[Math.max(0, j - 1)], g1 = seg[Math.min(seg.length - 1, j)];
       const h = norm(add(g0.h, g1.h));
-      return { p: P[j], dir: norm(add(g0.dir, g1.dir)), h, miter: 1 / Math.max(0.5, dot(h, g1.h)) };
+      return { j: Math.min(seg.length - 1, j), p: P[j], dir: norm(add(g0.dir, g1.dir)), h, miter: 1 / Math.max(0.5, dot(h, g1.h)) };
     };
     // (Near a node, turned part way to its mitre, so stations close to a
     // bend can't cross.)
@@ -253,7 +262,7 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
       let h = g.h;
       if (w0 > 0) h = norm(add(mul(h, 1 - w0), mul(node(g.j).h, w0)));
       if (w1 > 0) h = norm(add(mul(h, 1 - w1), mul(node(g.j + 1).h, w1)));
-      return { p: add(g.A, mul(g.dir, s)), dir: g.dir, h, miter: 1 / Math.max(0.5, dot(h, g.h)) };
+      return { j: g.j, p: add(g.A, mul(g.dir, s)), dir: g.dir, h, miter: 1 / Math.max(0.5, dot(h, g.h)) };
     };
     const j0 = junction(ch.nodes[0]), j1 = junction(ch.nodes[P.length - 1]);
     const st = [];
@@ -271,15 +280,33 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     // present piece's edge meets its outside face (q), which way its cut
     // edge runs up from there (slope, leant in to the way out where it
     // would hook), and the glass's outside face (zf).
-    const sideAt = (S, sd, g) => {
-      const { pl } = sd, n = pl.n;
-      let u = norm(cross(n, S.dir));
+    const sideAt = (S, first, g) => {
+      const sd = seg[S.j][g < 0 ? 'L' : 'R'] || first, { pl } = sd, n = pl.n;
+      let u = norm(cross(n, sd.e)), along = [sd.e];
       if (g * dot(u, S.h) < 0) u = mul(u, -1);
-      const sn = norm(cross(S.h, d)), dt = dot(S.dir, sn);
-      const proj = (v) => (Math.abs(dt) < 0.05 ? v : sub(v, mul(S.dir, dot(v, sn) / dt)));
-      const Q = add(S.p, proj(add(mul(u, pl.inset), mul(n, hi))));
-      const e = proj(mul(n, -1)), ex = dot(e, S.h) / S.miter, ez = dot(e, d);
-      const sl = ez > 1e-6 ? ex / ez : 0;
+      const sn = norm(cross(S.h, d)), dt = dot(sd.e, sn);
+      const proj = (v) => (Math.abs(dt) < 0.05 ? v : sub(v, mul(sd.e, dot(v, sn) / dt)));
+      // Where the piece's edge crosses the rib's section here: of the cut
+      // outline, the crossing nearest to where this edge would have it, or
+      // that (past its ends).
+      const Q0 = add(S.p, proj(sub(add(sd.a, mul(u, pl.inset)), S.p))), C = cuts[sd.fi];
+      let Q = Q0, qd = 1;
+      for (let i = 0; i < C.length; i++) {
+        const a = C[i], b = C[(i + 1) % C.length], ha = dot(sub(a, S.p), sn), hb = dot(sub(b, S.p), sn);
+        if ((ha > 0) === (hb > 0)) continue;
+        const q = add(a, mul(sub(b, a), ha / (ha - hb))), m = Math.hypot(...sub(q, Q0));
+        if (m >= qd) continue;
+        // (At a corner of it, the edges either side.)
+        const la = Math.hypot(...sub(q, a)), lb = Math.hypot(...sub(q, b)), E = (k) => norm(sub(C[(k + 1) % C.length], C[k % C.length]));
+        qd = m; Q = q; along = [E(i), ...(la < NEAR ? [E(i + C.length - 1)] : []), ...(lb < NEAR ? [E(i + 1)] : [])];
+      }
+      if (g * dot(cross(n, along[0]), S.h) < 0) u = norm(mul(cross(n, along[0]), -1)); else u = norm(cross(n, along[0]));
+      // (At a corner, the slope that leans the most away from the glass.)
+      const slope = (w) => {
+        const wt = dot(w, sn), e = Math.abs(wt) < 0.05 ? mul(n, -1) : sub(mul(n, -1), mul(w, -dot(n, sn) / wt)), ez = dot(e, d);
+        return ez > 1e-6 ? dot(e, S.h) / S.miter / ez : 0;
+      };
+      const sl = g < 0 ? Math.max(...along.map(slope)) : Math.min(...along.map(slope));
       const at = (x) => add(S.p, mul(S.h, x * S.miter));
       const zf = (x) => H(pl, at(x));
       const xq = dot(sub(Q, S.p), S.h) / S.miter;
@@ -409,6 +436,23 @@ export function buildJig(mesh, pieces, glass, opts = {}, hold = null) {
     const snap = (c) => st.find((S) => Math.abs(S.s - c) < NEAR)?.s ?? c;
     const put = (s) => { s = snap(s); if (!st.some((S) => S.s === s)) st.push(stationAt(s)); return s; };
     for (const run of runs) { run[0] = put(run[0]); run[1] = put(run[1]); }
+    // A station at every corner of the cut pieces beside the strip: on a
+    // curve they aren't opposite the curve's own points, and a straight
+    // stretch past one would run into the glass, or away from it.
+    for (const [a, b] of runs) for (const sd of [L, R]) for (const v of sd ? cuts[sd.fi] : []) {
+      const off = (s) => { const S = stationAt(s); return dot(sub(v, S.p), norm(cross(S.h, d))) * Math.sign(dot(norm(cross(S.h, d)), S.dir) || 1); };
+      if (!P.some((q, i) => i && segDist(v, P[i - 1], q) < hi + 4)) continue;
+      const m = Math.max(1, Math.ceil(b - a));
+      for (let k = 0, s0 = a, f0 = off(a); k < m; k++) {
+        const s1 = a + ((b - a) * (k + 1)) / m, f1 = off(s1);
+        if (f0 > 0 && f1 <= 0) {
+          let lo = s0, up = s1;
+          for (let i = 0; i < 20; i++) { const mid = (lo + up) / 2; if (off(mid) > 0) lo = mid; else up = mid; }
+          if (Math.hypot(...sub(stationAt(lo).p, v)) < hi + 4) put(lo);
+        }
+        s0 = s1; f0 = f1;
+      }
+    }
     // Where a small piece narrows the strip, stations close enough to
     // follow it.
     for (const [a, b] of runs) {

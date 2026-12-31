@@ -186,7 +186,10 @@ export function crossSection(tris, line, s, pieces, glass) {
     const [a, b] = [wl.corner, wr.corner], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, k = Math.sign(b[0] - a[0]) || 1;
     over = (q) => (k * ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]))) / l;
   } else if (wl || wr) over = (q) => q[1] - (wl || wr).corner[1];
-  const stands = over ? inGap.filter((e) => e.some((q) => over(q) > BESIDE)) : [];
+  // (Not what a piece rests on, run on past its corner to the ridge's foot.)
+  const rests = (e) => [wl, wr].some((w) => w && (e.every((q) => Math.abs(w.f(q)) < 0.03)
+    || e.some((q, i) => Math.hypot(q[0] - w.corner[0], q[1] - w.corner[1]) < 0.03 && e[1 - i][1] < w.corner[1] + 0.03)));
+  const stands = over ? inGap.filter((e) => e.some((q) => over(q) > BESIDE) && !rests(e)) : [];
   const beside = (w, G) => {
     const m = w && nearest(stands, G);
     return m && m.d < most ? m : null;
@@ -195,9 +198,10 @@ export function crossSection(tris, line, s, pieces, glass) {
   let ridge = null;
   if (left || right) {
     const top = stands.flat().reduce((a, q) => (q[1] > a[1] ? q : a)), level = Math.max(...[wl, wr].filter(Boolean).map((w) => w.corner[1]));
-    // (The top is the flattest edge at the highest corner.)
-    const flat = stands.filter((e) => e.some((q) => Math.hypot(q[0] - top[0], q[1] - top[1]) < 1e-3) && Math.abs(e[0][1] - e[1][1]) < Math.abs(e[0][0] - e[1][0]));
-    const width = Math.max(0, ...flat.map((e) => Math.hypot(e[0][0] - e[1][0], e[0][1] - e[1][1])));
+    // How wide: along the level edges from the highest corner on.
+    const flat = stands.filter((e) => Math.abs(e[0][1] - e[1][1]) < Math.abs(e[0][0] - e[1][0])), on = [top], is = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-3;
+    for (let k = 0; k < on.length; k++) for (const [a, b] of flat) for (const [u, v] of [[a, b], [b, a]]) if (is(u, on[k]) && !on.some((q) => is(q, v))) on.push(v);
+    const width = Math.max(...on.map((a) => Math.max(...on.map((b) => Math.hypot(a[0] - b[0], a[1] - b[1])))));
     ridge = { width, height: Math.max(0, top[1] - level) };
   }
   return { holder, glass: cuts, left, right, between, under: nearest(nearOf(H), [...(L ? nearOf(L) : []), ...(R ? nearOf(R) : [])]), ridge };
