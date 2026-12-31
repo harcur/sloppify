@@ -469,3 +469,45 @@ test('a cross-section is cut square across the line it is nearest to', () => {
   const svg = cutSVG({ holder: [[[0, 0], [1, 0], [0, -1]]], glass: [], left: { d: 0.2, a: [0, 0], b: [0.2, 0] }, right: null }, [], 12, { mm: (v) => `<${v}>` });
   assert.ok(svg.includes('&lt;0.2&gt;') && !svg.includes('NaN'));
 });
+
+test('along curves the holder keeps off the glass, and its ridges at the tolerance', () => {
+  // How deep the holder goes into the glass, near the line.
+  const into = (c) => {
+    let most = 0;
+    for (const h of c.holder) h.forEach((a, i) => {
+      const b = h[(i + 1) % h.length], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.1));
+      for (let k = 0; k < n; k++) {
+        const q = [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n];
+        if (Math.hypot(...q) > 6) continue;
+        for (const { loops: [G] } of c.glass) {
+          let inside = false, d = Infinity;
+          G.forEach((u, j) => {
+            const v = G[(j + 1) % G.length], x = v[0] - u[0], y = v[1] - u[1];
+            if ((u[1] > q[1]) !== (v[1] > q[1]) && q[0] < u[0] + ((q[1] - u[1]) * x) / y) inside = !inside;
+            const t = Math.max(0, Math.min(1, ((q[0] - u[0]) * x + (q[1] - u[1]) * y) / (x * x + y * y || 1)));
+            d = Math.min(d, Math.hypot(q[0] - u[0] - t * x, q[1] - u[1] - t * y));
+          });
+          if (inside) most = Math.max(most, d);
+        }
+      }
+    });
+    return most;
+  };
+  const prof = cleanProfile(PRESETS.dome), sh = buildShape(prof), sym = { n: 6, mirror: false }, glass = { ...GLASS, gap: 1, thickness: 3, ref: 'inner' };
+  let bent = layoutNet(sh, prof, 'organic', { sym, size: 60 });
+  for (let k = 0; k < bent.edges.length; k += 7) bent = N.curveLines(bent, sh, [k], sym, 0.2);
+  const r = compute({ shape: prof, net: bent, tints: [] }, { glass }), P = r.pattern.pieces;
+  const jig = buildJig(r, P, glass, { tol: 0.2 }, new Set(segmentsOf(P, 6).flatMap((k, i) => (k === 0 ? [i] : []))));
+  let curves = 0;
+  for (const line of jig.lines) {
+    if (line.L == null || line.R == null) continue;
+    if (line.pts.length > 2) curves++;
+    for (const s of [line.mid - 0.1, line.mid, line.mid + 0.1]) {
+      const c = crossSection(jig, line, s, P, glass);
+      assert.ok(into(c) < 0.03, `${into(c).toFixed(2)} mm into the glass`);
+      if (line.ridge !== 'full') continue;
+      for (const m of [c.left, c.right]) if (m) assert.ok(m.d > 0.17, `${m.d.toFixed(3)} mm from the ridge`);
+    }
+  }
+  assert.ok(curves > 20, `${curves} curves`);
+});
