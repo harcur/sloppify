@@ -49,7 +49,16 @@ async function closeSheet(page) {
   if (await sheet.isVisible()) { await page.keyboard.press('Escape'); await expect(sheet).toBeHidden(); }
 }
 // The tabs' sections fold; some start folded.
+// (Export's are in three parts, with a switch: 'jig' is the Holder part.)
+const PART = { glass: 'Glass', render: 'Glass', cover: 'Pattern', outlines: 'Pattern', sheet: 'Pattern', jig: 'Holder', jigmore: 'Holder', cut: 'Holder' };
+async function openPart(page, name) {
+  const radio = page.getByRole('group', { name: 'What to export' }).getByRole('radio', { name });
+  if (!(await radio.isChecked())) await page.getByRole('group', { name: 'What to export' }).getByText(name, { exact: true }).click();
+  await expect(radio).toBeChecked();
+}
 async function openSection(page, id) {
+  if (PART[id]) await openPart(page, PART[id]);
+  if (id === 'jig') return;
   const sec = page.locator(`details[data-section="${id}"]`);
   if (!(await sec.evaluate((el) => el.open))) await sec.locator(':scope > summary').click();
   await expect(sec).toHaveAttribute('open', '');
@@ -850,6 +859,7 @@ test('the Export stage shows the finished lamp, and Panels brings the editing vi
   await openPanel(page, 'Export');
   await expect(canvas(page)).toHaveAttribute('data-stage', 'export');
   // Where there's no WebGL the panel says so, and the view stays as it was.
+  await openPart(page, 'Glass');
   const note = page.getByText('This browser can’t draw the finished lamp');
   await expect.poll(async () => (await canvas(page).getAttribute('data-render')) === 'true' || (await note.isVisible())).toBe(true);
   await openPanel(page, 'Panels');
@@ -945,7 +955,7 @@ test('the piece holder downloads as STL, whole or for a few segments', async ({ 
   await openFilled(page);
   await ready(page);
   await openPanel(page, 'Export');
-  // Folded at first: most people don't print one.
+  // In a part of its own: most people don't print one.
   await expect(page.getByRole('button', { name: 'Download the holder (STL)' })).toBeHidden();
   await openSection(page, 'jig');
   const stlOf = async (name) => {
@@ -1012,17 +1022,16 @@ test('the holder can be painted: only those pieces are held, kept and undone', a
   // Cleared, it follows the segments again.
   await openPanel(page, 'Export');
   await openSection(page, 'jig');
-  await page.locator('details[data-section="jig"]').getByRole('button', { name: 'Clear the painted pieces' }).click();
+  await page.getByRole('tabpanel').getByRole('button', { name: 'Clear the painted pieces' }).click();
   await expect(page.getByText('Holds the whole lamp, all 6 segments.')).toBeVisible();
   await expect.poll(held).toBe(0);
 });
 
-test('the pattern prints every page, the first showing where the pieces go', async ({ page, browserName, isMobile }) => {
+test('the pattern prints every page, the first showing where the pieces go', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'only Chromium makes PDFs');
   await page.addInitScript(() => { window.print = () => {}; });
   await openFilled(page);
   await openPanel(page, 'Export');
-  if (!isMobile) await expect(page.getByLabel('Tolerance (mm)')).toHaveValue('0.2');
   await page.getByRole('button', { name: 'Print pattern' }).click();
   const n = await page.locator('.lp-page').count();
   expect(n).toBeGreaterThan(2);
@@ -1153,10 +1162,15 @@ for (const scheme of ['light', 'dark']) {
     await openSection(page, 'show');
     await expectAccessible(page, `lamp panels, ${scheme}, panels`);
     await openPanel(page, 'Export');
-    for (const id of ['cover', 'outlines', 'jig', 'cut']) await openSection(page, id);
+    for (const id of ['cover', 'outlines']) await openSection(page, id);
     await page.getByLabel('Print a cover page first').check();
     await expect(page.getByRole('img', { name: 'Cutting pattern' })).toBeVisible();
-    await expectAccessible(page, `lamp panels, ${scheme}, export`);
+    await expectAccessible(page, `lamp panels, ${scheme}, export pattern`);
+    await openPart(page, 'Glass');
+    await expectAccessible(page, `lamp panels, ${scheme}, export glass`);
+    for (const id of ['jigmore', 'cut']) await openSection(page, id);
+    await expect(page.getByLabel('Rib width (mm)')).toBeVisible();
+    await expectAccessible(page, `lamp panels, ${scheme}, export holder`);
   });
 }
 
@@ -1451,4 +1465,36 @@ test('a cross-section shows the glass in the holder, with the gaps measured', as
     if ((await where.textContent()) !== at) break;
   }
   await expect(where).not.toHaveText(at);
+});
+
+test('Export shows one part at a time, and remembers which', async ({ page, isMobile }) => {
+  await openFilled(page);
+  await ready(page);
+  await openPanel(page, 'Export');
+  const download = page.getByRole('button', { name: 'Download pattern (SVG)' }), holder = page.getByRole('button', { name: 'Download the holder (STL)' }), gap = page.getByLabel('Gap between pieces (mm)');
+  await expect(download).toBeInViewport();
+  await expect(holder).toBeHidden();
+  await openPart(page, 'Holder');
+  await expect(holder).toBeVisible();
+  await expect(download).toBeHidden();
+  // With the arrow keys too.
+  await page.getByRole('radio', { name: 'Holder' }).press('ArrowRight');
+  await expect(gap).toBeVisible();
+  await page.getByRole('radio', { name: 'Glass' }).press('ArrowLeft');
+  await expect(holder).toBeVisible();
+  // The switch stays in sight further down.
+  await openSection(page, 'jigmore');
+  await openSection(page, 'cut');
+  await page.getByLabel('Width shown').scrollIntoViewIfNeeded();
+  await expect(page.getByRole('group', { name: 'What to export' })).toBeInViewport({ ratio: 0.9 });
+  await page.reload();
+  await ready(page);
+  await openPanel(page, 'Export');
+  await expect(holder).toBeVisible();
+  if (isMobile) return;
+  // The Holder tool brings up its settings.
+  await openPart(page, 'Pattern');
+  await canvas(page).focus();
+  await page.getByRole('button', { name: /^Paint which pieces the holder supports/ }).click();
+  await expect(holder).toBeVisible();
 });

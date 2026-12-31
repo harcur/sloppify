@@ -179,6 +179,13 @@ body {
 }
 .lp-seg-label:last-child { border-right: 0; }
 .lp-seg-input:checked + .lp-seg-label { background: var(--text); color: var(--surface); }
+/* The switch between the parts of Export, in sight as they scroll. */
+/* (Past the padding of the sheet on phones, so nothing shows above it.) */
+.lp-part { position: sticky; top: -16px; z-index: 2; margin: 0 0 8px; padding: 10px 0; background: var(--surface); }
+/* (What gets the focus isn't left under it.) */
+.lp-export :is(input, select, textarea, button, summary) { scroll-margin-top: 120px; }
+.lp-row-end { align-items: end; }
+.lp-part legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .lp-seg-input:focus-visible + .lp-seg-label { outline: 2px solid var(--text); outline-offset: -4px; }
 .lp-seg-input:checked:focus-visible + .lp-seg-label { outline-color: var(--surface); }
 .lp-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
@@ -279,7 +286,9 @@ body {
   .lp-float-panel { right: 8px; width: 360px; padding-top: 0; }
   .lp-float-panel .lp-settings { margin: 0; }
   .lp-float-panel .lp-tablist { display: none; }
-  .lp-float-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: 0 -14px; padding: 2px 4px 2px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .lp-float-panel .lp-part { top: 48px; }
+  .lp-export { scroll-margin-top: 48px; }
+  .lp-float-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; margin: 0 -14px; padding: 2px 4px 2px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
   .lp-float-title { margin: 0; }
   .lp-float-close { margin: 0; }
   /* The selection's and the pen's bars at the top in the middle; the hint along the bottom. */
